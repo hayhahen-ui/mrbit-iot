@@ -161,24 +161,115 @@ test('hội thoại đủ 8 chiều vi->en/ko/zh/ru và en/ko/zh/ru->vi qua mock
   }
 });
 
-test('ngôn ngữ thứ ba trong 5 ngôn ngữ -> dịch về vi và gợi ý đổi partnerLang', async () => {
+const PARTNERS = Object.keys(PARTNER_TEXT);
+
+function assertRejected(res, code) {
+  assert.equal(res.status, 422);
+  assert.equal(res.json.code, code);
+  assert.ok(res.json.reason);
+  assert.equal(res.json.needsConfirmation, true);
+  assert.equal(res.json.matched, false);
+  for (const field of ['translatedText', 'target', 'nextListenLang']) {
+    assert.equal(Object.hasOwn(res.json, field), false, field);
+  }
+}
+
+test('ngôn ngữ thứ ba ngoài cặp -> 422, không dịch kể cả khi có hint', async () => {
   const upstream = makeMockUpstream();
   const gateway = await startGateway({}, upstream.fetchImpl);
   try {
-    const res = await jsonPost(gateway.port, {
-      text: PARTNER_TEXT.ko,
-      partnerLang: 'en'
-    });
-    assert.equal(res.status, 200);
-    assert.equal(res.json.detectedSource, 'ko');
-    assert.equal(res.json.target, 'vi');
-    assert.equal(res.json.nextListenLang, 'vi');
-    assert.equal(res.json.speaker, 'partner');
-    assert.equal(res.json.partnerLangSuggested, 'ko');
-    assert.equal(res.json.translatedText, 'T:Korean->Vietnamese');
-    assert.match(upstream.calls[0].body.messages[0].content, /from Korean to Vietnamese/);
+    for (const partnerLang of PARTNERS) {
+      for (const third of PARTNERS.filter(x => x !== partnerLang)) {
+        for (const payload of [
+          { text: PARTNER_TEXT[third], partnerLang },
+          { text: PARTNER_TEXT[third], partnerLang, hintLang: 'vi' },
+          { text: 'ok', partnerLang, hintLang: third },
+          { text: 'ok', counterpart: partnerLang, source: third }
+        ]) {
+          const res = await jsonPost(gateway.port, payload);
+          assertRejected(res, 'language_outside_pair');
+          assert.equal(res.json.detectedSource, third);
+          assert.equal(res.json.partnerLangSuggested, third);
+          assert.deepEqual(res.json.candidates, ['vi', partnerLang]);
+        }
+      }
+    }
+    assert.equal(upstream.calls.length, 0);
   } finally {
     await gateway.close();
+  }
+});
+
+// Exhaustive over the four pairs. Vary transcript, casing, Unicode composition,
+// punctuation and whitespace reproducibly without a property-testing dependency.
+function* variants(text) {
+  for (const value of [text, text.toUpperCase(), text.toLowerCase()]) {
+    for (const form of ['NFC', 'NFD']) {
+      for (const suffix of ['', ' 42!']) yield '  ' + value.normalize(form) + suffix + ' ';
+    }
+  }
+}
+
+for (const partnerLang of PARTNERS) {
+  test('property: round-trip vi → ' + partnerLang + ' → vi, hai cạnh khác nhau', async t => {
+    const upstream = makeMockUpstream();
+    const gateway = await startGateway({}, upstream.fetchImpl);
+    t.after(() => gateway.close());
+    const samples = {
+      vi: 'Cảm ơn bạn', en: 'Can you please open the door?',
+      ko: '감사합니다', zh: '谢谢你', ru: 'Большое спасибо'
+    };
+    const forward = [...variants(VI_TEXT), ...variants(samples.vi)];
+    const reverse = [...variants(PARTNER_TEXT[partnerLang]), ...variants(samples[partnerLang])];
+    for (let i = 0; i < forward.length; i++) {
+      const first = await jsonPost(gateway.port, { text: forward[i], partnerLang });
+      const second = await jsonPost(gateway.port, { text: reverse[i], partnerLang, source: 'auto' });
+      for (const [response, from, to] of [[first, 'vi', partnerLang], [second, partnerLang, 'vi']]) {
+        assert.equal(response.status, 200, partnerLang + ' sample ' + i + ' ' + from);
+        const data = response.json;
+        assert.equal(data.detectedSource, from);
+        assert.equal(data.source, from);
+        assert.notEqual(data.source, data.target);
+        assert.equal(data.target, to);
+        assert.equal(data.nextListenLang, to);
+        assert.equal(data.matched, true);
+        assert.equal(data.confirmedBy, 'detector');
+        assert.equal(data.translatedText, 'T:' + LANG_NAMES[from] + '->' + LANG_NAMES[to]);
+      }
+      assert.equal(first.json.nextListenLang, second.json.source);
+      assert.equal(second.json.nextListenLang, first.json.source);
+    }
+    assert.equal(upstream.calls.length, forward.length * 2);
+  });
+}
+
+test('property: câu mơ hồ không có bản dịch hay hướng tiếp theo ở bất kỳ cặp nào', async t => {
+  const upstream = makeMockUpstream();
+  const gateway = await startGateway({}, upstream.fetchImpl);
+  t.after(() => gateway.close());
+  for (const partnerLang of PARTNERS) {
+    for (const text of ['ok', 'OK OK', 'Kimi', '...', '2026', '🤔', '谢谢 hello', 'Chào bạn hello',
+      'xin chào 안녕', 'the can', 'XQ ZT', 'あい', 'Ж', '好', '아', 'OK Minh', 'Nam Tran',
+      'bonjour comment ça va', 'こんにちは、元気ですか？']) {
+      const res = await jsonPost(gateway.port, { partnerLang, text });
+      assertRejected(res, 'needs_confirmation');
+      assert.equal(res.json.partnerLangSuggested, null);
+    }
+  }
+  assert.equal(upstream.calls.length, 0);
+});
+
+test('câu Việt ngắn có dấu vẫn tự dịch đúng qua từ điển khi offline', async t => {
+  const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
+  t.after(() => gateway.close());
+  for (const text of ['Tạm biệt', 'Xin lỗi', 'Rẽ trái', 'Ngon quá']) {
+    const res = await jsonPost(gateway.port, { text: text.normalize('NFD'), partnerLang: 'ko' });
+    assert.equal(res.status, 200, text);
+    assert.equal(res.json.source, 'vi');
+    assert.equal(res.json.target, 'ko');
+    assert.equal(res.json.provider, 'dictionary');
+    assert.equal(res.json.matched, true);
+    assert.match(res.json.translatedText, /[가-힣]/);
   }
 });
 
@@ -226,6 +317,11 @@ test('partnerLang sai/thiếu, text rỗng/quá dài, hintLang sai -> 400; metho
     const badPayloads = [
       { text: VI_TEXT, partnerLang: 'vi' },
       { text: VI_TEXT, partnerLang: 'fr' },
+      { text: VI_TEXT, partnerLang: 'ko-invalid' },
+      { text: VI_TEXT, partnerLang: 'en', hintLang: 'vi-invalid' },
+      { text: VI_TEXT, partnerLang: 'en', source: 'fr' },
+      { text: VI_TEXT, partnerLang: 'en', counterpart: 'ru' },
+      { text: VI_TEXT, partnerLang: 'en', source: 'auto', hintLang: 'vi' },
       { text: VI_TEXT },
       { text: VI_TEXT, partnerLang: '' },
       { text: '', partnerLang: 'en' },

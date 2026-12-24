@@ -269,6 +269,9 @@
       border: none;
       cursor: pointer;
     }
+    .bubble-replay { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .chip.replay { padding: 8px 12px; font-size: .84rem; background: #263b55; border: 1px solid #587599; }
+    .chip.replay:focus-visible { outline: 2px solid #a5f3d0; outline-offset: 2px; }
     .chip.flip { background: #0f766e; }
     .chip:hover { background: #475569; }
     @media (max-width: 520px) {
@@ -358,7 +361,7 @@
         <input id="conv-manual" type="text" placeholder="Nhập câu dự phòng cho hội thoại" value="">
         <button id="btn-conv-send" class="btn-secondary" type="button">Gửi</button>
       </div>
-      <div class="hint">Web Speech API không có ASR đa ngôn ngữ đồng thời: tool nghe theo từng lượt bằng ngôn ngữ phía dự kiến, server tự nhận diện transcript và chốt chiều dịch; mic tạm dừng khi TTS đang đọc để tránh vọng tiếng. Chạm vào chip trong bong bóng để lật chiều dịch lại.</div>
+      <div class="hint">Mic nghe theo ngôn ngữ dự kiến của từng lượt và tạm dừng khi loa phát. Nếu nói lệch lượt, hãy chọn đúng người nói. Bạn có thể nghe lại câu gốc hoặc bản dịch mà không đổi lượt.</div>
     </section>
 
     <section class="card" id="device-panel">
@@ -494,7 +497,9 @@
           }
           metaEl.textContent = note;
           setStatus('Hoàn tất.', 'ok');
-          speakText(data.translatedText, target);
+          if (data.matched && !conv.active && !conv.speaking && !conv.busy) {
+            speakText(data.translatedText, target);
+          }
         } catch (err) {
           setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
         }
@@ -506,6 +511,7 @@
           return;
         }
         if (activeSession) return;
+        if (conv.active || conv.busy || conv.speaking) stopConversation();
 
         const source = sourceEl.value;
         const target = targetEl.value;
@@ -955,6 +961,10 @@
         expectedLang: 'vi',
         recognition: null,
         sessionId: 0,
+        request: null,
+        resumeTimer: null,
+        playback: null,
+        forcedLang: null,
         submitted: false,
         retryDelay: 250
       };
@@ -984,7 +994,14 @@
           : 'Bắt đầu hội thoại (mic)';
       }
 
+      function abortTurn() {
+        if (conv.request) conv.request.abort();
+        conv.request = null;
+        conv.busy = false;
+      }
+
       function abortCurrentRecognition() {
+        clearTimeout(conv.resumeTimer);
         conv.sessionId += 1;
         const rec = conv.recognition;
         conv.recognition = null;
@@ -995,11 +1012,18 @@
       }
 
       function cancelSpeech() {
+        if (conv.playback) clearTimeout(conv.playback.timer);
+        conv.playback = null;
+        conv.speaking = false;
         if (!speechSynthesisSupported) return;
         try { window.speechSynthesis.cancel(); } catch (_) {}
       }
 
       function startListening() {
+        if (activeSession) {
+          stopConversation('Hãy kết thúc lượt nói ở phần dịch nhanh trước.');
+          return;
+        }
         if (!conv.active || conv.busy || conv.speaking || conv.listening || conv.state === 'confirming') return;
         if (!SpeechRecognition) {
           setConvStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói (SpeechRecognition); hãy dùng ô nhập dự phòng.', 'warn');
@@ -1015,6 +1039,8 @@
           return;
         }
         const session = conv.sessionId + 1;
+        const hint = conv.forcedLang;
+        let transcript = '';
         conv.sessionId = session;
         conv.recognition = rec;
         conv.listening = true;
@@ -1034,7 +1060,7 @@
           for (let i = 0; i < event.results.length; i++) {
             const item = event.results[i];
             const txt = item[0] ? item[0].transcript : '';
-            if (item.isFinal) finalText += txt;
+            if (item.isFinal) finalText += ' ' + txt;
             else interimText += txt;
           }
           finalText = finalText.trim();
@@ -1044,18 +1070,18 @@
           } else if (finalText) {
             convInterimEl.textContent = 'Đã nghe: ' + finalText;
           }
-          if (finalText && !conv.submitted) {
+          // Submit only after the recognizer closes, never while the mic is live.
+          transcript = finalText;
+          if (transcript && !conv.submitted) {
             conv.submitted = true;
             try { rec.stop(); } catch (_) {}
-            conv.listening = false;
-            conv.recognition = null;
-            handleConversationTurn(finalText, null);
           }
         };
 
         rec.onerror = function (event) {
           if (session !== conv.sessionId) return;
           const errName = event && event.error ? event.error : 'unknown';
+          transcript = '';
           if (errName === 'no-speech' || errName === 'aborted') return;
           if (errName === 'not-allowed' || errName === 'service-not-allowed') {
             setConvStatus('Trình duyệt từ chối quyền micro (' + errName + '). Hãy cấp quyền hoặc dùng ô nhập dự phòng.', 'err');
@@ -1073,11 +1099,13 @@
           if (session !== conv.sessionId) return;
           conv.listening = false;
           conv.recognition = null;
-          if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming' || conv.submitted) return;
-          setTimeout(function () {
-            if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming' || conv.submitted) return;
-            startListening();
-          }, conv.retryDelay);
+          if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming') return;
+          if (transcript) {
+            conv.forcedLang = null;
+            handleConversationTurn(transcript, hint);
+          } else {
+            scheduleResume(conv.retryDelay);
+          }
         };
 
         try {
@@ -1094,6 +1122,7 @@
           setConvStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói; hãy dùng ô nhập văn bản dự phòng bên dưới.', 'warn');
           return;
         }
+        stopConversation(false);
         conv.active = true;
         conv.expectedLang = 'vi';
         conv.submitted = false;
@@ -1103,8 +1132,8 @@
 
       function stopConversation(message) {
         conv.active = false;
-        conv.busy = false;
-        conv.speaking = false;
+        conv.forcedLang = null;
+        abortTurn();
         conv.state = 'idle';
         abortCurrentRecognition();
         cancelSpeech();
@@ -1122,8 +1151,8 @@
         // Barge-in: dừng TTS/ASR hiện tại rồi nghe ngay phía được chọn.
         abortCurrentRecognition();
         cancelSpeech();
-        conv.speaking = false;
-        conv.busy = false;
+        abortTurn();
+        conv.forcedLang = langCode;
         conv.state = 'listening';
         conv.expectedLang = langCode;
         conv.active = true;
@@ -1133,61 +1162,72 @@
         startListening();
       }
 
-      function speakAndResume(text, langCode, nextListenLang) {
-        conv.speaking = true;
-        conv.state = 'speaking';
-        const finish = function () {
-          if (!conv.speaking) return;
-          conv.speaking = false;
-          conv.expectedLang = nextListenLang || (conv.expectedLang === 'vi' ? partnerEl.value : 'vi');
-          if (conv.active) {
-            conv.state = 'listening';
-            setConvStatus('Đang nghe (' + speechLangOf(conv.expectedLang) + ') — phía ' +
-              (conv.expectedLang === 'vi' ? 'Tôi' : 'Đối phương') + '...', '');
-            startListening();
-          } else {
-            conv.state = 'idle';
-            setConvStatus('Hoàn tất.', 'ok');
-          }
-        };
-        if (!speechSynthesisSupported || !text) {
-          if (!speechSynthesisSupported) {
-            setConvStatus('Trình duyệt không hỗ trợ đọc TTS; bản dịch chỉ hiển thị dạng chữ.', 'warn');
-          }
-          setTimeout(finish, 0);
+      function speakAndResume(text, langCode, nextListenLang, replay = false) {
+        if (!text || !Object.hasOwn(LANGUAGES, langCode)) return;
+        if (conv.busy || activeSession) {
+          setConvStatus('Vui lòng đợi lượt hiện tại kết thúc.', 'warn');
           return;
         }
+        // Save the next speaker before playback. Replaying any older bubble
+        // interrupts audio only, never the direction or a pending confirmation.
+        const confirming = conv.state === 'confirming';
+        if (!replay) conv.expectedLang = nextListenLang;
+        abortCurrentRecognition();
+        cancelSpeech();
+        const locale = speechLangOf(langCode);
+        if (!speechSynthesisSupported) {
+          setConvStatus('Trình duyệt không hỗ trợ TTS. Xem nội dung trong bong bóng.', 'warn');
+          scheduleResume();
+          return;
+        }
+        const playback = { timer: null };
+        conv.playback = playback;
+        conv.speaking = true;
+        if (!confirming) conv.state = 'speaking';
+        const finish = function (error) {
+          if (conv.playback !== playback) return;
+          clearTimeout(playback.timer);
+          conv.playback = null;
+          conv.speaking = false;
+          conv.state = confirming ? 'confirming' : 'idle';
+          if (error) {
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+            setConvStatus('Không phát được giọng ' + locale + '. Kiểm tra giọng đọc đã cài.', 'warn');
+          } else if (confirming) {
+            setConvStatus('Chờ xác nhận ngôn ngữ người nói.', 'warn');
+          } else {
+            setConvStatus(replay ? 'Đã nghe lại.' : 'Hoàn tất.', 'ok');
+          }
+          if (!confirming) scheduleResume();
+        };
         try {
-          window.speechSynthesis.cancel();
-          const meta = LANGUAGES[langCode] || LANGUAGES.vi;
           const utter = new window.SpeechSynthesisUtterance(text);
-          utter.lang = meta.speechLang;
-          const voice = findVoice(meta.speechLang);
+          utter.lang = locale;
+          const voice = findVoice(locale);
           if (voice) utter.voice = voice;
-          let finished = false;
-          const guard = function () {
-            if (finished) return;
-            finished = true;
-            finish();
-          };
-          utter.onend = guard;
-          utter.onerror = guard;
+          else if (window.speechSynthesis.getVoices().length) return finish(true);
+          utter.onend = function () { finish(false); };
+          utter.onerror = function () { finish(true); };
+          setConvStatus((replay ? 'Đang nghe lại (' : 'Đang đọc (') + locale + ')...', '');
+          playback.timer = setTimeout(function () { finish(true); }, Math.max(10000, text.length * 200));
           window.speechSynthesis.speak(utter);
-          const safetyMs = Math.max(8000, String(text).length * 160);
-          setTimeout(function () {
-            if (conv.speaking && conv.state === 'speaking') guard();
-          }, safetyMs);
         } catch (_) {
-          finish();
+          finish(true);
         }
       }
 
-      function scheduleResume() {
+      function scheduleResume(delay = 350) {
         if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming') return;
-        setTimeout(function () {
-          if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming') return;
+        clearTimeout(conv.resumeTimer);
+        const session = conv.sessionId;
+        conv.resumeTimer = setTimeout(function () {
+          if (session !== conv.sessionId || !conv.active || conv.busy || conv.speaking || conv.state === 'confirming') return;
+          if (speechSynthesisSupported && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+            stopConversation('Loa còn phát âm thanh. Hãy bật lại mic khi loa đã dừng.');
+            return;
+          }
           startListening();
-        }, 400);
+        }, delay);
       }
 
       function appendMetaChip(parent, text, title, onClick, extraClass) {
@@ -1201,7 +1241,7 @@
         return chip;
       }
 
-      function addConversationBubble(data, originalText, hintLang) {
+      function addConversationBubble(data, originalText) {
         const speaker = data.speaker === 'self' ? 'self' : 'partner';
         const bubble = document.createElement('div');
         bubble.className = 'bubble ' + speaker;
@@ -1209,25 +1249,45 @@
         const orig = document.createElement('div');
         orig.className = 'bubble-orig';
         orig.textContent = originalText || data.originalText || '';
+        orig.lang = speechLangOf(data.detectedSource);
         bubble.appendChild(orig);
 
         const trans = document.createElement('div');
         trans.className = 'bubble-trans';
         trans.textContent = data.translatedText || '';
+        trans.lang = speechLangOf(data.target);
         bubble.appendChild(trans);
+
+        const actions = document.createElement('div');
+        actions.className = 'bubble-replay';
+        // Capture text and language per bubble, independent of the current selector.
+        for (const [label, text, code] of [
+          ['bản dịch', trans.textContent, data.target],
+          ['bản gốc', orig.textContent, data.detectedSource]
+        ]) {
+          const caption = 'Nghe lại ' + label + ' · ' + langLabel(code);
+          const button = appendMetaChip(actions, caption, caption, function () {
+            speakAndResume(text, code, null, true);
+          }, 'replay');
+          button.lang = 'vi';
+        }
+        bubble.appendChild(actions);
 
         const metaRow = document.createElement('div');
         metaRow.className = 'bubble-meta';
         const speakerText = speaker === 'self' ? 'Tôi' : 'Đối phương';
         const confPct = Math.round((Number(data.confidence) || 0) * 100);
         const detected = data.detectedSource;
-        const flipHint = detected === 'vi' ? partnerEl.value : 'vi';
+        const flipHint = data.target;
         appendMetaChip(
           metaRow,
           speakerText + ' | ' + langLabel(detected) + ' (' + confPct + '%)',
           'Chạm để lật chiều dịch lại (nguồn: ' + langLabel(flipHint) + ')',
           function () {
-            bubble.remove();
+            if (data.partnerLang !== partnerEl.value) {
+              setConvStatus('Chọn lại ' + langLabel(data.partnerLang) + ' để dịch lại câu này.', 'warn');
+              return;
+            }
             handleConversationTurn(originalText || data.originalText, flipHint);
           },
           'flip'
@@ -1235,23 +1295,9 @@
         const route = document.createElement('span');
         route.textContent = langLabel(detected) + ' → ' + langLabel(data.target) +
           (data.confirmedBy === 'hint' ? ' (chọn tay)' : '') +
-          ' | ' + (data.provider || 'none') + (data.fallback ? ' (dự phòng)' : '') +
-          (data.matched ? '' : ' | chưa khớp từ điển/giữ nguyên');
+          ' | ' + (data.provider || 'none') + (data.fallback ? ' (dự phòng)' : '');
         metaRow.appendChild(route);
 
-        if (data.partnerLangSuggested) {
-          const suggested = data.partnerLangSuggested;
-          appendMetaChip(
-            metaRow,
-            'Đổi đối phương sang ' + langLabel(suggested),
-            'Ngôn ngữ thứ ba được nhận diện: ' + langLabel(suggested),
-            function () {
-              partnerEl.value = suggested;
-              conv.expectedLang = 'vi';
-              setConvStatus('Đã đổi ngôn ngữ đối phương sang ' + langLabel(suggested) + '.', 'ok');
-            }
-          );
-        }
         bubble.appendChild(metaRow);
         convLogEl.appendChild(bubble);
         convLogEl.scrollTop = convLogEl.scrollHeight;
@@ -1259,50 +1305,31 @@
 
       function showLanguageCandidates(text, data) {
         clearConvCandidates();
-        const wrap = document.createElement('div');
-        wrap.style.display = 'flex';
-        wrap.style.flexWrap = 'wrap';
-        wrap.style.gap = '6px';
-        wrap.style.alignItems = 'center';
-        const label = document.createElement('span');
-        label.className = 'meta';
-        label.textContent = 'Chọn ngôn ngữ người nói:';
-        wrap.appendChild(label);
-        const seen = {};
-        const options = [];
-        const alternatives = Array.isArray(data.alternatives) ? data.alternatives : [];
-        for (const alt of alternatives) {
-          if (alt && alt.language && !seen[alt.language]) {
-            seen[alt.language] = true;
-            options.push({ language: alt.language, score: Number(alt.score) || 0 });
+        convInterimEl.textContent = 'Đã nghe: ' + text;
+        const outside = data.code === 'language_outside_pair';
+        const suggested = data.partnerLangSuggested;
+        const partner = partnerEl.value;
+        if (outside && ['en', 'ko', 'zh', 'ru'].includes(suggested) && suggested !== partner) {
+          appendMetaChip(convCandidatesEl, 'Đổi sang ' + langLabel(suggested) + ' và dịch',
+            'Xác nhận thay đổi ngôn ngữ đối phương', function () {
+              partnerEl.value = suggested;
+              handleConversationTurn(text, suggested);
+            }, 'flip');
+        } else if (!outside) {
+          for (const language of ['vi', partner]) {
+            appendMetaChip(convCandidatesEl, langLabel(language), 'Xác nhận người vừa nói', function () {
+              handleConversationTurn(text, language);
+            });
           }
         }
-        for (const fallbackLang of ['vi', partnerEl.value]) {
-          if (!seen[fallbackLang]) {
-            seen[fallbackLang] = true;
-            options.push({ language: fallbackLang, score: 0 });
-          }
-        }
-        for (const option of options) {
-          const pct = Math.round(option.score * 100);
-          appendMetaChip(
-            wrap,
-            langLabel(option.language) + (pct ? ' ' + pct + '%' : ''),
-            'Xác nhận người vừa nói bằng ' + langLabel(option.language),
-            function () {
-              clearConvCandidates();
-              handleConversationTurn(text, option.language);
-            }
-          );
-        }
-        appendMetaChip(wrap, 'Bỏ qua', 'Không dịch câu này', function () {
+        appendMetaChip(convCandidatesEl, 'Nói lại', 'Bỏ câu này và nghe lại', function () {
+          cancelSpeech();
           clearConvCandidates();
           convInterimEl.textContent = '';
-          conv.state = 'listening';
-          if (conv.active) startListening();
-          else setConvStatus('Sẵn sàng hội thoại.', '');
+          conv.state = 'idle';
+          if (conv.active) scheduleResume();
+          else setConvStatus('Bật mic để nói lại hoặc nhập câu khác.', '');
         });
-        convCandidatesEl.appendChild(wrap);
       }
 
       async function handleConversationTurn(text, hintLang) {
@@ -1313,7 +1340,10 @@
         }
         abortCurrentRecognition();
         cancelSpeech();
-        conv.speaking = false;
+        abortTurn();
+        conv.forcedLang = null;
+        const request = new AbortController();
+        conv.request = request;
         conv.busy = true;
         conv.state = 'translating';
         convInterimEl.textContent = '';
@@ -1326,36 +1356,44 @@
           const res = await fetch('/api/conversation/turn', {
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: request.signal
           });
           const data = await readJsonSafe(res);
-          if (res.status === 422 && data && data.needsConfirmation) {
-            conv.busy = false;
+          if (conv.request !== request || partnerEl.value !== payload.partnerLang) return;
+          conv.request = null;
+          conv.busy = false;
+          if (res.status === 422 && data.needsConfirmation) {
             conv.state = 'confirming';
-            setConvStatus('Chờ xác nhận ngôn ngữ người nói (chạm chọn bên dưới).', 'warn');
+            setConvStatus('Chờ xác nhận ngôn ngữ. ' + data.error, 'warn');
             showLanguageCandidates(clean, data);
             return;
           }
-          if (res.status === 401) {
-            conv.busy = false;
-            setConvStatus('Cần token xác thực (TRANSLATE_ACCESS_TOKEN) để dùng hội thoại.', 'warn');
-            scheduleResume();
-            return;
-          }
           if (!res.ok) {
-            conv.busy = false;
-            setConvStatus('Lỗi hội thoại: ' + (data.error || res.status), 'err');
-            scheduleResume();
+            stopConversation(false);
+            setConvStatus(res.status === 401 ? 'Cần token xác thực (TRANSLATE_ACCESS_TOKEN) để dùng hội thoại.'
+              : 'Lỗi hội thoại: ' + (data.error || res.status), 'err');
             return;
           }
-          addConversationBubble(data, clean, hintLang);
-          conv.busy = false;
-          setConvStatus('Đang đọc (' + langLabel(data.target) + ')...', '');
+          const from = data.detectedSource;
+          const to = from === 'vi' ? payload.partnerLang : from === payload.partnerLang ? 'vi' : null;
+          if (!to || data.target !== to || data.nextListenLang !== to || data.source !== from) {
+            stopConversation('Phản hồi sai cặp ngôn ngữ. Đã dừng hội thoại.');
+            return;
+          }
+          if (data.matched !== true || !data.translatedText || data.provider === 'none' ||
+              data.translatedText.trim().normalize('NFC') === clean.normalize('NFC')) {
+            stopConversation(false);
+            convInterimEl.textContent = 'Đã nghe: ' + clean;
+            setConvStatus('Chưa có bản dịch phù hợp. Kiểm tra cloud hoặc từ điển.', 'warn');
+            return;
+          }
+          addConversationBubble(data, clean);
           speakAndResume(data.translatedText, data.target, data.nextListenLang);
         } catch (err) {
-          conv.busy = false;
-          setConvStatus('Không thể kết nối máy chủ hội thoại: ' + err.message, 'err');
-          scheduleResume();
+          if (request.signal.aborted) return;
+          stopConversation(false);
+          setConvStatus('Không thể xử lý lượt dịch. Hãy thử lại.', 'err');
         }
       }
 
@@ -1373,9 +1411,9 @@
         forceListen(partnerEl.value);
       });
       btnConvClear.addEventListener('click', function () {
+        stopConversation(false);
         convLogEl.textContent = '';
-        convInterimEl.textContent = '';
-        clearConvCandidates();
+        convManual.value = '';
         setConvStatus('Đã xóa lịch sử hội thoại.', 'ok');
       });
       btnConvSend.addEventListener('click', function () {
@@ -1391,14 +1429,15 @@
         if (event.key === 'Enter') btnConvSend.click();
       });
       partnerEl.addEventListener('change', function () {
+        const resume = conv.active;
+        stopConversation(false);
         conv.expectedLang = 'vi';
-        if (conv.state === 'confirming') {
-          clearConvCandidates();
-          conv.state = 'idle';
-          if (conv.active) startListening();
-        }
-        setConvStatus('Đối phương: ' + langLabel(partnerEl.value) + '. ' +
-          (conv.active ? 'Đang nghe phía Tôi...' : 'Sẵn sàng hội thoại.'), 'ok');
+        convManual.value = '';
+        setConvStatus('Đối phương: ' + langLabel(partnerEl.value) + '.', 'ok');
+        if (resume) startConversation();
+      });
+      document.addEventListener('visibilitychange', function () {
+        if (document.hidden) stopConversation();
       });
       updateConvMicButton();
 

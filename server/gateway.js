@@ -871,14 +871,18 @@ function isAutoSource(value) {
   return typeof value === 'string' && value.trim().toLowerCase() === 'auto';
 }
 
-function resolveConversationSource(detection, hintLang) {
-  if (hintLang && SUPPORTED_LANGUAGES.includes(hintLang)) {
-    return { language: hintLang, confirmedBy: 'hint' };
-  }
-  if (!detection.needsConfirmation && detection.language) {
-    return { language: detection.language, confirmedBy: 'detector' };
-  }
-  return null;
+function conversationLanguage(value) {
+  if (typeof value !== 'string') return null;
+  const tag = value.trim().toLowerCase().replace(/_/g, '-');
+  if (!/^(?:vi(?:-vn)?|en(?:-us|-gb)?|ko(?:-kr)?|zh(?:-cn|-tw|-hans|-hant)?|ru(?:-ru)?)$/.test(tag)) return null;
+  return tag.split('-')[0];
+}
+
+// The only two edges in a conversation. No implicit third-language fallback.
+function conversationTarget(source, partnerLang) {
+  if (!PARTNER_LANGUAGES.includes(partnerLang)) return null;
+  if (source === 'vi') return partnerLang;
+  return source === partnerLang ? 'vi' : null;
 }
 
 function createServer({
@@ -1229,68 +1233,47 @@ function createServer({
         );
       }
 
-      const partnerLang = normalizeLang(body.partnerLang);
-      if (!partnerLang || !PARTNER_LANGUAGES.includes(partnerLang)) {
-        return sendJson(
-          res,
-          400,
-          { error: 'Trường partnerLang phải là một trong {en, ko, zh, ru}' },
-          rateHeaders
-        );
+      const partnerLang = conversationLanguage(body.partnerLang ?? body.counterpart);
+      if (!PARTNER_LANGUAGES.includes(partnerLang) ||
+          (body.counterpart !== undefined && conversationLanguage(body.counterpart) !== partnerLang)) {
+        return sendJson(res, 400, { error: 'Chọn tiếng đối phương en, ko, zh hoặc ru.' }, rateHeaders);
       }
 
-      let hintLang = null;
-      if (body.hintLang !== undefined && body.hintLang !== null && body.hintLang !== '') {
-        hintLang = normalizeLang(body.hintLang);
-        if (!hintLang) {
-          return sendJson(
-            res,
-            400,
-            { error: 'Trường hintLang không hợp lệ; chỉ nhận {vi, ko, en, zh, ru}' },
-            rateHeaders
-          );
-        }
+      // Accept source/counterpart clients as well as the v4 hintLang/partnerLang form.
+      const hasHint = body.hintLang != null && body.hintLang !== '';
+      const explicit = body.source !== undefined && !isAutoSource(body.source);
+      const hintLang = hasHint ? conversationLanguage(body.hintLang) :
+        explicit ? conversationLanguage(body.source) : null;
+      if (((hasHint || explicit) && !hintLang) ||
+          (hasHint && body.source !== undefined && conversationLanguage(body.source) !== hintLang)) {
+        return sendJson(res, 400, { error: 'Ngôn ngữ nguồn không hợp lệ hoặc mâu thuẫn.' }, rateHeaders);
       }
 
       const detection = detectLanguage(rawText);
-      const resolved = resolveConversationSource(detection, hintLang);
-      const alternatives = detection.alternatives || [];
-      if (!resolved) {
-        return sendJson(
-          res,
-          422,
-          {
-            error: 'Không nhận diện chắc ngôn ngữ, hãy xác nhận hoặc chọn ngôn ngữ người nói',
-            code: 'needs_confirmation',
-            needsConfirmation: true,
-            detectedSource: detection.language,
-            confidence: detection.confidence,
-            alternatives,
-            candidates: alternatives.map((item) => item.language),
-            reason: detection.reason
-          },
-          rateHeaders
-        );
-      }
-
-      const detectedSource = resolved.language;
-      let target;
-      let speaker;
-      let partnerLangSuggested = null;
-      if (detectedSource === 'vi') {
-        target = partnerLang;
-        speaker = 'self';
-      } else if (detectedSource === partnerLang) {
-        target = 'vi';
-        speaker = 'partner';
-      } else {
-        target = 'vi';
-        speaker = 'partner';
-        partnerLangSuggested = detectedSource;
+      const alternatives = detection.alternatives;
+      const detectedSource = hintLang || detection.language;
+      const target = conversationTarget(detectedSource, partnerLang);
+      // A hint can resolve an uncertain transcript, never silently relabel a clear third language.
+      const outside = !detection.needsConfirmation && !conversationTarget(detection.language, partnerLang)
+        ? detection.language : hintLang && !target ? hintLang : null;
+      if (outside || !target || (!hintLang && detection.needsConfirmation)) {
+        return sendJson(res, 422, {
+          code: outside ? 'language_outside_pair' : 'needs_confirmation',
+          reason: outside ? 'outside_pair' : detection.reason,
+          error: outside ? 'Ngôn ngữ nguồn nằm ngoài cặp đã chọn. Đổi đối phương hoặc nói lại.'
+            : 'Chưa xác định được ngôn ngữ. Hãy nói lại hoặc chọn người nói.',
+          needsConfirmation: true,
+          detectedSource: outside || detection.language,
+          partnerLangSuggested: outside,
+          confidence: detection.confidence,
+          alternatives,
+          candidates: ['vi', partnerLang],
+          matched: false
+        }, rateHeaders);
       }
 
       const result = await translateText(
-        { text: rawText, source: detectedSource, target },
+        { text: rawText.normalize('NFC'), source: detectedSource, target },
         { env, fetchImpl }
       );
       return sendJson(
@@ -1298,21 +1281,21 @@ function createServer({
         200,
         {
           originalText: rawText,
-          translatedText: result.translatedText,
+          translatedText: result.matched ? result.translatedText : '',
           source: result.source,
           target: result.target,
           detectedSource,
           confidence: detection.confidence,
-          confirmedBy: resolved.confirmedBy,
+          confirmedBy: hintLang ? 'hint' : 'detector',
           needsConfirmation: false,
           alternatives: alternatives.map((item) => item.language),
           provider: result.provider,
           fallback: result.fallback,
           matched: result.matched,
-          speaker,
-          nextListenLang: result.target,
+          speaker: detectedSource === 'vi' ? 'self' : 'partner',
+          nextListenLang: target,
           partnerLang,
-          partnerLangSuggested,
+          partnerLangSuggested: null,
           hintLang
         },
         rateHeaders

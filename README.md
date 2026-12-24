@@ -6,7 +6,7 @@ Gateway dịch văn bản 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga) + hội 
 
 ```bash
 npm start                 # node server/gateway.js, mặc định cổng 8080
-npm test                  # node --test, chạy test/gateway.test.js, test/device.test.js, test/provision.test.js, test/langdetect.test.js, test/conversation.test.js
+npm test                  # node --test, toàn bộ test trong test/
 npm run detect -- --ua "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
 npm run wifi-qr -- --json
 npm run sim-profile -- --json
@@ -108,29 +108,19 @@ Lỗi trả `{ "error": "..." }` với mã `400`, `401`, `405`, `413`, `415`, `4
 
 ## Hội thoại 2 chiều tự động (v4)
 
-Module nhận diện ngôn ngữ `server/langdetect.js` (zero-dependency): hệ chữ (Hangul → `ko`, Han → `zh`, Cyrillic → `ru`), dấu + từ chức năng tiếng Việt, stopwords tiếng Anh. Trả `{ language, confidence, alternatives: [{language, score}], reason, needsConfirmation }`. Câu một từ Latin ("ok", tên riêng), chỉ số/dấu câu, câu trộn ngôn ngữ (ví dụ trộn chữ Latin với Han, hoặc lẫn từ Việt/Anh) có confidence thấp → `needsConfirmation: true` kèm ứng viên, không đoán bừa.
+Gửi từng câu hoàn chỉnh đến `POST /api/conversation/turn`. Trường `partnerLang` chọn tiếng Anh, Hàn, Trung hoặc Nga. Mặc định gateway nhận diện lại nguồn mỗi lượt. Trường `hintLang` dùng khi người nói xác nhận ngôn ngữ. Client có thể dùng tên tương ứng `counterpart` và `source`, trong đó `source: "auto"` bật tự nhận diện. Mã không hợp lệ, đối phương là `vi` hoặc chỉ dẫn mâu thuẫn trả HTTP 400.
 
-Luồng:
+| Nguồn và đối phương X | Phản hồi | Hành động |
+| --- | --- | --- |
+| Việt, X | 200, `target=X` | Đọc bằng tiếng X và nghe lượt X |
+| X, X | 200, `target=vi` | Đọc bằng tiếng Việt và nghe lượt Việt |
+| Mơ hồ, thiếu tín hiệu | 422, `code=needs_confirmation` | Chọn người nói hoặc nói lại |
+| Ngôn ngữ ngoài cặp | 422, `code=language_outside_pair` | Xác nhận đổi đối phương hoặc nói lại |
 
-```text
-Tôi nói tiếng Việt (ASR vi-VN)              Đối phương nói en/ko/zh/ru (ASR theo partnerLang)
-        | transcript                                  | transcript
-        v                                             v
-POST /api/conversation/turn {text, partnerLang, hintLang?}
-        | detectLanguage(text) -> detectedSource, confidence, alternatives
-        | vi -> partnerLang | partnerLang -> vi | ngôn ngữ thứ ba -> vi + partnerLangSuggested
-        v
-{ originalText, translatedText, detectedSource, target, confidence, provider, fallback, matched, nextListenLang }
-        | TTS đọc translatedText bằng target; DỪNG ASR khi đọc; xong nghe tiếp bằng nextListenLang
-        v
-Lượt kế tiếp: phía còn lại nói
-```
-
-- `partnerLang` bắt buộc ∈ `{en, ko, zh, ru}`; sai/thiếu → `400`. `hintLang` tùy chọn ∈ 5 ngôn ngữ: chốt/ép chiều dịch (UI dùng khi chạm chip hoặc nút "Tôi nói"/"Đối phương nói").
-- Nhận diện không chắc và không có `hintLang` → `422 code=needs_confirmation` kèm `candidates`, không gọi upstream.
-- Ngôn ngữ nguồn là ngôn ngữ thứ ba trong 5 ngôn ngữ → dịch về `vi` và trả `partnerLangSuggested`.
-- `nextListenLang` = ngôn ngữ phía còn lại sẽ nói ở lượt tiếp theo (= `target`).
-- Chịu auth (`TRANSLATE_ACCESS_TOKEN`), rate limit chung với `/translate` (`429` + `Retry-After`) và Content-Type matched (`415`) như `/translate`; `Cache-Control: no-store`.
+- `server/langdetect.js` chuẩn hóa Unicode NFC, xét Hangul, Hán tự, Cyrillic, dấu và từ tiếng Việt, từ tiếng Anh. Auto yêu cầu điểm ít nhất 0,70 và chênh lệch giữa hai ứng viên đầu ít nhất 0,15. Đây là điểm quy tắc. Câu chỉ gồm số, một từ Latin, tín hiệu yếu hoặc lẫn ngôn ngữ cần xác nhận. Một ít Hán tự trong câu Hàn được chấp nhận.
+- HTTP 422 kèm `reason`, `needsConfirmation`, `candidates`, không gọi dịch và không trả bản dịch, đích hay lượt sau. Nếu nhận ra tiếng thứ ba, `partnerLangSuggested` chỉ là gợi ý. Không tự đổi đối phương. Một hint trong cặp cũng không thể ép dịch câu đã nhận diện rõ là tiếng thứ ba.
+- Khi `matched=true`, `nextListenLang` là ngôn ngữ đích và chỉ dùng sau lượt thành công. Nếu không khớp từ điển hoặc cloud không dịch được, UI không đọc lại câu gốc thay cho bản dịch. Từ điển offline chỉ có một số cụm Việt ⇄ Hàn. Để dịch đủ bốn cặp cần cấu hình nhà cung cấp hỗ trợ các ngôn ngữ này.
+- Endpoint giữ xác thực `TRANSLATE_ACCESS_TOKEN`, rate limit chung với `/translate`, kiểm tra Content-Type và `Cache-Control: no-store`.
 
 Ví dụ curl:
 
@@ -153,7 +143,9 @@ curl -sS -X POST http://localhost:8080/api/conversation/turn \
 
 ### Dùng UI hội thoại
 
-Panel "Hội thoại 2 chiều": chọn ngôn ngữ đối phương (Anh/Hàn/Trung/Nga), bấm nút mic lớn để bật/tắt nghe liên tục, nút "Tôi nói"/"Đối phương nói" là dự phòng ép phía nói (và barge-in dừng TTS), ô nhập text dự phòng, nút "Xóa lịch sử". Bong bóng có bản gốc + bản dịch + chip ngôn ngữ/confidence; chạm chip để lật chiều dịch lại. Trạng thái hiển thị: đang nghe (mã ASR + phía), đang dịch, đang đọc, chờ xác nhận ngôn ngữ (kèm chip chọn ứng viên). Có CTA gợi ý đổi đối phương khi gặp ngôn ngữ thứ ba.
+Chọn đối phương và bấm **Bắt đầu hội thoại**. Nói tiếng Việt trước. Khi máy đọc xong, đối phương trả lời bằng tiếng của họ. Có thể bấm **Tôi nói** hoặc **Đối phương nói** để xác định riêng lượt tiếp theo, hoặc nhập câu bằng bàn phím.
+
+Mỗi bong bóng có **Nghe lại bản gốc** và **Nghe lại bản dịch**. Ngôn ngữ được giữ theo từng câu, kể cả khi đã đổi đối phương. Phát lại tạm dừng mic, không gửi thêm request dịch và không làm đổi lượt. Chạm chip ngôn ngữ nếu cần dịch lại theo chiều ngược. Xóa lịch sử dừng cả mic, lượt dịch đang chờ và giọng đọc.
 
 Giới hạn trình duyệt (ghi rõ):
 - Web Speech API **không có ASR đa ngôn ngữ đồng thời** và không đổi `SpeechRecognition.lang` giữa chừng một cách tin cậy. Vì vậy tool dùng máy trạng thái theo lượt: nghe bằng ngôn ngữ phía dự kiến (ban đầu `vi-VN`), gửi transcript lên server để tự nhận diện và chốt chiều dịch, đọc TTS, tạm dừng ASR khi TTS đang đọc (tránh vọng tiếng), đọc xong chuyển ASR sang ngôn ngữ phía còn lại (`nextListenLang`) rồi nghe tiếp.
@@ -365,3 +357,4 @@ Thiếu bất kỳ biến WiFi/SIM/eSIM nào thì profile trả `not_configured`
 
 - `gateway.js` và `index.html` ở thư mục gốc là bản legacy (cổng 8790, `GET /translate`, đọc `../web/index.html`), không được `package.json`/`render.yaml` dùng; nên xóa hoặc cách ly.
 - `npm test` chạy test HTTP thật với server cục bộ trên cổng ngẫu nhiên (`127.0.0.1`) và mock upstream bằng `fetchImpl` trong tiến trình; không gọi mạng ngoài. Bộ test gồm `test/gateway.test.js` (dịch 5 ngôn ngữ, River/FreeModel/Google/Libre, auth/rate-limit/Content-Type), `test/device.test.js` (nhận diện UA/hints/MAC OUI), `test/provision.test.js` (WiFi QR/escape, `.mobileconfig`, SIM/eSIM, claim một lần/401/410, API và CLI), `test/langdetect.test.js` (nhận diện vi/en/ko/zh/ru, câu ngắn/mơ hồ, trộn ngôn ngữ, số/tên riêng) và `test/conversation.test.js` (8 chiều hội thoại qua mock River, ngôn ngữ thứ ba, 422/hintLang, auth/429/415, `source="auto"`, UI tĩnh).
+- Kiểm tra riêng bằng `node --test test/conversation.test.js test/conversation-replay.test.js test/langdetect.test.js`. Property test sinh biến thể cho từng cặp. Test replay chạy script của trang với DOM, ASR và TTS mô phỏng.

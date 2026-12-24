@@ -33,6 +33,7 @@ const ENGLISH_WORDS = new Set([
   'can', 'will', 'would', 'should', 'could', 'may', 'might', 'must', 'there', 'here', 'want',
   'need', 'like', 'know', 'think', 'say', 'said', 'tell', 'see', 'look', 'come', 'go', 'get',
   'make', 'take', 'give', 'help', 'sorry', 'welcome', 'name', 'today', 'tomorrow', 'yesterday',
+  'world', 'speak', 'language', 'english', 'slowly', 'love', 'water', 'station',
   'time', 'much', 'many', 'very', 'just', 'now', 'then', 'also', 'too', 'so', 'if', 'because'
 ]);
 
@@ -64,7 +65,7 @@ function buildAlternatives(scores) {
 }
 
 function detectLanguage(rawText) {
-  const text = typeof rawText === 'string' ? rawText.trim() : '';
+  const text = typeof rawText === 'string' ? rawText.trim().normalize('NFC').toLowerCase() : '';
   if (!text) {
     return {
       language: null,
@@ -91,15 +92,21 @@ function detectLanguage(rawText) {
     };
   }
 
-  const tokens = (text.toLowerCase().match(LATIN_WORD_RE) || []).filter(Boolean);
+  const tokens = (text.match(LATIN_WORD_RE) || []).filter(Boolean);
   const viStrong = countMatches(text, VI_STRONG);
   const viMarked = countMatches(text, VI_MARKED);
   let viWordHits = 0;
   let enWordHits = 0;
+  let shared = 0;
   for (const token of tokens) {
-    if (VIETNAMESE_WORDS.has(token)) viWordHits += 1;
+    if (VIETNAMESE_WORDS.has(token) && ENGLISH_WORDS.has(token)) shared += 1;
+    else if (VIETNAMESE_WORDS.has(token)) viWordHits += 1;
     else if (ENGLISH_WORDS.has(token)) enWordHits += 1;
   }
+
+  // 'the', 'on', 'can' and 'do' are ambiguous without surrounding words.
+  if (viWordHits || viMarked) viWordHits += shared;
+  else if (enWordHits) enWordHits += shared;
 
   const viEvidence = viStrong * 2.5 + Math.max(0, viMarked - viStrong) * 0.8 + viWordHits;
   const enEvidence = enWordHits;
@@ -134,13 +141,17 @@ function detectLanguage(rawText) {
   const top = ranked[0];
   let confidence = top.score;
 
-  const families = [
-    ['latin', latin / totalScript],
-    ['ko', hangul / totalScript],
-    ['zh', han / totalScript],
-    ['ru', cyrillic / totalScript]
-  ].filter(([, share]) => share >= 0.25);
-  const mixedScripts = families.length >= 2;
+  // Hanja can occur inside a Korean sentence. Other script mixtures require confirmation.
+  const minorHanja = hangul && han && !cyrillic && !latin && han / totalScript < 0.25;
+  const mixedScripts = !minorHanja && [latin, hangul, han, cyrillic].filter(Boolean).length > 1;
+  const mixedLatin = viWordHits > 0 && enWordHits > 0;
+  // Do not infer zh from embedded kanji if the rest is e.g. Japanese kana.
+  const unsupported = /(?!(?:\p{Script=Latin}|\p{Script=Hangul}|\p{Script=Han}|\p{Script=Cyrillic}))\p{L}/u.test(text);
+  const weakLatin = latin === totalScript && (
+    new Set(tokens).size < 2 || (viWordHits + viMarked < 2 && enWordHits < 2) ||
+    tokens.every(t => ['ok', 'okay', 'hi', 'hey'].includes(t))
+  );
+  const weakSignal = unsupported || totalScript < 2 || weakLatin;
 
   if (latin > 0 && (top.language === 'vi' || top.language === 'en')) {
     const evidence = top.language === 'vi' ? viEvidence : enEvidence;
@@ -153,7 +164,7 @@ function detectLanguage(rawText) {
   }
 
   if (singleLatinToken) confidence = Math.min(confidence, 0.45);
-  if (mixedScripts) confidence = Math.min(confidence, 0.6);
+  if (mixedScripts || mixedLatin || weakSignal) confidence = Math.min(confidence, 0.6);
 
   const second = ranked[1] || { language: null, score: 0 };
   const margin = top.score - second.score;
@@ -164,24 +175,28 @@ function detectLanguage(rawText) {
     mixedScripts;
 
   let reason;
-  if (mixedScripts) {
+  if (unsupported) {
+    reason = 'unsupported_script';
+  } else if (mixedScripts) {
     reason = 'mixed_scripts';
-  } else if (latin > 0 && viEvidence > 0 && enEvidence > 0 && (top.language === 'vi' || top.language === 'en')) {
+  } else if (mixedLatin) {
     reason = 'mixed_languages';
+  } else if (singleLatinToken) {
+    reason = 'single_short_latin';
+  } else if (weakSignal || confidence < CONFIRM_THRESHOLD) {
+    reason = 'low_confidence';
+  } else if (margin < MIN_MARGIN) {
+    reason = 'small_margin';
   } else if (top.language === 'ko') {
     reason = 'hangul_script';
   } else if (top.language === 'zh') {
     reason = 'han_script';
   } else if (top.language === 'ru') {
     reason = 'cyrillic_script';
-  } else if (singleLatinToken) {
-    reason = 'single_short_latin';
   } else if (top.language === 'vi' && (viStrong > 0 || viMarked > 0 || viWordHits > 0)) {
     reason = viMarked > 0 || viStrong > 0 ? 'vietnamese_diacritics' : 'vietnamese_function_words';
   } else if (top.language === 'en' && enWordHits > 0) {
     reason = 'english_stopwords';
-  } else if (confidence < CONFIRM_THRESHOLD) {
-    reason = 'low_confidence';
   } else {
     reason = 'latin_letters';
   }
