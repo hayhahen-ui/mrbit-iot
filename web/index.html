@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>MRBIT IoT — Dịch giọng nói Việt ⇄ Hàn</title>
+  <title>MRBIT IoT v2.1.0 — Dịch giọng nói Việt ⇄ Hàn &amp; Shadow Journal</title>
   <style>
     :root {
       --bg: #0f172a;
@@ -12,12 +12,11 @@
       --text: #f8fafc;
       --muted: #94a3b8;
       --vi: #ef4444;
-      --vi-active: #dc2626;
       --ko: #3b82f6;
-      --ko-active: #2563eb;
       --ok: #22c55e;
       --warn: #f59e0b;
       --err: #f87171;
+      --accent: #38bdf8;
     }
     * { box-sizing: border-box; }
     body {
@@ -32,22 +31,30 @@
     }
     .app {
       width: 100%;
-      max-width: 680px;
+      max-width: 720px;
       display: flex;
       flex-direction: column;
       gap: 16px;
     }
-    header {
-      text-align: center;
-    }
+    header { text-align: center; }
     header h1 {
       margin: 0 0 6px;
-      font-size: 1.5rem;
+      font-size: 1.45rem;
     }
     header p {
       margin: 0;
       color: var(--muted);
       font-size: 0.92rem;
+    }
+    .badge {
+      display: inline-block;
+      margin-top: 8px;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
     }
     .card {
       background: var(--card);
@@ -89,10 +96,6 @@
       filter: brightness(1.15);
       outline: 3px solid #fff;
     }
-    .ptt-btn:disabled {
-      opacity: 0.5;
-      cursor: not-allowed;
-    }
     .status-bar {
       font-size: 0.92rem;
       padding: 10px 12px;
@@ -112,13 +115,13 @@
       margin-bottom: 6px;
     }
     .box {
-      min-height: 52px;
-      font-size: 1.15rem;
+      min-height: 48px;
+      font-size: 1.12rem;
       line-height: 1.45;
       word-break: break-word;
     }
     .translation {
-      font-size: 1.45rem;
+      font-size: 1.4rem;
       font-weight: 700;
       color: #93c5fd;
     }
@@ -127,21 +130,21 @@
       font-size: 0.82rem;
       color: var(--muted);
     }
-    .fallback-row {
+    .row {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
       margin-top: 8px;
     }
-    input[type="text"], select {
+    input[type="text"], input[type="password"], select {
       background: #0f172a;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 10px;
       padding: 10px 12px;
-      font-size: 0.98rem;
+      font-size: 0.95rem;
     }
-    input[type="text"] {
+    input[type="text"], input[type="password"] {
       flex: 1 1 220px;
     }
     .btn-secondary {
@@ -154,6 +157,17 @@
       cursor: pointer;
     }
     .btn-secondary:hover { background: #475569; }
+    .journal-out {
+      margin-top: 10px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+      line-height: 1.5;
+      white-space: pre-wrap;
+      color: #cbd5e1;
+    }
   </style>
 </head>
 <body>
@@ -161,7 +175,18 @@
     <header>
       <h1>MRBIT IoT — Dịch giọng nói Việt ⇄ Hàn</h1>
       <p>Nhấn giữ nút để nói, nhả nút để dịch và phát âm thanh</p>
+      <span class="badge">Gateway v2.1.0 • WSS /ws/audio • Shadow Journal (executed: false)</span>
     </header>
+
+    <section class="card">
+      <div class="label">Xác thực X-API-Key (chỉ lưu tạm trong sessionStorage phiên trình duyệt)</div>
+      <div class="row">
+        <input id="api-key-input" type="password" autocomplete="off" placeholder="Nhập X-API-Key (để trống nếu máy chủ không bật API_KEY)">
+        <button id="btn-save-key" class="btn-secondary" type="button">Lưu phiên</button>
+        <button id="btn-clear-key" class="btn-secondary" type="button">Xoá</button>
+      </div>
+      <div id="key-meta" class="meta">Chưa lưu X-API-Key trong phiên.</div>
+    </section>
 
     <section class="card">
       <div class="ptt-grid">
@@ -185,7 +210,7 @@
 
     <section class="card">
       <div class="label">Nhập văn bản dự phòng (khi không dùng mic/ASR)</div>
-      <div class="fallback-row">
+      <div class="row">
         <select id="direction" aria-label="Hướng dịch">
           <option value="vi:ko">Việt → Hàn</option>
           <option value="ko:vi">Hàn → Việt</option>
@@ -194,10 +219,26 @@
         <button id="btn-manual" class="btn-secondary" type="button">Dịch</button>
       </div>
     </section>
+
+    <section class="card">
+      <div class="label">Nhật ký Trade/MT5 Shadow (Chỉ ghi sổ &amp; chấm điểm — KHÔNG đặt lệnh thật)</div>
+      <div class="row">
+        <input id="journal-text" type="text" placeholder="VD: buy vàng 2650 sl 2640 tp 2670 lot 0.01 m15" value="">
+        <button id="btn-journal" class="btn-secondary" type="button">Ghi Shadow</button>
+      </div>
+      <div id="journal-out" class="journal-out">Chưa có bản ghi trong phiên.</div>
+    </section>
   </main>
 
   <script>
     (function () {
+      const SESSION_KEY_NAME = 'mrbit_api_key';
+
+      const apiKeyInput = document.getElementById('api-key-input');
+      const btnSaveKey = document.getElementById('btn-save-key');
+      const btnClearKey = document.getElementById('btn-clear-key');
+      const keyMetaEl = document.getElementById('key-meta');
+
       const btnVi = document.getElementById('btn-vi');
       const btnKo = document.getElementById('btn-ko');
       const statusEl = document.getElementById('status');
@@ -207,6 +248,59 @@
       const directionEl = document.getElementById('direction');
       const manualInput = document.getElementById('manual-text');
       const btnManual = document.getElementById('btn-manual');
+
+      const journalInput = document.getElementById('journal-text');
+      const btnJournal = document.getElementById('btn-journal');
+      const journalOutEl = document.getElementById('journal-out');
+
+      function readSessionApiKey() {
+        try {
+          return (window.sessionStorage.getItem(SESSION_KEY_NAME) || '').trim();
+        } catch (_) {
+          return '';
+        }
+      }
+
+      function refreshKeyIndicator() {
+        const hasKey = Boolean(readSessionApiKey());
+        keyMetaEl.textContent = hasKey
+          ? 'Đã lưu X-API-Key trong sessionStorage cho phiên hiện tại (không ghi log).'
+          : 'Chưa lưu X-API-Key trong phiên.';
+      }
+
+      btnSaveKey.addEventListener('click', function () {
+        const val = (apiKeyInput.value || '').trim();
+        try {
+          if (val) {
+            window.sessionStorage.setItem(SESSION_KEY_NAME, val);
+          } else {
+            window.sessionStorage.removeItem(SESSION_KEY_NAME);
+          }
+          apiKeyInput.value = '';
+        } catch (_) {
+          // Bỏ qua nếu trình duyệt chặn sessionStorage
+        }
+        refreshKeyIndicator();
+      });
+
+      btnClearKey.addEventListener('click', function () {
+        apiKeyInput.value = '';
+        try {
+          window.sessionStorage.removeItem(SESSION_KEY_NAME);
+        } catch (_) {}
+        refreshKeyIndicator();
+      });
+
+      refreshKeyIndicator();
+
+      function buildJsonHeaders() {
+        const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+        const sessionKey = readSessionApiKey() || (apiKeyInput.value || '').trim();
+        if (sessionKey) {
+          headers['X-API-Key'] = sessionKey;
+        }
+        return headers;
+      }
 
       const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
       let recognition = null;
@@ -218,7 +312,7 @@
       }
 
       if (!SpeechRecognition) {
-        setStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói (SpeechRecognition). Vui lòng dùng ô nhập văn bản bên dưới.', 'warn');
+        setStatus('Trình duyệt không hỗ trợ SpeechRecognition. Vui lòng dùng ô nhập văn bản bên dưới.', 'warn');
       }
 
       function speakText(text, targetLang) {
@@ -228,9 +322,7 @@
           const utter = new SpeechSynthesisUtterance(text);
           utter.lang = targetLang === 'ko' ? 'ko-KR' : 'vi-VN';
           window.speechSynthesis.speak(utter);
-        } catch (_) {
-          // Bỏ qua nếu trình duyệt chặn phát âm thanh
-        }
+        } catch (_) {}
       }
 
       async function requestTranslation(text, source, target) {
@@ -245,23 +337,62 @@
         try {
           const res = await fetch('/translate', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: buildJsonHeaders(),
             body: JSON.stringify({ text: clean, source, target })
           });
           const data = await res.json();
           if (!res.ok) {
-            setStatus('Lỗi: ' + (data.error || res.status), 'err');
+            setStatus('Lỗi (' + res.status + '): ' + (data.message || data.error || 'Yêu cầu thất bại'), 'err');
             return;
           }
           translationEl.textContent = data.translatedText || clean;
           const note = data.matched
             ? 'Nguồn: ' + data.provider + (data.fallback ? ' (dự phòng)' : '')
-            : 'Chưa khớp từ điển / cloud tắt — giữ nguyên văn bản gốc';
+            : 'Chưa khớp từ điển / cloud tắt — bỏ qua TTS (unmatched)';
           metaEl.textContent = note;
           setStatus('Hoàn tất.', 'ok');
-          speakText(data.translatedText, target);
+          if (data.matched && data.provider !== 'none') {
+            speakText(data.translatedText, target);
+          }
         } catch (err) {
           setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
+        }
+      }
+
+      async function submitJournal(text) {
+        const clean = (text || '').trim();
+        if (!clean) {
+          journalOutEl.textContent = 'Vui lòng nhập nội dung nhật ký giao dịch.';
+          return;
+        }
+        journalOutEl.textContent = 'Đang ghi nhận nhật ký shadow...';
+        try {
+          const res = await fetch('/journal', {
+            method: 'POST',
+            headers: buildJsonHeaders(),
+            body: JSON.stringify({ text: clean, deviceId: 'web-ui' })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            journalOutEl.textContent = 'Lỗi (' + res.status + '): ' + (data.message || data.error || 'Thất bại');
+            return;
+          }
+          const e = data.entry || {};
+          const s = data.shadow || {};
+          const l = data.llm || {};
+          journalOutEl.textContent =
+            '[' + (e.mode || 'shadow').toUpperCase() + ' • executed=' + String(Boolean(e.executed)) + '] ' +
+            (e.symbol || '?') + ' ' + (e.side || '?') +
+            (e.timeframe ? ' (' + e.timeframe + ')' : '') +
+            ' | Entry: ' + (e.entry ?? '-') +
+            ' | SL: ' + (e.sl ?? '-') +
+            ' | TP: ' + (e.tp ?? '-') +
+            ' | Lot: ' + (e.lot ?? '-') +
+            ' | R:R: ' + (e.rr ?? '-') + '\n' +
+            'NN Shadow: ' + (s.verdict || '-') + ' (score=' + (s.score ?? '-') + ')\n' +
+            'Tóm tắt: ' + (l.summary || e.summary || '-');
+        } catch (err) {
+          journalOutEl.textContent = 'Lỗi kết nối /journal: ' + err.message;
         }
       }
 
@@ -355,6 +486,16 @@
         if (e.key === 'Enter') {
           const parts = directionEl.value.split(':');
           requestTranslation(manualInput.value, parts[0], parts[1]);
+        }
+      });
+
+      btnJournal.addEventListener('click', function () {
+        submitJournal(journalInput.value);
+      });
+
+      journalInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          submitJournal(journalInput.value);
         }
       });
     })();
