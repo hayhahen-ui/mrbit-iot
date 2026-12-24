@@ -1,0 +1,7 @@
+<!doctype html><html lang="vi"><meta charset="utf-8"><title>MRBIT IoT Dịch đa ngôn ngữ</title>
+<body style="font-family:sans-serif;max-width:640px;margin:40px auto;padding:0 16px">
+<h1>MRBIT IoT — Dịch Việt ⇄ Hàn</h1>
+<input id="t" value="xin chào" style="width:70%;padding:10px"><button onclick="go()" style="padding:10px 18px">Dịch</button>
+<p id="o" style="font-size:28px"></p>
+<script>async function go(){let r=await fetch('/translate?text='+encodeURIComponent(t.value));let j=await r.json();o.textContent=j.out||'Chưa có trong từ điển demo'}</script>
+</body></html>
