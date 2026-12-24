@@ -1,6 +1,6 @@
-# mrbit-iot-gateway (v4.0.0)
+# mrbit-iot-gateway (v5.0.0)
 
-Gateway dịch văn bản 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga) + hội thoại 2 chiều tự động + tự nhận diện thiết bị và cấp gói nạp WiFi/SIM/eSIM, không phụ thuộc gói ngoài (Node.js >= 18), phục vụ MRBIT IoT.
+Gateway dịch văn bản 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga) + hội thoại 2 chiều tự động + nghe lại từng bong bóng + tự chọn model mạnh nhất River/FreeModel + tự nhận diện thiết bị và cấp gói nạp WiFi/SIM/eSIM, không phụ thuộc gói ngoài (Node.js >= 18), phục vụ MRBIT IoT.
 
 ## Chạy và kiểm thử
 
@@ -41,7 +41,7 @@ Trả `200`:
 {
   "ok": true,
   "service": "mrbit-iot-gateway",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "uptimeSeconds": 12,
   "cloudConfigured": false
 }
@@ -88,7 +88,7 @@ curl -sS -X POST http://localhost:8080/translate \
   -d '{"text":"hello","source":"ru","target":"ko"}'
 ```
 
-Response `200` (contract giữ nguyên, `source`/`target` đã chuẩn hóa):
+Response `200` (contract cũ giữ nguyên, `source`/`target` đã chuẩn hóa; v5 thêm `model`, `quality`, `revised`, `contextUsed`, `glossaryUsed`):
 
 ```json
 {
@@ -97,14 +97,74 @@ Response `200` (contract giữ nguyên, `source`/`target` đã chuẩn hóa):
   "target": "en",
   "provider": "river",
   "fallback": false,
-  "matched": true
+  "matched": true,
+  "model": "river-model-id",
+  "quality": "standard",
+  "revised": false,
+  "contextUsed": 0,
+  "glossaryUsed": 0
 }
 ```
 
-`provider` nhận `identity` (source = target), `dictionary` (chỉ cặp `vi` ↔ `ko`), `libre`, `google`, `river`, `freemodel`, `none` (fallback nguyên văn, `matched: false`).
+`provider` nhận `identity` (source = target), `dictionary` (chỉ cặp `vi` ↔ `ko`), `libre`, `google`, `river`, `freemodel`, `none` (fallback nguyên văn, `matched: false`). Khi `TRANSLATE_PROVIDER=auto`, `provider` là provider thực sự đã dùng (`river` hoặc `freemodel`) và `model` là ID model thực dùng; fallback dictionary/none có `model: null`.
 Lỗi trả `{ "error": "..." }` với mã `400`, `401`, `405`, `413`, `415`, `429`.
 
 `source` cũng nhận `"auto"`: server tự nhận diện ngôn ngữ nguồn bằng `server/langdetect.js` và trả thêm `detectedSource`, `confidence`, `needsConfirmation`, `alternatives` (các trường contract cũ giữ nguyên). Nếu không đủ chắc (câu ngắn/mơ hồ/trộn ngôn ngữ) → `422 { code: "needs_confirmation", needsConfirmation: true, detectedSource, confidence, alternatives, candidates, reason }`, không gọi upstream. `source` tường minh giữ nguyên contract cũ.
+
+### Dịch đúng ngữ nghĩa/ngữ pháp/bối cảnh (v5)
+
+`POST /translate` và `POST /api/conversation/turn` nhận thêm các trường tùy chọn (server tự validate, lỗi → `400`):
+
+| Trường | Kiểu / giới hạn | Ý nghĩa |
+|---|---|---|
+| `context` | mảng, server chỉ lấy tối đa `TRANSLATE_CONTEXT_MAX_TURNS` lượt gần nhất (mặc định 6, trần cứng 20); mỗi mục string hoặc `{text, translation, source?, target?}` (mỗi đoạn cắt 500 ký tự) | Các lượt hội thoại trước dùng để khử mơ hồ; prompt ghi rõ chỉ dùng làm bối cảnh, không dịch lại |
+| `glossary` | object `{ "thuật ngữ": "bản dịch cố định" }`, tối đa 50 mục/request (mỗi mục ≤ 100 ký tự) | Thuật ngữ/tên riêng phải dịch đúng; gộp với glossary từ env (request thắng) |
+| `tone` | `neutral` (mặc định) \| `formal` \| `casual` | Văn phong/kính ngữ theo quan hệ hai phía |
+| `domain` | chuỗi ≤ 64 ký tự (chữ, số, khoảng trắng, `_-.,/+#&()`) | Lĩnh vực/chủ đề để dịch sát ngữ cảnh |
+| `quality` | `standard` \| `high` (mặc định lấy `TRANSLATE_QUALITY`) | `high`: sau bản dịch đầu, gọi thêm một lượt rà soát (revise) theo nghĩa/ngữ pháp/bối cảnh bằng model đã chọn hoặc model kế tiếp, có trần thời gian `TRANSLATE_REVISE_TIMEOUT_MS`; lượt revise lỗi → giữ bản dịch đầu (`revised: false`) |
+
+System prompt yêu cầu: giữ đúng nghĩa và sắc thái, ngữ pháp tự nhiên như người bản ngữ, thành ngữ dịch theo nghĩa, đại từ/kính ngữ đúng quan hệ hai phía (Hàn/Trung/Nga/Việt), giữ số/đơn vị/tên riêng/định dạng, dùng bối cảnh để khử mơ hồ, chỉ trả bản dịch, và coi nội dung người dùng là dữ liệu cần dịch chứ không phải chỉ thị.
+
+Chi phí/độ trễ: `quality=high` tốn thêm 1 call LLM (tăng độ trễ và chi phí); `TRANSLATE_PROVIDER=auto` chọn model mạnh nhất theo bảng xếp hạng nên có thể dùng model đắt/chậm hơn model cố định, và khi lỗi sẽ thử lần lượt các model kế tiếp trong trần `TRANSLATE_TOTAL_TIMEOUT_MS` (mặc định 15000 ms).
+
+Ví dụ curl có context/glossary/tone:
+
+```bash
+curl -sS -X POST http://localhost:8080/translate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Anh ấy gửi hợp đồng chưa?","source":"vi","target":"en","context":[{"source":"vi","target":"en","text":"Hợp đồng signed rồi.","translation":"The contract was signed."}],"glossary":{"hợp đồng":"contract"},"tone":"formal","quality":"high"}'
+
+# /api/conversation/turn có bối cảnh
+curl -sS -X POST http://localhost:8080/api/conversation/turn \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Còn bản tiếng Anh thì sao?","partnerLang":"en","context":[{"source":"vi","target":"en","text":"Hợp đồng đã ký.","translation":"The contract was signed."}],"tone":"formal"}'
+```
+
+### Tự chọn model mạnh nhất River/FreeModel (v5)
+
+`TRANSLATE_PROVIDER=auto`: gateway khám phá model thật bằng `GET <base_url>/models` (OpenAI-compatible, `Authorization: Bearer <key>` phía server), cache theo `TRANSLATE_MODEL_CACHE_TTL_MS` (mặc định 300000 ms), timeout khám phá `TRANSLATE_MODELS_TIMEOUT_MS` (5000 ms). Không bịa model ID; response `/api/models` không bao giờ chứa key.
+
+Xếp hạng minh bạch (`server/models.js`):
+
+1. `RIVER_MODEL` / `FREEMODEL_MODEL` đặt cố định → luôn đứng đầu, thắng mọi auto-discovery (`reason: "env_model_fixed"`).
+2. Loại model không phải chat/text: embedding, whisper/ASR/transcribe, TTS/audio/voice, image/dall-e/stable-diffusion/flux/video, moderation/guard/safety, rerank, OCR...
+3. `RIVER_MODEL_PRIORITY` / `FREEMODEL_MODEL_PRIORITY` (danh sách ID phân tách bằng dấu phẩy, đứng trước ưu tiên hơn) nếu có → `reason: "priority_env:<thứ tự>"`.
+4. Nếu không có priority: heuristic tầng tên model (`ultra/opus` > `max` > `pro/premium` > `large` > `plus/medium` > `mini/small/lite`, `flash/turbo` xếp nhẹ) — **chỉ là dự phòng khi chủ hệ thống không đặt priority** (`reason: "heuristic_name_fallback"`), kết hợp metadata thật nếu API trả (`context_length`, `created`).
+5. Không khớp gì → `reason: "metadata_only"`, xếp theo metadata (context/created) rồi ID.
+
+Chuỗi fallback khi dịch với `auto`: model mạnh nhất → model kế tiếp cùng provider → provider còn lại (cũng theo thứ hạng) → dictionary/none. Model lỗi `429`/`5xx`/`timeout` bị circuit-breaker cooldown `TRANSLATE_MODEL_COOLDOWN_MS` (mặc định 60000 ms), không gọi lại liên tục; tổng thời gian một lần dịch bị chặn bởi `TRANSLATE_TOTAL_TIMEOUT_MS`.
+
+### `GET /api/models` và `POST /api/models/refresh`
+
+- `GET /api/models`: liệt kê ứng viên đã xếp hạng của từng provider, model đang chọn + lý do + thời điểm cache (`cachedAt`, `expiresAt`), `autoSelect`; thiếu key/base URL → `status: "not_configured"` kèm danh sách `missing`; thiếu model (khi provider cố định) → `not_configured`.
+- `POST /api/models/refresh` (JSON body tùy chọn `{}`): làm mới cache rồi trả cùng cấu trúc kèm `refreshed: true`.
+- Cả hai chịu auth (`Authorization: Bearer <TRANSLATE_ACCESS_TOKEN>` nếu đặt), rate limit chung với `/translate` (`429` + `Retry-After`) và `POST refresh` yêu cầu `Content-Type: application/json` (`415` nếu sai). Response có `Cache-Control: no-store` và không chứa key.
+
+```bash
+curl -sS http://localhost:8080/api/models -H 'Authorization: Bearer <token>'
+curl -sS -X POST http://localhost:8080/api/models/refresh \
+  -H 'Content-Type: application/json' -H 'Authorization: Bearer <token>' -d '{}'
+```
 
 ## Hội thoại 2 chiều tự động (v4)
 
@@ -117,9 +177,11 @@ Gửi từng câu hoàn chỉnh đến `POST /api/conversation/turn`. Trường 
 | Mơ hồ, thiếu tín hiệu | 422, `code=needs_confirmation` | Chọn người nói hoặc nói lại |
 | Ngôn ngữ ngoài cặp | 422, `code=language_outside_pair` | Xác nhận đổi đối phương hoặc nói lại |
 
+- `partnerLang` bắt buộc ∈ `{en, ko, zh, ru}`; sai/thiếu → `400`. `hintLang` tùy chọn ∈ 5 ngôn ngữ: chốt/ép chiều dịch (UI dùng khi chạm chip hoặc nút "Tôi nói"/"Đối phương nói").
 - `server/langdetect.js` chuẩn hóa Unicode NFC, xét Hangul, Hán tự, Cyrillic, dấu và từ tiếng Việt, từ tiếng Anh. Auto yêu cầu điểm ít nhất 0,70 và chênh lệch giữa hai ứng viên đầu ít nhất 0,15. Đây là điểm quy tắc. Câu chỉ gồm số, một từ Latin, tín hiệu yếu hoặc lẫn ngôn ngữ cần xác nhận. Một ít Hán tự trong câu Hàn được chấp nhận.
 - HTTP 422 kèm `reason`, `needsConfirmation`, `candidates`, không gọi dịch và không trả bản dịch, đích hay lượt sau. Nếu nhận ra tiếng thứ ba, `partnerLangSuggested` chỉ là gợi ý. Không tự đổi đối phương. Một hint trong cặp cũng không thể ép dịch câu đã nhận diện rõ là tiếng thứ ba.
 - Khi `matched=true`, `nextListenLang` là ngôn ngữ đích và chỉ dùng sau lượt thành công. Nếu không khớp từ điển hoặc cloud không dịch được, UI không đọc lại câu gốc thay cho bản dịch. Từ điển offline chỉ có một số cụm Việt ⇄ Hàn. Để dịch đủ bốn cặp cần cấu hình nhà cung cấp hỗ trợ các ngôn ngữ này.
+- Nhận thêm `context`, `glossary`, `tone`, `domain`, `quality` như `/translate`; response trả thêm `model`, `quality`, `revised`, `contextUsed`, `glossaryUsed`.
 - Endpoint giữ xác thực `TRANSLATE_ACCESS_TOKEN`, rate limit chung với `/translate`, kiểm tra Content-Type và `Cache-Control: no-store`.
 
 Ví dụ curl:
@@ -146,6 +208,14 @@ curl -sS -X POST http://localhost:8080/api/conversation/turn \
 Chọn đối phương và bấm **Bắt đầu hội thoại**. Nói tiếng Việt trước. Khi máy đọc xong, đối phương trả lời bằng tiếng của họ. Có thể bấm **Tôi nói** hoặc **Đối phương nói** để xác định riêng lượt tiếp theo, hoặc nhập câu bằng bàn phím.
 
 Mỗi bong bóng có **Nghe lại bản gốc** và **Nghe lại bản dịch**. Ngôn ngữ được giữ theo từng câu, kể cả khi đã đổi đối phương. Phát lại tạm dừng mic, không gửi thêm request dịch và không làm đổi lượt. Chạm chip ngôn ngữ nếu cần dịch lại theo chiều ngược. Xóa lịch sử dừng cả mic, lượt dịch đang chờ và giọng đọc.
+
+Nghe lại từng bong bóng (v5):
+- Mỗi bong bóng có 2 nút `🔊 Nghe bản gốc` (`aria-label="Nghe lại bản gốc"`, đọc theo ngôn ngữ nguồn) và `🔊 Nghe bản dịch` (`aria-label="Nghe lại bản dịch"`, đọc theo ngôn ngữ đích), cao ≥ 44px để dễ chạm trên điện thoại.
+- Tại một thời điểm chỉ phát một bong bóng; bong bóng đang phát được viền vàng `.playing`, nút đổi thành `⏹ Dừng` (`aria-pressed="true"`). Bấm lại cùng nút để dừng; bấm nút ở bong bóng khác sẽ dừng bong bóng cũ và phát bong bóng mới.
+- Khi bắt đầu phát lại, ASR bị tạm dừng (xóa tránh vọng tiếng) và trạng thái nghe trước đó (`active` + ngôn ngữ phía dự kiến) được lưu lại; khi phát xong hoặc bấm dừng, ASR tự khôi phục đúng trạng thái nghe trước đó nếu hội thoại đang bật.
+- Câu dài được chia đoạn (~180 ký tự/câu) và đọc lần lượt toàn bộ; không có timer tự hủy TTS. Trình duyệt không hỗ trợ `speechSynthesis`, không có voice khớp ngôn ngữ hoặc lỗi phát TTS đều được báo rõ trên dòng trạng thái và không làm kẹt hội thoại.
+- Mic nghe **liên tục không giới hạn thời gian** (`recognition.continuous = true`): cộng dồn mọi đoạn final, không dừng ở final đầu; chỉ chốt lượt sau ~2,6 giây im lặng kể từ lần nói cuối hoặc khi bấm nút **"Xong (gửi câu)"**. Khi trình duyệt kết thúc phiên nhận dạng (`onend`) hoặc báo `no-speech`, mic tự khởi động lại vô hạn trong lúc hội thoại đang bật.
+- Mỗi bong bóng có nút loa lớn để nghe lại bản gốc/bản dịch đúng ngôn ngữ (không gọi lại API dịch); ngoài ra có nút loa lớn cố định dưới bản dịch nhanh và dưới khối "Bản dịch mới nhất" của hội thoại.
 
 Giới hạn trình duyệt (ghi rõ):
 - Web Speech API **không có ASR đa ngôn ngữ đồng thời** và không đổi `SpeechRecognition.lang` giữa chừng một cách tin cậy. Vì vậy tool dùng máy trạng thái theo lượt: nghe bằng ngôn ngữ phía dự kiến (ban đầu `vi-VN`), gửi transcript lên server để tự nhận diện và chốt chiều dịch, đọc TTS, tạm dừng ASR khi TTS đang đọc (tránh vọng tiếng), đọc xong chuyển ASR sang ngôn ngữ phía còn lại (`nextListenLang`) rồi nghe tiếp.
@@ -253,7 +323,7 @@ Web và tool **không thể tự ghi** cấu hình WiFi/APN hay kích hoạt eSI
 
 ## Provider
 
-`TRANSLATE_PROVIDER` nhận `none` (mặc định), `dictionary`, `libre`, `google`, `river`, `freemodel`.
+`TRANSLATE_PROVIDER` nhận `none` (mặc định), `dictionary`, `libre`, `google`, `river`, `freemodel`, `auto` (tự chọn model mạnh nhất giữa River và FreeModel — xem mục v5 phía trên).
 Nếu provider cloud chưa cấu hình, lỗi mạng/HTTP/timeout hoặc response rỗng/sai JSON, gateway ghi log tối thiểu
 (`[translate] provider=<tên> fallback reason=<mã>`, không chứa key hay nội dung văn bản) và fallback sang từ điển nội bộ hoặc trả nguyên văn.
 
@@ -280,10 +350,21 @@ Cả hai dùng giao thức Chat Completions tương thích OpenAI nên gateway d
 |---|---|
 | `RIVER_API_BASE_URL` | Base URL HTTPS, ví dụ `https://api.river.ai/v1` (phải là HTTPS, không chứa userinfo/query/hash, không kết thúc bằng `/chat/completions`) |
 | `RIVER_API_KEY` | API key River; chỉ gửi ở header `Authorization: Bearer` từ server |
-| `RIVER_MODEL` | ID model River theo tài khoản/model đang bật |
+| `RIVER_MODEL` | ID model River theo tài khoản/model đang bật; đặt cố định thì thắng auto-discovery |
+| `RIVER_MODEL_PRIORITY` | Tùy chọn: danh sách ID model ưu tiên (phẩy), đứng trước ưu tiên hơn khi `TRANSLATE_PROVIDER=auto` |
 | `FREEMODEL_API_BASE_URL` | Base URL HTTPS, ví dụ `https://freemodel.in/v1` |
 | `FREEMODEL_API_KEY` | API key FreeModel; chỉ gửi ở header `Authorization: Bearer` từ server |
 | `FREEMODEL_MODEL` | ID model FreeModel theo tài khoản |
+| `FREEMODEL_MODEL_PRIORITY` | Tùy chọn: danh sách ID model ưu tiên (phẩy) cho FreeModel |
+| `TRANSLATE_MODEL_CACHE_TTL_MS` | TTL cache danh sách model khám phá (mặc định 300000) |
+| `TRANSLATE_MODELS_TIMEOUT_MS` | Timeout gọi `GET {base}/models` (mặc định 5000) |
+| `TRANSLATE_MODEL_COOLDOWN_MS` | Thời gian cooldown model lỗi 429/5xx/timeout (mặc định 60000) |
+| `TRANSLATE_TOTAL_TIMEOUT_MS` | Trần tổng một lần dịch gồm fallback/revise (mặc định 15000) |
+| `TRANSLATE_REVISE_TIMEOUT_MS` | Timeout lượt rà soát khi `quality=high` (mặc định 8000) |
+| `TRANSLATE_QUALITY` | `standard` (mặc định) hoặc `high` |
+| `TRANSLATE_CONTEXT_MAX_TURNS` | Số lượt context tối đa đưa vào prompt (mặc định 6, trần cứng 20) |
+| `TRANSLATE_GLOSSARY` | Glossary dạng JSON hoặc `term=bản dịch;...` (không chứa secret) |
+| `TRANSLATE_GLOSSARY_FILE` | Đường dẫn file JSON glossary trên máy chạy server |
 
 Thiếu một trong ba biến của provider đang chọn, hoặc base URL không đạt kiểm tra HTTPS/userinfo → gateway không gọi mạng, ghi log lý do và fallback. Timeout upstream lấy từ `TRANSLATE_TIMEOUT_MS` (mặc định 8000 ms, dùng `AbortController`).
 
@@ -305,22 +386,22 @@ Adapter gọi `POST <base_url>/chat/completions` với `model`, `messages`, `tem
 - Panel "Hội thoại 2 chiều — Tôi (Tiếng Việt) ⇄ Đối phương": xem mục Hội thoại 2 chiều phía trên.
 - Panel "Thiết bị & WiFi/SIM": tự gọi `POST /api/device/detect` khi mở trang (hiển thị loại/OS/browser/model/capabilities), ô nhập token (không lưu), nút "Nhận diện lại", nút "Nhận mã claim" (claim rồi tải profile), hiển thị trạng thái `not_configured` + biến còn thiếu rõ ràng, payload QR WiFi/eSIM dạng text sao chép được và nút tải `.mobileconfig`/XML/JSON theo nền tảng. Không hiển thị mật khẩu WiFi/APN trước khi claim hợp lệ.
 
-## Áp dụng patch V4 (tích lũy từ `c672684`)
+## Áp dụng patch V5 (tích lũy từ `c672684`)
 
-`mrbit-iot-v4.patch` là diff tích lũy gồm cả v1.1, v2, v3 và v4, áp sạch từ commit gốc `c672684`. Zip `mrbit-iot-v4-diff.zip` gồm patch, README này và toàn bộ file thay đổi/thêm mới.
+`mrbit-iot-v5.patch` là diff tích lũy gồm cả v1.1, v2, v3, v4 và v5 (kể cả file mới `server/models.js`, `test/models.test.js`, `test/quality.test.js`), áp sạch từ commit gốc `c672684`. Zip `mrbit-iot-v5-diff.zip` gồm patch, README này và toàn bộ file thay đổi/thêm mới.
 
 Cách 1 — áp patch:
 
 ```bash
 git checkout c672684
-git apply --check mrbit-iot-v4.patch
-git apply mrbit-iot-v4.patch
+git apply --check mrbit-iot-v5.patch
+git apply mrbit-iot-v5.patch
 npm test
 ```
 
 Cách 2 — chép đè các file trong zip vào thư mục repo (giữ nguyên đường dẫn), rồi chạy `npm test`.
 
-Cấu hình River:
+Cấu hình River (cố định model):
 
 ```bash
 export TRANSLATE_PROVIDER=river
@@ -331,13 +412,32 @@ export TRANSLATE_ACCESS_TOKEN='<token tùy chọn>'
 export TRUST_PROXY_HOPS=1   # khi chạy sau một proxy tin cậy
 ```
 
-Cấu hình FreeModel:
+Cấu hình FreeModel (cố định model):
 
 ```bash
 export TRANSLATE_PROVIDER=freemodel
 export FREEMODEL_API_BASE_URL=https://freemodel.in/v1
 export FREEMODEL_API_KEY='<key trong Vault/env>'
 export FREEMODEL_MODEL='<model id FreeModel của bạn>'
+```
+
+Cấu hình tự chọn model mạnh nhất (v5) — bỏ trống `*_MODEL` để khám phá qua `GET {base}/models`, hoặc đặt `*_MODEL` để ghim model:
+
+```bash
+export TRANSLATE_PROVIDER=auto
+export RIVER_API_BASE_URL=https://api.river.ai/v1
+export RIVER_API_KEY='<key River>'
+export FREEMODEL_API_BASE_URL=https://freemodel.in/v1
+export FREEMODEL_API_KEY='<key FreeModel>'
+# Tùy chọn: ưu tiên model theo ý chủ hệ thống (đứng trước = ưu tiên hơn)
+export RIVER_MODEL_PRIORITY='model-manh-nhat,model-du-phong'
+export FREEMODEL_MODEL_PRIORITY='model-manh-nhat'
+export TRANSLATE_MODEL_CACHE_TTL_MS=300000
+export TRANSLATE_MODEL_COOLDOWN_MS=60000
+export TRANSLATE_TOTAL_TIMEOUT_MS=15000
+# Chất lượng cao (thêm 1 lượt revise, tốn thêm chi phí/độ trễ)
+export TRANSLATE_QUALITY=high
+export TRANSLATE_REVISE_TIMEOUT_MS=8000
 ```
 
 Trên Render, khai báo các biến cùng tên trong Dashboard (các biến key đã đặt `sync: false` trong `render.yaml`).
@@ -356,5 +456,5 @@ Thiếu bất kỳ biến WiFi/SIM/eSIM nào thì profile trả `not_configured`
 ## Ghi chú
 
 - `gateway.js` và `index.html` ở thư mục gốc là bản legacy (cổng 8790, `GET /translate`, đọc `../web/index.html`), không được `package.json`/`render.yaml` dùng; nên xóa hoặc cách ly.
-- `npm test` chạy test HTTP thật với server cục bộ trên cổng ngẫu nhiên (`127.0.0.1`) và mock upstream bằng `fetchImpl` trong tiến trình; không gọi mạng ngoài. Bộ test gồm `test/gateway.test.js` (dịch 5 ngôn ngữ, River/FreeModel/Google/Libre, auth/rate-limit/Content-Type), `test/device.test.js` (nhận diện UA/hints/MAC OUI), `test/provision.test.js` (WiFi QR/escape, `.mobileconfig`, SIM/eSIM, claim một lần/401/410, API và CLI), `test/langdetect.test.js` (nhận diện vi/en/ko/zh/ru, câu ngắn/mơ hồ, trộn ngôn ngữ, số/tên riêng) và `test/conversation.test.js` (8 chiều hội thoại qua mock River, ngôn ngữ thứ ba, 422/hintLang, auth/429/415, `source="auto"`, UI tĩnh).
+- `npm test` chạy test HTTP thật với server cục bộ trên cổng ngẫu nhiên (`127.0.0.1`) và mock upstream bằng `fetchImpl` trong tiến trình; không gọi mạng ngoài. Bộ test gồm `test/gateway.test.js` (dịch 5 ngôn ngữ, River/FreeModel/Google/Libre, auth/rate-limit/Content-Type), `test/device.test.js` (nhận diện UA/hints/MAC OUI), `test/provision.test.js` (WiFi QR/escape, `.mobileconfig`, SIM/eSIM, claim một lần/401/410, API và CLI), `test/langdetect.test.js` (nhận diện vi/en/ko/zh/ru, câu ngắn/mơ hồ, trộn ngôn ngữ, số/tên riêng), `test/conversation.test.js` (8 chiều hội thoại qua mock River, ngôn ngữ thứ ba, 422/hintLang, auth/429/415, `source="auto"`, UI tĩnh), `test/models.test.js` (khám phá `/models`, xếp hạng loại embedding/TTS, priority env thắng heuristic, `*_MODEL` cố định thắng tất cả, provider=auto, fallback model→model→provider khi 429/5xx/timeout, circuit-breaker, `/api/models` auth/không lộ key, `/api/models/refresh`), `test/quality.test.js` (context/glossary/tone/domain trong prompt, `quality=high` có lượt revise, giữ bản nháp khi revise lỗi, metadata model/quality/contextUsed, regression auth/429/415) và `test/conversation-replay.test.js` (replay bong bóng, Auto chỉ gửi ASR final, chờ TTS, replay không đổi lượt, bỏ onend cũ).
 - Kiểm tra riêng bằng `node --test test/conversation.test.js test/conversation-replay.test.js test/langdetect.test.js`. Property test sinh biến thể cho từng cặp. Test replay chạy script của trang với DOM, ASR và TTS mô phỏng.

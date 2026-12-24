@@ -1,4 +1,5 @@
-# mrbit-iot-gateway 4.0.0 — hội thoại 2 chiều dùng chung translator/rate-limit với /translate, không thêm biến môi trường.
+# mrbit-iot-gateway 5.0.0 — provider=auto khám phá model qua GET {base}/models; thêm quality/glossary/context và TTL/cooldown model.
+# Đặt TRANSLATE_PROVIDER=auto (hoặc river/freemodel) sau khi điền RIVER_*/FREEMODEL_* trên dashboard.
 services:
   - type: web
     name: mrbit-iot-gateway
@@ -12,6 +13,24 @@ services:
         value: none
       - key: TRANSLATE_TIMEOUT_MS
         value: "8000"
+      - key: TRANSLATE_TOTAL_TIMEOUT_MS
+        value: "15000"
+      - key: TRANSLATE_REVISE_TIMEOUT_MS
+        value: "8000"
+      - key: TRANSLATE_QUALITY
+        value: standard
+      - key: TRANSLATE_CONTEXT_MAX_TURNS
+        value: "6"
+      - key: TRANSLATE_GLOSSARY
+        sync: false
+      - key: TRANSLATE_GLOSSARY_FILE
+        sync: false
+      - key: TRANSLATE_MODEL_CACHE_TTL_MS
+        value: "300000"
+      - key: TRANSLATE_MODELS_TIMEOUT_MS
+        value: "5000"
+      - key: TRANSLATE_MODEL_COOLDOWN_MS
+        value: "60000"
       - key: TRANSLATE_API_URL
         sync: false
       - key: TRANSLATE_API_KEY
@@ -70,9 +89,13 @@ services:
         sync: false
       - key: RIVER_MODEL
         sync: false
+      - key: RIVER_MODEL_PRIORITY
+        sync: false
       - key: FREEMODEL_API_BASE_URL
         sync: false
       - key: FREEMODEL_API_KEY
         sync: false
       - key: FREEMODEL_MODEL
+        sync: false
+      - key: FREEMODEL_MODEL_PRIORITY
         sync: false

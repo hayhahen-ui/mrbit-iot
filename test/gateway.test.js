@@ -5,7 +5,8 @@ const assert = require('node:assert/strict');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createServer } = require('../server/gateway');
+const vm = require('node:vm');
+const { createServer, createFreeModelLimiter } = require('../server/gateway');
 
 const WEB_INDEX = path.join(__dirname, '..', 'web', 'index.html');
 const BASE_ENV = {
@@ -695,7 +696,19 @@ for (const providerCase of [
             assert.equal(res.status, 200, `${source}->${target}`);
             assert.deepEqual(
               Object.keys(res.json).sort(),
-              ['fallback', 'matched', 'provider', 'source', 'target', 'translatedText'],
+              [
+                'contextUsed',
+                'fallback',
+                'glossaryUsed',
+                'matched',
+                'model',
+                'provider',
+                'quality',
+                'revised',
+                'source',
+                'target',
+                'translatedText'
+              ],
               `${source}->${target}`
             );
             assert.equal(res.json.translatedText, `translated-${i + 1}`, `${source}->${target}`);
@@ -889,7 +902,7 @@ test('web/index.html có đủ 5 ngôn ngữ, nút hoán đổi, mã ASR/TTS và
   assert.ok(html.includes('JSON.stringify({ text: clean, source: source, target: target })'));
 });
 
-test('healthz báo version 4.0.0 và provider river configured đúng', async () => {
+test('healthz báo version 5.0.0 và provider river configured đúng', async () => {
   const gateway = await startGateway({
     TRANSLATE_PROVIDER: 'river',
     RIVER_API_BASE_URL: 'https://api.river.ai/v1',
@@ -901,9 +914,485 @@ test('healthz báo version 4.0.0 và provider river configured đúng', async ()
     assert.equal(res.status, 200);
     assert.equal(res.json.ok, true);
     assert.equal(res.json.service, 'mrbit-iot-gateway');
-    assert.equal(res.json.version, '4.0.0');
+    assert.equal(res.json.version, '5.0.0');
     assert.equal(res.json.cloudConfigured, true);
   } finally {
     await gateway.close();
   }
+});
+
+test('FreeModel limiter: mặc định 30 rpm và tối đa 2 request đồng thời', () => {
+  let clock = 1000000;
+  const limiter = createFreeModelLimiter({ env: {}, now: () => clock });
+  assert.equal(limiter.maxRpm, 30);
+  assert.equal(limiter.maxConcurrent, 2);
+
+  const first = limiter.acquire();
+  const second = limiter.acquire();
+  assert.equal(first.ok, true);
+  assert.equal(second.ok, true);
+  const third = limiter.acquire();
+  assert.equal(third.ok, false);
+  assert.equal(third.code, 'freemodel_concurrency_limit');
+  assert.equal(third.retryAfterSeconds, 1);
+  first.release();
+  second.release();
+  first.release();
+  const fourth = limiter.acquire();
+  assert.equal(fourth.ok, true);
+  fourth.release();
+
+  const rpmLimiter = createFreeModelLimiter({ env: {}, now: () => clock });
+  for (let i = 0; i < 30; i += 1) {
+    const slot = rpmLimiter.acquire();
+    assert.equal(slot.ok, true, `slot ${i + 1}`);
+    slot.release();
+  }
+  const overRpm = rpmLimiter.acquire();
+  assert.equal(overRpm.ok, false);
+  assert.equal(overRpm.code, 'freemodel_rpm_limit');
+  assert.equal(overRpm.retryAfterSeconds, 60);
+
+  clock += 60000;
+  const afterWindow = rpmLimiter.acquire();
+  assert.equal(afterWindow.ok, true);
+  afterWindow.release();
+});
+
+test('FreeModel 30 rpm: request thứ 31 không gọi upstream, fallback kèm log an toàn, không lộ key', async () => {
+  const apiKey = 'freemodel-secret-key-rpm';
+  const upstream = fakeUpstream(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ choices: [{ message: { content: '안녕하세요' } }] })
+  }));
+  const gateway = await startGateway(
+    {
+      TRANSLATE_PROVIDER: 'freemodel',
+      FREEMODEL_API_BASE_URL: 'https://freemodel.in/v1',
+      FREEMODEL_API_KEY: apiKey,
+      FREEMODEL_MODEL: 'freemodel-model-test'
+    },
+    upstream.fetchImpl
+  );
+  try {
+    for (let i = 0; i < 30; i += 1) {
+      const ok = await jsonPost(gateway.port, samplePayload);
+      assert.equal(ok.status, 200, `request ${i + 1}`);
+      assert.equal(ok.json.provider, 'freemodel');
+      assert.equal(ok.json.model, 'freemodel-model-test');
+      assert.equal(ok.json.fallback, false);
+    }
+    assert.equal(upstream.calls.length, 30);
+
+    const over = await captureWarnings(() => jsonPost(gateway.port, samplePayload));
+    assert.equal(over.result.status, 200);
+    assert.equal(upstream.calls.length, 30, 'request 31 không được gọi upstream');
+    assert.equal(over.result.json.provider, 'dictionary');
+    assert.equal(over.result.json.fallback, true);
+    assert.equal(over.result.json.matched, true);
+    const joined = over.messages.join('\n');
+    assert.match(joined, /provider=freemodel fallback reason=freemodel_rpm_limit/);
+    assert.ok(!joined.includes(apiKey));
+    assert.ok(!over.result.text.includes(apiKey));
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('FreeModel tối đa 2 request đồng thời: request thứ 3 không gọi upstream và fallback', async () => {
+  const apiKey = 'freemodel-secret-key-concurrency';
+  const pending = [];
+  const upstream = fakeUpstream(() => new Promise((resolve) => { pending.push(resolve); }));
+  const gateway = await startGateway(
+    {
+      TRANSLATE_PROVIDER: 'freemodel',
+      FREEMODEL_API_BASE_URL: 'https://freemodel.in/v1',
+      FREEMODEL_API_KEY: apiKey,
+      FREEMODEL_MODEL: 'freemodel-model-test'
+    },
+    upstream.fetchImpl
+  );
+  try {
+    const first = jsonPost(gateway.port, samplePayload);
+    const second = jsonPost(gateway.port, samplePayload);
+    for (let i = 0; i < 400 && pending.length < 2; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(pending.length, 2);
+
+    const third = await captureWarnings(() => jsonPost(gateway.port, samplePayload));
+    assert.equal(third.result.status, 200);
+    assert.equal(pending.length, 2, 'request thứ 3 không được gọi upstream khi đã có 2 request đang chạy');
+    assert.equal(third.result.json.provider, 'dictionary');
+    assert.equal(third.result.json.fallback, true);
+    assert.match(third.messages.join('\n'), /provider=freemodel fallback reason=freemodel_concurrency_limit/);
+
+    const reply = () => ({ ok: true, status: 200, json: async () => ({ choices: [{ message: { content: '안녕하세요' } }] }) });
+    pending.forEach((resolve) => resolve(reply()));
+    const [r1, r2] = await Promise.all([first, second]);
+    assert.equal(r1.status, 200);
+    assert.equal(r2.status, 200);
+    assert.equal(r1.json.provider, 'freemodel');
+    assert.equal(r2.json.provider, 'freemodel');
+    assert.ok(!third.result.text.includes(apiKey));
+  } finally {
+    await gateway.close();
+  }
+});
+
+test('provider=auto: lỗi xác thực/validate 4xx không fallback model hay provider khác', async () => {
+  for (const [status, publicCode] of [
+    [400, 'upstream_validation_error'],
+    [401, 'upstream_auth_error'],
+    [403, 'upstream_auth_error'],
+    [422, 'upstream_validation_error']
+  ]) {
+    const upstream = fakeUpstream(async () => ({
+      ok: false,
+      status,
+      json: async () => ({ error: 'rejected' })
+    }));
+    const env = {
+      TRANSLATE_PROVIDER: 'auto',
+      RIVER_API_BASE_URL: 'https://api.river.ai/v1',
+      RIVER_API_KEY: 'river-secret-key-auth',
+      RIVER_MODEL: 'river-ultra',
+      FREEMODEL_API_BASE_URL: 'https://freemodel.in/v1',
+      FREEMODEL_API_KEY: 'freemodel-secret-key-auth',
+      FREEMODEL_MODEL: 'free-max'
+    };
+    const { result: res, messages: logs } = await captureWarnings(async () => {
+      const gateway = await startGateway(env, upstream.fetchImpl);
+      try {
+        return await jsonPost(gateway.port, samplePayload);
+      } finally {
+        await gateway.close();
+      }
+    });
+    assert.equal(res.status, 502, `status ${status}`);
+    assert.equal(res.json.code, publicCode, `status ${status}`);
+    assert.equal(res.json.fallback, false, `status ${status}`);
+    const chatCalls = upstream.calls.filter((call) => /\/chat\/completions$/.test(call.url));
+    assert.equal(chatCalls.length, 1, `status ${status}: không thử model/provider khác`);
+    assert.equal(JSON.parse(chatCalls[0].body).model, 'river-ultra');
+    assert.match(logs.join('\n'), new RegExp(`provider=river model=river-ultra fallback reason=http_${status}`));
+    assert.ok(!res.text.includes('secret-key'));
+    assert.ok(!logs.join('\n').includes('secret-key'));
+  }
+});
+
+function createUiHarness() {
+  const elements = new Map();
+  const makeElement = (tag, id) => {
+    const listeners = {};
+    const attrs = {};
+    const classes = new Set();
+    const el = {
+      tagName: String(tag || 'div').toUpperCase(),
+      id: id || '',
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      title: '',
+      type: '',
+      disabled: false,
+      scrollTop: 0,
+      scrollHeight: 0,
+      dataset: {},
+      style: {},
+      children: [],
+      parentNode: null,
+      classList: {
+        add: (name) => classes.add(name),
+        remove: (name) => classes.delete(name),
+        toggle: (name, force) => {
+          const on = force === undefined ? !classes.has(name) : Boolean(force);
+          if (on) classes.add(name);
+          else classes.delete(name);
+          return on;
+        },
+        contains: (name) => classes.has(name)
+      },
+      setAttribute: (name, value) => {
+        attrs[name] = String(value);
+        if (name === 'id') el.id = String(value);
+      },
+      getAttribute: (name) => (name in attrs ? attrs[name] : null),
+      addEventListener: (type, fn) => {
+        (listeners[type] = listeners[type] || []).push(fn);
+      },
+      removeEventListener: () => {},
+      appendChild: (child) => {
+        el.children.push(child);
+        if (child) child.parentNode = el;
+        return child;
+      },
+      remove: () => {
+        if (!el.parentNode) return;
+        const idx = el.parentNode.children.indexOf(el);
+        if (idx >= 0) el.parentNode.children.splice(idx, 1);
+        el.parentNode = null;
+      },
+      click: () => {
+        for (const fn of listeners.click || []) fn({ preventDefault() {}, stopPropagation() {} });
+      },
+      focus: () => {},
+      select: () => {}
+    };
+    return el;
+  };
+  const document = {
+    getElementById: (id) => {
+      if (!elements.has(id)) elements.set(id, makeElement('div', id));
+      return elements.get(id);
+    },
+    createElement: (tag) => makeElement(tag),
+    body: makeElement('body'),
+    addEventListener: () => {},
+    execCommand: () => false
+  };
+  elements.set('source-lang', makeElement('select', 'source-lang'));
+  elements.set('target-lang', makeElement('select', 'target-lang'));
+  elements.set('partner-lang', makeElement('select', 'partner-lang'));
+  elements.get('source-lang').value = 'vi';
+  elements.get('target-lang').value = 'en';
+  elements.get('partner-lang').value = 'en';
+
+  const utterances = [];
+  class FakeUtterance {
+    constructor(text) {
+      this.text = text;
+      this.lang = '';
+      this.voice = null;
+      this.onend = null;
+      this.onerror = null;
+    }
+  }
+  const tts = {
+    cancels: 0,
+    getVoices: () => [
+      { lang: 'vi-VN', name: 'vi' },
+      { lang: 'en-US', name: 'en' },
+      { lang: 'ko-KR', name: 'ko' }
+    ],
+    addEventListener: () => {},
+    cancel: () => {
+      tts.cancels += 1;
+    },
+    speak: (utter) => {
+      utterances.push(utter);
+    }
+  };
+  const recordings = [];
+  class FakeRecognition {
+    constructor() {
+      this.lang = '';
+      this.started = false;
+      this.aborted = false;
+      this.stopped = false;
+      this.onresult = null;
+      this.onerror = null;
+      this.onend = null;
+      recordings.push(this);
+    }
+    start() { this.started = true; }
+    abort() { this.aborted = true; if (this.onend) this.onend(); }
+    stop() { this.stopped = true; if (this.onend) this.onend(); }
+  }
+
+  const windowObj = {
+    speechSynthesis: tts,
+    SpeechSynthesisUtterance: FakeUtterance,
+    SpeechRecognition: FakeRecognition,
+    screen: { width: 390, height: 844 },
+    devicePixelRatio: 2,
+    location: { href: 'http://localhost:3000/', origin: 'http://localhost:3000' },
+    addEventListener: () => {}
+  };
+  windowObj.window = windowObj;
+
+  const fetchCalls = [];
+  const fetchImpl = async (url) => {
+    const target = String(url);
+    fetchCalls.push(target);
+    if (target === '/api/device/detect') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          device: {
+            classification: 'phone',
+            os: { name: 'Android' },
+            browser: { name: 'Chrome' },
+            capabilities: {}
+          },
+          provisioning: null
+        })
+      };
+    }
+    if (target === '/api/conversation/turn') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          originalText: 'xin chào',
+          translatedText: 'Hello there',
+          source: 'vi',
+          detectedSource: 'vi',
+          target: 'en',
+          confidence: 0.95,
+          provider: 'river',
+          model: 'river-ultra',
+          fallback: false,
+          matched: true,
+          speaker: 'self',
+          nextListenLang: 'en'
+        })
+      };
+    }
+    throw new Error(`unexpected fetch ${target}`);
+  };
+  const sandbox = {
+    window: windowObj,
+    document,
+    navigator: {
+      userAgent: 'test-agent',
+      platform: 'Linux',
+      maxTouchPoints: 0,
+      language: 'vi-VN',
+      languages: ['vi-VN', 'en-US'],
+      userAgentData: null,
+      connection: null,
+      clipboard: null
+    },
+    fetch: fetchImpl,
+    console,
+    SpeechSynthesisUtterance: FakeUtterance,
+    setTimeout: (fn, ms, ...args) => {
+      const timer = setTimeout(fn, ms, ...args);
+      if (timer.unref) timer.unref();
+      return timer;
+    },
+    clearTimeout,
+    setInterval,
+    clearInterval
+  };
+  const context = vm.createContext(sandbox);
+  const html = fs.readFileSync(WEB_INDEX, 'utf8');
+  const match = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(match, 'web/index.html phải có script inline');
+  vm.runInContext(match[1], context, { filename: 'web-index-inline.js' });
+  return { elements, utterances, tts, recordings, fetchCalls };
+}
+
+async function waitUntil(predicate, label) {
+  for (let i = 0; i < 500; i += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error(`waitUntil timeout: ${label}`);
+}
+
+test('replay UI: mỗi bong bóng nghe lại bản dịch/bản gốc bằng TTS đúng ngôn ngữ, không gọi lại API dịch, toggle dừng, một bong bóng phát', async () => {
+  const ui = createUiHarness();
+  await waitUntil(() => ui.fetchCalls.includes('/api/device/detect'), 'detect');
+  ui.elements.get('conv-manual').value = 'xin chào';
+  ui.elements.get('btn-conv-send').click();
+  await waitUntil(() => ui.elements.get('conv-log').children.length === 1, 'bubble');
+
+  const bubble = ui.elements.get('conv-log').children[0];
+  const actions = bubble.children[3];
+  const btnOrig = actions.children[0];
+  const btnTrans = actions.children[1];
+  assert.equal(bubble.dataset.origText, 'xin chào');
+  assert.equal(bubble.dataset.transText, 'Hello there');
+  assert.equal(bubble.dataset.origLang, 'vi');
+  assert.equal(bubble.dataset.transLang, 'en');
+  assert.equal(btnTrans.getAttribute('aria-label'), 'Nghe lại bản dịch');
+  assert.equal(btnOrig.getAttribute('aria-label'), 'Nghe lại bản gốc');
+
+  const autoUtter = ui.utterances[ui.utterances.length - 1];
+  assert.equal(autoUtter.text, 'Hello there');
+  assert.equal(autoUtter.lang, 'en-US');
+  if (autoUtter.onend) autoUtter.onend();
+
+  const fetchesBeforeReplay = ui.fetchCalls.length;
+  btnTrans.click();
+  const replayUtter = ui.utterances[ui.utterances.length - 1];
+  assert.equal(replayUtter.text, 'Hello there');
+  assert.equal(replayUtter.lang, 'en-US');
+  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay, 'nghe lại không được gọi lại API dịch');
+  assert.equal(btnTrans.getAttribute('aria-pressed'), 'true');
+  assert.equal(btnTrans.getAttribute('aria-label'), 'Dừng phát lại');
+  assert.equal(btnTrans.textContent, '⏹ Dừng');
+  assert.equal(bubble.classList.contains('playing'), true);
+
+  const cancelsBeforeStop = ui.tts.cancels;
+  btnTrans.click();
+  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
+  assert.equal(btnTrans.getAttribute('aria-label'), 'Nghe lại bản dịch');
+  assert.equal(btnTrans.textContent, '🔊 Nghe bản dịch');
+  assert.equal(bubble.classList.contains('playing'), false);
+  assert.ok(ui.tts.cancels > cancelsBeforeStop, 'bấm lần nữa phải dừng TTS');
+
+  btnOrig.click();
+  const origUtter = ui.utterances[ui.utterances.length - 1];
+  assert.equal(origUtter.text, 'xin chào');
+  assert.equal(origUtter.lang, 'vi-VN');
+  assert.equal(btnOrig.getAttribute('aria-pressed'), 'true');
+  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay);
+  origUtter.onend();
+  assert.equal(btnOrig.getAttribute('aria-pressed'), 'false');
+  assert.equal(bubble.classList.contains('playing'), false);
+  assert.equal(ui.elements.get('conv-status').textContent, 'Đã phát xong.');
+
+  btnTrans.click();
+  const firstReplay = ui.utterances[ui.utterances.length - 1];
+  btnOrig.click();
+  const secondReplay = ui.utterances[ui.utterances.length - 1];
+  assert.notEqual(firstReplay, secondReplay);
+  assert.equal(secondReplay.text, 'xin chào');
+  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
+  assert.equal(btnOrig.getAttribute('aria-pressed'), 'true');
+  assert.equal(bubble.classList.contains('playing'), true);
+  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay);
+  secondReplay.onend();
+  assert.equal(btnOrig.getAttribute('aria-pressed'), 'false');
+});
+
+test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái nghe sau khi phát xong', async () => {
+  const ui = createUiHarness();
+  await waitUntil(() => ui.fetchCalls.includes('/api/device/detect'), 'detect');
+  ui.elements.get('btn-conv-mic').click();
+  assert.equal(ui.recordings.length, 1);
+  const rec1 = ui.recordings[0];
+  assert.equal(rec1.started, true);
+  assert.equal(rec1.lang, 'vi-VN');
+
+  ui.elements.get('conv-manual').value = 'xin chào';
+  ui.elements.get('btn-conv-send').click();
+  await waitUntil(() => ui.elements.get('conv-log').children.length === 1, 'bubble');
+  assert.equal(rec1.aborted, true);
+  const autoUtter = ui.utterances[ui.utterances.length - 1];
+  assert.equal(autoUtter.text, 'Hello there');
+  autoUtter.onend();
+  await waitUntil(() => ui.recordings.length === 2, 'resume after auto TTS');
+  const rec2 = ui.recordings[1];
+  assert.equal(rec2.lang, 'en-US');
+
+  const bubble = ui.elements.get('conv-log').children[0];
+  const btnTrans = bubble.children[3].children[1];
+  btnTrans.click();
+  assert.equal(rec2.aborted, true, 'đang nghe lại phải tạm dừng ASR');
+  const replayUtter = ui.utterances[ui.utterances.length - 1];
+  assert.equal(replayUtter.text, 'Hello there');
+  assert.equal(replayUtter.lang, 'en-US');
+  replayUtter.onend();
+  await waitUntil(() => ui.recordings.length === 3, 'resume after replay');
+  const rec3 = ui.recordings[2];
+  assert.equal(rec3.started, true);
+  assert.equal(rec3.lang, 'en-US', 'khôi phục đúng ngôn ngữ nghe trước khi phát lại');
 });

@@ -1,6 +1,6 @@
 {
   "name": "mrbit-iot-gateway",
-  "version": "4.0.0",
+  "version": "5.0.0",
   "description": "Zero-dependency Node.js 5-language voice translation, 2-way conversation + device provisioning gateway for MRBIT IoT",
   "main": "server/gateway.js",
   "bin": {

@@ -87,7 +87,7 @@ function page(partner, handler) {
     }
   }
   return {
-    el, spoken, requests, mics, synth, advance,
+    el, spoken, requests, mics, synth, advance, timers,
     bubbles: el('conv-log').children,
     async type(text) {
       el('conv-manual').value = text;
@@ -138,6 +138,7 @@ test('Auto chỉ gửi ASR final, chờ loa kết thúc, replay không đổi l�
   assert.equal(ui.requests.length, 0);
   first.result(words.vi);
   first.onend();
+  ui.advance(3000);
   await flush();
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.spoken[0].lang, 'en-US');
@@ -155,6 +156,7 @@ test('Auto chỉ gửi ASR final, chờ loa kết thúc, replay không đổi l�
   assert.equal(ui.mics[2].lang, 'en-US');
   ui.mics[2].result(words.en);
   ui.mics[2].onend();
+  ui.advance(3000);
   await flush();
   assert.equal(ui.spoken.at(-1).lang, 'vi-VN');
   ui.end();
@@ -190,8 +192,8 @@ test('422 mơ hồ dừng Auto, không tự dịch hoặc mở mic trước xác
   ui.el('btn-conv-mic').click();
   ui.mics[0].result('OK');
   ui.mics[0].onend();
+  ui.advance(3000);
   await flush();
-  ui.advance();
   assert.equal(ui.mics.length, 1);
   assert.equal(ui.spoken.length + ui.bubbles.length, 0);
   ui.el('conv-candidates').children[1].click();
@@ -230,4 +232,140 @@ test('không TTS hoặc tạo bong bóng sai khi không khớp hoặc phản h�
     await ui.type(words.vi);
     assert.equal(ui.bubbles.length + ui.spoken.length, 0);
   }
+});
+
+test('ASR continuous: cộng dồn mọi đoạn final, không stop ở final đầu, chỉ chốt sau im lặng 2.5-3s', async () => {
+  const ui = page('en');
+  ui.el('btn-conv-mic').click();
+  const rec = ui.mics[0];
+  assert.equal(rec.continuous, true, 'recognition.continuous phải bật');
+  rec.result('Xin chào', true);
+  assert.notEqual(rec.stopped, true, 'không được gọi rec.stop() khi có final đầu');
+  assert.equal(ui.requests.length, 0, 'chưa được gửi khi chưa im lặng đủ lâu');
+  assert.match(ui.el('conv-interim').textContent, /Xin chào/);
+  rec.onresult({ results: [
+    Object.assign([{ transcript: 'Xin chào' }], { isFinal: true }),
+    Object.assign([{ transcript: 'bạn khỏe không' }], { isFinal: true })
+  ] });
+  assert.match(ui.el('conv-interim').textContent, /Xin chào bạn khỏe không/);
+  ui.advance(2500);
+  await flush();
+  assert.equal(ui.requests.length, 0, '2.5s chưa tới ngưỡng im lặng tối thiểu');
+  ui.advance(3000);
+  await flush();
+  assert.equal(ui.requests.length, 1, 'chốt lượt sau im lặng 2.6s');
+  assert.equal(ui.requests[0].text, 'Xin chào bạn khỏe không');
+  assert.equal(rec.stopped, undefined, 'không gọi rec.stop() mà dùng abort khi chốt lượt');
+  assert.equal(rec.aborted, true);
+});
+
+test('ASR chốt lượt khi bấm nút Xong ngay lập tức, không cần chờ im lặng', async () => {
+  const ui = page('en');
+  assert.ok(ui.el('btn-conv-done'), 'phải có nút Xong');
+  ui.el('btn-conv-mic').click();
+  ui.mics[0].result('Câu thử xong tay');
+  assert.equal(ui.requests.length, 0);
+  ui.el('btn-conv-done').click();
+  await flush();
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.requests[0].text, 'Câu thử xong tay');
+});
+
+test('ASR onend/no-speech tự khởi động lại vô hạn, không giới hạn thời gian nghe', async () => {
+  const ui = page('en');
+  ui.el('btn-conv-mic').click();
+  assert.equal(ui.mics.length, 1);
+  for (let i = 0; i < 30; i++) {
+    const current = ui.mics.at(-1);
+    assert.equal(current.continuous, true);
+    if (i % 3 === 0) current.onerror({ error: 'no-speech' });
+    current.onend();
+    ui.advance(500);
+    assert.equal(ui.mics.length, i + 2, 'phải tự mở lại mic sau onend lần ' + (i + 1));
+  }
+  assert.equal(ui.requests.length, 0, 'không có nội dung thì không gửi lượt');
+  ui.advance(60000);
+  assert.ok(ui.mics.length >= 31, 'vẫn còn nghe sau thời gian dài');
+});
+
+test('TTS chia câu và đọc hết, không có timer hủy 10 giây; replay cũng đọc hết', async () => {
+  const longText = Array.from({ length: 12 }, (_, i) =>
+    'Cau so ' + (i + 1) + ' co noi dung du dai de buoc phai chia thanh nhieu doan khi doc bang giong noi.'
+  ).join(' ');
+  const ui = page('en', () => ({
+    status: 200,
+    ok: true,
+    json: async () => ({
+      source: 'vi', partnerLang: 'en', target: 'en', nextListenLang: 'en',
+      matched: true, translatedText: longText, speaker: 'self',
+      detectedSource: 'vi', provider: 'mock', confidence: 0.95
+    })
+  }));
+  await ui.type(words.vi);
+  assert.ok(ui.spoken.length >= 1);
+  assert.equal(ui.timers.size, 0, 'TTS không được đặt timer tự hủy (10 giây hoặc tương tự)');
+  let guard = 0;
+  while (guard < 60 && ui.spoken.length < 60) {
+    const before = ui.spoken.length;
+    ui.spoken.at(-1).onend();
+    if (ui.spoken.length === before) break;
+    guard += 1;
+  }
+  assert.ok(ui.spoken.length > 1, 'văn bản dài phải được chia thành nhiều câu');
+  assert.equal(
+    ui.spoken.map(u => u.text).join(' ').replace(/\s+/g, ' ').trim(),
+    longText.replace(/\s+/g, ' ').trim(),
+    'phải đọc hết toàn bộ các đoạn'
+  );
+  assert.equal(ui.timers.size, 0);
+  const spokenBeforeReplay = ui.spoken.length;
+  ui.el('btn-conv-replay-latest').click();
+  assert.equal(ui.requests.length, 1, 'nghe lại không gọi thêm API dịch');
+  assert.equal(ui.timers.size, 0, 'replay không có timer hủy tự động');
+  let guardReplay = 0;
+  while (guardReplay < 60) {
+    const before = ui.spoken.length;
+    ui.spoken.at(-1).onend();
+    if (ui.spoken.length === before) break;
+    guardReplay += 1;
+  }
+  assert.ok(ui.spoken.length - spokenBeforeReplay > 1);
+  assert.equal(
+    ui.spoken.slice(spokenBeforeReplay).map(u => u.text).join(' ').replace(/\s+/g, ' ').trim(),
+    longText.replace(/\s+/g, ' ').trim()
+  );
+  assert.equal(ui.timers.size, 0);
+});
+
+test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bóng luôn hiển thị, replay không gọi API', async () => {
+  const transIndex = html.indexOf('id="translation"');
+  const quickReplayIndex = html.indexOf('id="btn-replay-translation"');
+  const logIndex = html.indexOf('id="conv-log"');
+  const latestIndex = html.indexOf('id="conv-latest"');
+  const convLatestReplayIndex = html.indexOf('id="btn-conv-replay-latest"');
+  assert.ok(transIndex > 0 && quickReplayIndex > transIndex, 'nút nghe lại phải nằm dưới bản dịch nhanh');
+  assert.ok(latestIndex > logIndex && convLatestReplayIndex > latestIndex, 'phải có khối bản dịch mới nhất và nút nghe lại');
+  assert.match(html, /\.replay-btn\s*\{[^}]*min-height:\s*4[4-9]px/s, 'nút nghe lại phải đủ lớn để chạm');
+  const ui = page('en');
+  await ui.type(words.vi);
+  const bubble = ui.bubbles[0];
+  const row = bubble.children.find(child => child.className === 'bubble-replay');
+  assert.ok(row && row.children.length === 2, 'mỗi bong bóng phải có 2 nút nghe lại');
+  assert.equal(row.children[0]['aria-label'], 'Nghe lại bản gốc');
+  assert.equal(row.children[1]['aria-label'], 'Nghe lại bản dịch');
+  assert.match(row.children[0].textContent, /bản gốc/);
+  assert.match(row.children[1].textContent, /bản dịch/);
+  assert.equal(ui.el('conv-latest-trans').textContent, words.en);
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, false);
+  assert.match(html, /id="btn-replay-translation"[^>]*disabled/, 'nút nghe lại nhanh bắt đầu ở trạng thái chờ bản dịch');
+  ui.spoken[0].onend();
+  const before = ui.spoken.length;
+  ui.el('btn-conv-replay-latest').click();
+  assert.equal(ui.requests.length, 1, 'nghe lại bản dịch mới nhất không gọi lại API');
+  assert.equal(ui.spoken.length, before + 1);
+  assert.equal(ui.spoken.at(-1).text, words.en);
+  assert.equal(ui.spoken.at(-1).lang, 'en-US');
+  assert.equal(ui.el('btn-conv-replay-latest').textContent, '⏹ Dừng');
+  ui.el('btn-conv-replay-latest').click();
+  assert.equal(ui.el('btn-conv-replay-latest').textContent, '🔊 Nghe bản dịch mới nhất');
 });
