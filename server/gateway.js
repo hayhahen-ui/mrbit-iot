@@ -4,6 +4,13 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { detectDevice } = require('./device');
+const { detectLanguage } = require('./langdetect');
+const {
+  buildProvisioningProposal,
+  buildProfileBundle,
+  createProvisionService
+} = require('./provision');
 
 const SERVICE_NAME = 'mrbit-iot-gateway';
 const DEFAULT_PORT = 8080;
@@ -15,6 +22,8 @@ const DEFAULT_RATE_WINDOW_MS = 60 * 1000;
 const DEFAULT_RATE_MAX_PER_IP = 30;
 const DEFAULT_RATE_MAX_GLOBAL = 300;
 const DEFAULT_RATE_MAX_KEYS = 10000;
+const DEFAULT_CLAIM_RATE_MAX_PER_IP = 10;
+const DEFAULT_CLAIM_RATE_MAX_GLOBAL = 100;
 
 const OPENAI_COMPATIBLE_PROVIDERS = {
   river: {
@@ -29,7 +38,7 @@ const OPENAI_COMPATIBLE_PROVIDERS = {
   }
 };
 
-let APP_VERSION = '2.0.0';
+let APP_VERSION = '3.0.0';
 try {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')
@@ -634,19 +643,87 @@ function createRateLimiter({ windowMs, maxPerIp, maxGlobal, maxKeys }) {
   };
 }
 
-function isAuthorized(req, env) {
-  const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
-  if (!expected) return true;
+function isAuthorizedWithTokens(req, tokens) {
+  const list = (tokens || []).filter((t) => typeof t === 'string' && t.length > 0);
+  if (!list.length) return true;
   const header = req.headers.authorization;
   if (typeof header !== 'string') return false;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
   if (!match) return false;
-  const providedDigest = crypto
-    .createHash('sha256')
-    .update(match[1].trim(), 'utf8')
-    .digest();
-  const expectedDigest = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return crypto.timingSafeEqual(providedDigest, expectedDigest);
+  const provided = match[1].trim();
+  if (!provided) return false;
+  const providedDigest = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  let ok = false;
+  for (const expected of list) {
+    const expectedDigest = crypto.createHash('sha256').update(expected, 'utf8').digest();
+    if (crypto.timingSafeEqual(providedDigest, expectedDigest)) ok = true;
+  }
+  return ok;
+}
+
+function isAuthorized(req, env) {
+  const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
+  return isAuthorizedWithTokens(req, expected ? [expected] : []);
+}
+
+function getAccessTokens(env) {
+  const values = [
+    String(env.PROVISION_ACCESS_TOKEN || '').trim(),
+    String(env.TRANSLATE_ACCESS_TOKEN || '').trim()
+  ].filter(Boolean);
+  return Array.from(new Set(values));
+}
+
+function buildRateHeaders(rate, windowMs) {
+  return {
+    'RateLimit-Limit': String(rate.limit),
+    'RateLimit-Remaining': String(rate.remaining),
+    'RateLimit-Reset': String(rate.resetSeconds),
+    'RateLimit-Policy': `${rate.limit};w=${Math.max(1, Math.ceil(windowMs / 1000))}`
+  };
+}
+
+function stripQuotes(value) {
+  const s = String(value || '').trim();
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) return s.slice(1, -1);
+  return s;
+}
+
+function buildDetectionInput(req, body) {
+  const h = req.headers;
+  const safeBody = body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  const bodyHints =
+    safeBody.clientHints && typeof safeBody.clientHints === 'object' ? safeBody.clientHints : {};
+  const platformHeader = stripQuotes(h['sec-ch-ua-platform']);
+  const mobileHeader = String(h['sec-ch-ua-mobile'] || '').trim();
+  let mobileHint = bodyHints.mobile;
+  if (mobileHint === undefined && mobileHeader) {
+    if (mobileHeader === '?1') mobileHint = true;
+    if (mobileHeader === '?0') mobileHint = false;
+  }
+  const modelHeader = stripQuotes(h['sec-ch-ua-model']);
+  const clientHints = {
+    ...bodyHints,
+    ...(platformHeader ? { platform: platformHeader } : {}),
+    ...(mobileHint !== undefined ? { mobile: mobileHint } : {}),
+    ...(modelHeader ? { model: modelHeader } : {})
+  };
+  return {
+    ...safeBody,
+    userAgent: safeBody.userAgent || safeBody.ua || (h['user-agent'] || ''),
+    clientHints
+  };
+}
+
+function sendAuthError(res, extraHeaders, message, code) {
+  setSecurityHeaders(res);
+  res.writeHead(401, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'WWW-Authenticate': 'Bearer',
+    ...extraHeaders
+  });
+  res.end(JSON.stringify({ error: message || 'Yêu cầu xác thực', ...(code ? { code } : {}) }));
 }
 
 function parseContentType(header) {
@@ -776,10 +853,39 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
+async function readOptionalJsonBody(req, maxBytes) {
+  const contentLength = String(req.headers['content-length'] || '').trim();
+  const hasTransferEncoding = Boolean(req.headers['transfer-encoding']);
+  if (contentLength === '0' && !hasTransferEncoding) return {};
+  try {
+    return await readJsonBody(req, maxBytes);
+  } catch (err) {
+    if (err && err.message === 'Body JSON không được để trống') return {};
+    throw err;
+  }
+}
+
+const PARTNER_LANGUAGES = ['en', 'ko', 'zh', 'ru'];
+
+function isAutoSource(value) {
+  return typeof value === 'string' && value.trim().toLowerCase() === 'auto';
+}
+
+function resolveConversationSource(detection, hintLang) {
+  if (hintLang && SUPPORTED_LANGUAGES.includes(hintLang)) {
+    return { language: hintLang, confirmedBy: 'hint' };
+  }
+  if (!detection.needsConfirmation && detection.language) {
+    return { language: detection.language, confirmedBy: 'detector' };
+  }
+  return null;
+}
+
 function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
-  webIndexPath = WEB_INDEX_PATH
+  webIndexPath = WEB_INDEX_PATH,
+  now = () => Date.now()
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
   const rateMaxPerIp = positiveInt(env.TRANSLATE_RATE_LIMIT_MAX, DEFAULT_RATE_MAX_PER_IP);
@@ -795,6 +901,25 @@ function createServer({
     maxGlobal: rateMaxGlobal,
     maxKeys: rateMaxKeys
   });
+  const claimWindowMs = positiveInt(
+    env.PROVISION_CLAIM_RATE_LIMIT_WINDOW_MS,
+    DEFAULT_RATE_WINDOW_MS
+  );
+  const claimMaxPerIp = positiveInt(
+    env.PROVISION_CLAIM_RATE_LIMIT_MAX,
+    DEFAULT_CLAIM_RATE_MAX_PER_IP
+  );
+  const claimMaxGlobal = positiveInt(
+    env.PROVISION_CLAIM_RATE_LIMIT_GLOBAL_MAX,
+    DEFAULT_CLAIM_RATE_MAX_GLOBAL
+  );
+  const claimRateLimiter = createRateLimiter({
+    windowMs: claimWindowMs,
+    maxPerIp: claimMaxPerIp,
+    maxGlobal: claimMaxGlobal,
+    maxKeys: rateMaxKeys
+  });
+  const provisionService = createProvisionService({ env, now });
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
@@ -837,6 +962,361 @@ function createServer({
       } catch (_) {
         return sendJson(res, 404, { error: 'Không tìm thấy giao diện web' });
       }
+    }
+
+    if (pathname === '/api/device/detect') {
+      if (method !== 'POST') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ, hãy dùng POST' },
+          { Allow: 'POST' }
+        );
+      }
+      const rate = rateLimiter.take(getClientKey(req, trustProxyHops));
+      const rateHeaders = buildRateHeaders(rate, rateWindowMs);
+      if (!rate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều yêu cầu, vui lòng thử lại sau' },
+          { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+        );
+      }
+      const accessTokens = getAccessTokens(env);
+      if (accessTokens.length && !isAuthorizedWithTokens(req, accessTokens)) {
+        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
+      }
+      const contentTypeError = validateJsonRequest(req);
+      if (contentTypeError) {
+        return sendJson(
+          res,
+          415,
+          { error: contentTypeError.message },
+          { ...rateHeaders, Connection: 'close' }
+        );
+      }
+      let body;
+      try {
+        body = await readOptionalJsonBody(req, MAX_BODY_BYTES);
+      } catch (err) {
+        const code = err && err.statusCode === 413 ? 413 : 400;
+        const extra = code === 413 ? { ...rateHeaders, Connection: 'close' } : rateHeaders;
+        if (res.destroyed || res.writableEnded) return;
+        return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
+      }
+      const device = detectDevice(buildDetectionInput(req, body));
+      const provisioning = buildProvisioningProposal(device, env);
+      return sendJson(
+        res,
+        200,
+        {
+          device,
+          provisioning,
+          claimRequired: true,
+          note: 'Response này không chứa bí mật WiFi/SIM/eSIM; dùng claim + profile sau xác thực.'
+        },
+        { ...rateHeaders, 'Cache-Control': 'no-store' }
+      );
+    }
+
+    if (pathname === '/api/provision/claim') {
+      if (method !== 'POST') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ, hãy dùng POST' },
+          { Allow: 'POST' }
+        );
+      }
+      const rate = claimRateLimiter.take(getClientKey(req, trustProxyHops));
+      const rateHeaders = buildRateHeaders(rate, claimWindowMs);
+      if (!rate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều yêu cầu claim, vui lòng thử lại sau' },
+          { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+        );
+      }
+      const accessTokens = getAccessTokens(env);
+      if (!accessTokens.length) {
+        return sendAuthError(
+          res,
+          rateHeaders,
+          'Chưa cấu hình PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN: không cấp bí mật nạp',
+          'auth_not_configured'
+        );
+      }
+      if (!isAuthorizedWithTokens(req, accessTokens)) {
+        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
+      }
+      const contentTypeError = validateJsonRequest(req);
+      if (contentTypeError) {
+        return sendJson(
+          res,
+          415,
+          { error: contentTypeError.message },
+          { ...rateHeaders, Connection: 'close' }
+        );
+      }
+      let body;
+      try {
+        body = await readOptionalJsonBody(req, MAX_BODY_BYTES);
+      } catch (err) {
+        const code = err && err.statusCode === 413 ? 413 : 400;
+        const extra = code === 413 ? { ...rateHeaders, Connection: 'close' } : rateHeaders;
+        if (res.destroyed || res.writableEnded) return;
+        return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
+      }
+      const device = detectDevice(buildDetectionInput(req, body));
+      const claim = provisionService.createClaim(device);
+      return sendJson(
+        res,
+        201,
+        {
+          status: 'claim_issued',
+          claimCode: claim.claimCode,
+          expiresAt: claim.expiresAt,
+          ttlSeconds: claim.ttlSeconds,
+          device,
+          note: 'Mã claim chỉ dùng một lần; lưu hash phía server, không lưu token gốc.'
+        },
+        { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+      );
+    }
+
+    if (pathname === '/api/provision/profile') {
+      if (method !== 'GET' && method !== 'POST') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ, hãy dùng GET hoặc POST' },
+          { Allow: 'GET, POST' }
+        );
+      }
+      const rate = claimRateLimiter.take(getClientKey(req, trustProxyHops));
+      const rateHeaders = buildRateHeaders(rate, claimWindowMs);
+      if (!rate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều yêu cầu claim, vui lòng thử lại sau' },
+          { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+        );
+      }
+      const accessTokens = getAccessTokens(env);
+      if (!accessTokens.length) {
+        return sendAuthError(
+          res,
+          rateHeaders,
+          'Chưa cấu hình PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN: không trả bí mật nạp',
+          'auth_not_configured'
+        );
+      }
+      if (!isAuthorizedWithTokens(req, accessTokens)) {
+        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
+      }
+
+      let body = {};
+      if (method === 'POST') {
+        const contentTypeError = validateJsonRequest(req);
+        if (contentTypeError) {
+          return sendJson(
+            res,
+            415,
+            { error: contentTypeError.message },
+            { ...rateHeaders, Connection: 'close' }
+          );
+        }
+        try {
+          body = await readOptionalJsonBody(req, MAX_BODY_BYTES);
+        } catch (err) {
+          const code = err && err.statusCode === 413 ? 413 : 400;
+          const extra = code === 413 ? { ...rateHeaders, Connection: 'close' } : rateHeaders;
+          if (res.destroyed || res.writableEnded) return;
+          return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
+        }
+      }
+
+      const headerClaim = req.headers['x-claim-token'] || req.headers['x-claim-code'];
+      const claimToken =
+        (typeof headerClaim === 'string' && headerClaim) ||
+        (method === 'GET' ? url.searchParams.get('claim') : null) ||
+        body.claim ||
+        body.claimCode;
+
+      const redeemed = provisionService.redeemClaim(claimToken);
+      if (!redeemed.ok) {
+        return sendJson(
+          res,
+          redeemed.status,
+          { error: redeemed.message, code: redeemed.code },
+          { ...rateHeaders, 'Cache-Control': 'no-store' }
+        );
+      }
+
+      const bundle = buildProfileBundle(redeemed.device, env);
+      return sendJson(
+        res,
+        200,
+        {
+          status: 'claimed',
+          claimedAt: redeemed.createdAt,
+          expiresAt: redeemed.expiresAt,
+          device: redeemed.device,
+          ...bundle
+        },
+        { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+      );
+    }
+
+    if (pathname === '/api/conversation/turn') {
+      if (method !== 'POST') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ, hãy dùng POST' },
+          { Allow: 'POST' }
+        );
+      }
+
+      const rate = rateLimiter.take(getClientKey(req, trustProxyHops));
+      const rateHeaders = buildRateHeaders(rate, rateWindowMs);
+      if (!rate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều yêu cầu, vui lòng thử lại sau' },
+          { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds) }
+        );
+      }
+
+      if (!isAuthorized(req, env)) {
+        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực');
+      }
+
+      const contentTypeError = validateJsonRequest(req);
+      if (contentTypeError) {
+        return sendJson(
+          res,
+          415,
+          { error: contentTypeError.message },
+          { ...rateHeaders, Connection: 'close' }
+        );
+      }
+
+      let body;
+      try {
+        body = await readJsonBody(req, MAX_BODY_BYTES);
+      } catch (err) {
+        const code = err && err.statusCode === 413 ? 413 : 400;
+        const extra = code === 413 ? { ...rateHeaders, Connection: 'close' } : rateHeaders;
+        if (res.destroyed || res.writableEnded) return;
+        return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
+      }
+
+      const rawText = body.text;
+      if (typeof rawText !== 'string' || !rawText.trim()) {
+        return sendJson(res, 400, { error: 'Trường text không được để trống' }, rateHeaders);
+      }
+      if (rawText.trim().length > MAX_TEXT_LENGTH) {
+        return sendJson(
+          res,
+          400,
+          { error: `Trường text vượt quá giới hạn ${MAX_TEXT_LENGTH} ký tự` },
+          rateHeaders
+        );
+      }
+
+      const partnerLang = normalizeLang(body.partnerLang);
+      if (!partnerLang || !PARTNER_LANGUAGES.includes(partnerLang)) {
+        return sendJson(
+          res,
+          400,
+          { error: 'Trường partnerLang phải là một trong {en, ko, zh, ru}' },
+          rateHeaders
+        );
+      }
+
+      let hintLang = null;
+      if (body.hintLang !== undefined && body.hintLang !== null && body.hintLang !== '') {
+        hintLang = normalizeLang(body.hintLang);
+        if (!hintLang) {
+          return sendJson(
+            res,
+            400,
+            { error: 'Trường hintLang không hợp lệ; chỉ nhận {vi, ko, en, zh, ru}' },
+            rateHeaders
+          );
+        }
+      }
+
+      const detection = detectLanguage(rawText);
+      const resolved = resolveConversationSource(detection, hintLang);
+      const alternatives = detection.alternatives || [];
+      if (!resolved) {
+        return sendJson(
+          res,
+          422,
+          {
+            error: 'Không nhận diện chắc ngôn ngữ, hãy xác nhận hoặc chọn ngôn ngữ người nói',
+            code: 'needs_confirmation',
+            needsConfirmation: true,
+            detectedSource: detection.language,
+            confidence: detection.confidence,
+            alternatives,
+            candidates: alternatives.map((item) => item.language),
+            reason: detection.reason
+          },
+          rateHeaders
+        );
+      }
+
+      const detectedSource = resolved.language;
+      let target;
+      let speaker;
+      let partnerLangSuggested = null;
+      if (detectedSource === 'vi') {
+        target = partnerLang;
+        speaker = 'self';
+      } else if (detectedSource === partnerLang) {
+        target = 'vi';
+        speaker = 'partner';
+      } else {
+        target = 'vi';
+        speaker = 'partner';
+        partnerLangSuggested = detectedSource;
+      }
+
+      const result = await translateText(
+        { text: rawText, source: detectedSource, target },
+        { env, fetchImpl }
+      );
+      return sendJson(
+        res,
+        200,
+        {
+          originalText: rawText,
+          translatedText: result.translatedText,
+          source: result.source,
+          target: result.target,
+          detectedSource,
+          confidence: detection.confidence,
+          confirmedBy: resolved.confirmedBy,
+          needsConfirmation: false,
+          alternatives: alternatives.map((item) => item.language),
+          provider: result.provider,
+          fallback: result.fallback,
+          matched: result.matched,
+          speaker,
+          nextListenLang: result.target,
+          partnerLang,
+          partnerLangSuggested,
+          hintLang
+        },
+        rateHeaders
+      );
     }
 
     if (pathname === '/translate') {
@@ -915,25 +1395,64 @@ function createServer({
         );
       }
 
-      const source = normalizeLang(body.source);
+      const autoSource = isAutoSource(body.source);
+      let source = autoSource ? null : normalizeLang(body.source);
       const target = normalizeLang(body.target);
-      if (!source || !target) {
+      if ((!autoSource && !source) || !target) {
         return sendJson(
           res,
           400,
           {
             error:
-              'Ngôn ngữ source/target không được hỗ trợ; chỉ nhận {vi, ko, en, zh, ru} ' +
+              'Ngôn ngữ source/target không được hỗ trợ; chỉ nhận {vi, ko, en, zh, ru} hoặc source="auto" ' +
               '(alias BCP-47: vi-VN, ko-KR, en-US, en-GB, zh-CN, zh-TW, zh-Hans, zh-Hant, ru-RU)'
           },
           rateHeaders
         );
       }
 
+      let detection = null;
+      if (autoSource) {
+        detection = detectLanguage(rawText);
+        if (detection.needsConfirmation || !detection.language) {
+          const alternatives = detection.alternatives || [];
+          return sendJson(
+            res,
+            422,
+            {
+              error: 'Không nhận diện chắc ngôn ngữ nguồn, hãy cung cấp source rõ ràng hoặc xác nhận ngôn ngữ',
+              code: 'needs_confirmation',
+              needsConfirmation: true,
+              detectedSource: detection.language,
+              confidence: detection.confidence,
+              alternatives,
+              candidates: alternatives.map((item) => item.language),
+              reason: detection.reason
+            },
+            rateHeaders
+          );
+        }
+        source = detection.language;
+      }
+
       const result = await translateText(
         { text: rawText, source, target },
         { env, fetchImpl }
       );
+      if (detection) {
+        return sendJson(
+          res,
+          200,
+          {
+            ...result,
+            detectedSource: detection.language,
+            confidence: detection.confidence,
+            needsConfirmation: false,
+            alternatives: (detection.alternatives || []).map((item) => item.language)
+          },
+          rateHeaders
+        );
+      }
       return sendJson(res, 200, result, rateHeaders);
     }
 
@@ -954,5 +1473,6 @@ module.exports = {
   translateText,
   dictionary,
   normalizeLang,
-  lookupDictionary
+  lookupDictionary,
+  detectLanguage
 };
