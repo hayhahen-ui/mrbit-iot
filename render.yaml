@@ -1,3 +1,4 @@
+# mrbit-iot-gateway 4.0.0 — hội thoại 2 chiều dùng chung translator/rate-limit với /translate, không thêm biến môi trường.
 services:
   - type: web
     name: mrbit-iot-gateway
@@ -16,4 +17,62 @@ services:
       - key: TRANSLATE_API_KEY
         sync: false
       - key: GOOGLE_TRANSLATE_API_KEY
+        sync: false
+      - key: TRANSLATE_ACCESS_TOKEN
+        sync: false
+      - key: PROVISION_ACCESS_TOKEN
+        sync: false
+      - key: PROVISION_CLAIM_TTL_MS
+        value: "600000"
+      - key: PROVISION_CLAIM_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: PROVISION_CLAIM_RATE_LIMIT_MAX
+        value: "10"
+      - key: PROVISION_CLAIM_RATE_LIMIT_GLOBAL_MAX
+        value: "100"
+      - key: WIFI_SSID
+        sync: false
+      - key: WIFI_PASSWORD
+        sync: false
+      - key: WIFI_SECURITY
+        value: WPA2
+      - key: WIFI_HIDDEN
+        value: "false"
+      - key: SIM_CARRIER
+        sync: false
+      - key: SIM_APN
+        sync: false
+      - key: SIM_USERNAME
+        sync: false
+      - key: SIM_PASSWORD
+        sync: false
+      - key: SIM_AUTH
+        sync: false
+      - key: SIM_MCC
+        sync: false
+      - key: SIM_MNC
+        sync: false
+      - key: ESIM_ACTIVATION_CODE
+        sync: false
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: TRANSLATE_RATE_LIMIT_WINDOW_MS
+        value: "60000"
+      - key: TRANSLATE_RATE_LIMIT_MAX
+        value: "30"
+      - key: TRANSLATE_RATE_LIMIT_GLOBAL_MAX
+        value: "300"
+      - key: TRANSLATE_RATE_LIMIT_MAX_KEYS
+        value: "10000"
+      - key: RIVER_API_BASE_URL
+        sync: false
+      - key: RIVER_API_KEY
+        sync: false
+      - key: RIVER_MODEL
+        sync: false
+      - key: FREEMODEL_API_BASE_URL
+        sync: false
+      - key: FREEMODEL_API_KEY
+        sync: false
+      - key: FREEMODEL_MODEL
         sync: false

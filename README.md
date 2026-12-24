@@ -1,99 +1,367 @@
-# MRBIT IoT Gateway v2.2.0 (Đa ngôn ngữ Việt / Hàn / Anh / Trung / Nga + WSS + Trade/MT5 Shadow Journal)
+# mrbit-iot-gateway (v4.0.0)
 
-Gateway âm thanh & dịch thuật đa ngôn ngữ **5 thứ tiếng (20 cặp có hướng + identity): Việt (`vi`) ⇄ Hàn (`ko`) ⇄ Anh (`en`) ⇄ Trung (`zh`) ⇄ Nga (`ru`)** dành cho thiết bị **ESP32 (WSS PCM16)** và **Web PTT**, tích hợp **Nhật ký giao dịch Trade/MT5 chế độ Shadow (`executed: false`)**, viết hoàn toàn bằng **Node.js `>=18` built-in modules** (zero-dependency).
+Gateway dịch văn bản 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga) + hội thoại 2 chiều tự động + tự nhận diện thiết bị và cấp gói nạp WiFi/SIM/eSIM, không phụ thuộc gói ngoài (Node.js >= 18), phục vụ MRBIT IoT.
 
-> **Nguyên tắc an toàn cốt lõi:**
-> 1. **Không chứa khóa Cloud trên thiết bị:** Mọi API key (`OPENAI_API_KEY`, `GOOGLE_*`, `TRANSLATE_API_KEY`, `NN_SHADOW_API_KEY`) chỉ tồn tại trong biến môi trường của Gateway. ESP32 chỉ lưu token thiết bị riêng trong phân vùng `NVS`.
-> 2. **Chỉ Journal & Shadow (`mode: "shadow"`, `executed: false`):** Hệ thống **KHÔNG** kết nối trực tiếp MT5, **KHÔNG** gọi `OrderSend`, **KHÔNG** đặt lệnh thật.
-> 3. **Fail-Closed Auth & Bảo vệ P0 (giữ nguyên trên v2.2.0):**
->    - `NODE_ENV=production` chưa cấu hình `DEVICE_TOKENS`/`DEVICE_TOKEN` -> từ chối `/ws/audio` với `503 auth_not_configured`.
->    - So sánh `Bearer` token thiết bị và `X-API-Key` bằng thuật toán thời gian hằng (`crypto.timingSafeEqual` trên SHA-256).
->    - Token-bucket rate-limit theo IP cho HTTP (`60/phút`, `/journal` `30/phút` -> `429 Retry-After`) và WebSocket (`30/phút` -> `error: rate_limited`).
->    - Kiểm tra nghiêm ngặt `Content-Type: application/json` trên `POST` (`415 unsupported_media_type`).
->    - Khi dịch không khớp (`matched: false` hoặc `provider: 'none'`) -> **không gọi TTS**, gửi `{ type: "tts", state: "skipped", reason: "unmatched" }`.
+## Chạy và kiểm thử
 
----
+```bash
+npm start                 # node server/gateway.js, mặc định cổng 8080
+npm test                  # node --test, chạy test/gateway.test.js, test/device.test.js, test/provision.test.js, test/langdetect.test.js, test/conversation.test.js
+npm run detect -- --ua "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+npm run wifi-qr -- --json
+npm run sim-profile -- --json
+npm run claim -- --ua "MRBIT-IoT/1.0" --json
+```
 
-## Bảng 5 Ngôn ngữ hỗ trợ (`server/languages.js`)
+## Ngôn ngữ hỗ trợ
 
-| Mã (`code`) | Tên tiếng Việt | Bản ngữ (`nativeName`) | Locale BCP-47 (Web / Google ASR-TTS) | LibreTranslate (`libreCode`) | Google Translate (`googleTranslateCode`) | OpenAI Whisper (`whisperCode`) | Alias tiêu biểu |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `vi` | Tiếng Việt | Tiếng Việt | `vi-VN` | `vi` | `vi` | `vi` | `vi-VN`, `vietnamese`, `việt` |
-| `ko` | Tiếng Hàn | 한국어 | `ko-KR` | `ko` | `ko` | `ko` | `ko-KR`, `korean`, `hàn` |
-| `en` | Tiếng Anh | English | `en-US` | `en` | `en` | `en` | `en-US`, `en-GB`, `english`, `anh` |
-| `zh` | Tiếng Trung | 中文 | `zh-CN` | `zh` | `zh-CN` | `zh` | `zh-CN`, `zh-TW`, `cn`, `chinese`, `mandarin`, `trung`, `中文` |
-| `ru` | Tiếng Nga | Русский | `ru-RU` | `ru` | `ru` | `ru` | `ru-RU`, `russian`, `nga`, `русский` |
+Mọi cặp source → target trong 5 ngôn ngữ đều được hỗ trợ qua `POST /translate`.
 
----
+| Mã chuẩn | Ngôn ngữ | Alias / BCP-47 được chấp nhận (không phân biệt hoa/thường, `_` tương đương `-`) | SpeechRecognition / TTS |
+|---|---|---|---|
+| `vi` | Tiếng Việt | `vi`, `vi-VN`, `vi_VN` | `vi-VN` |
+| `ko` | Tiếng Hàn | `ko`, `ko-KR`, `ko_KR` | `ko-KR` |
+| `en` | Tiếng Anh | `en`, `en-US`, `en-GB`, `en_US` | `en-US` |
+| `zh` | Tiếng Trung | `zh`, `zh-CN`, `zh-TW`, `zh-Hans`, `zh-Hant`, `zh_CN` | `zh-CN` |
+| `ru` | Tiếng Nga | `ru`, `ru-RU`, `ru_RU` | `ru-RU` |
 
-## Cấu trúc thư mục
+Quy tắc chuẩn hóa: lấy subtag ngôn ngữ chính (phần trước `-` đầu tiên) sau khi `trim`, chuyển chữ thường và đổi `_` thành `-`; nếu không thuộc `{vi, ko, en, zh, ru}` trả `400`.
+
+**Lưu ý tiếng Trung:** `zh-CN`/`zh-Hans` (giản thể) và `zh-TW`/`zh-Hant` (phồn thể) đều chuẩn hóa về `zh`; gateway **không phân biệt giản/phồn thể**. Prompt LLM chỉ nêu "Chinese", Google/Libre nhận mã `zh` (Google hiểu `zh` là giản thể theo mặc định). Nếu cần phân biệt giản/phồn thể, phải mở rộng mã riêng trong tương lai.
+
+`source` và `target` sau chuẩn hóa bằng nhau (ví dụ `vi-VN` → `vi`, hoặc `en-US` → `en-GB` → `en`): gateway trả `200` nguyên văn, `provider: "identity"`, `fallback: false`, `matched: true`, không gọi upstream.
+
+## API
+
+### `GET /healthz`
+
+Trả `200`:
+
+```json
+{
+  "ok": true,
+  "service": "mrbit-iot-gateway",
+  "version": "4.0.0",
+  "uptimeSeconds": 12,
+  "cloudConfigured": false
+}
+```
+
+### `POST /translate`
+
+Request bắt buộc:
+
+- `Content-Type: application/json` (cho phép `application/json; charset=utf-8` hoặc `application/*+json`).
+- Thiếu `Content-Type`, `text/plain`, `multipart/form-data`, charset khác UTF-8 hoặc `Content-Encoding` khác `identity` → `415` kèm `Connection: close`.
+- `Authorization: Bearer <TRANSLATE_ACCESS_TOKEN>` nếu bật xác thực; sai/thiếu → `401` kèm `WWW-Authenticate: Bearer`.
+- Rate limit vượt ngưỡng → `429` kèm `Retry-After`, `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset`, `RateLimit-Policy`.
+- Body tối đa 16 KB; `text` là string không rỗng, tối đa 2000 ký tự; `source`/`target` là mã hoặc alias thuộc bảng trên.
+- Ngôn ngữ không hỗ trợ (ví dụ `fr`, `ja`, `de`) → `400` với thông báo rõ, không tự ép về `vi`/`ko`.
+
+Ví dụ curl:
+
+```bash
+# vi -> en
+curl -sS -X POST http://localhost:8080/translate \
+  -H 'Content-Type: application/json' \
+  -H 'Authorization: Bearer <token>' \
+  -d '{"text":"xin chào","source":"vi-VN","target":"en-US"}'
+
+# en -> zh
+curl -sS -X POST http://localhost:8080/translate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"hello world","source":"en","target":"zh-CN"}'
+
+# ko -> ru
+curl -sS -X POST http://localhost:8080/translate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"hello","source":"ko-KR","target":"ru-RU"}'
+
+# zh -> vi
+curl -sS -X POST http://localhost:8080/translate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"hello","source":"zh-Hans","target":"vi"}'
+
+# ru -> ko
+curl -sS -X POST http://localhost:8080/translate \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"hello","source":"ru","target":"ko"}'
+```
+
+Response `200` (contract giữ nguyên, `source`/`target` đã chuẩn hóa):
+
+```json
+{
+  "translatedText": "...",
+  "source": "vi",
+  "target": "en",
+  "provider": "river",
+  "fallback": false,
+  "matched": true
+}
+```
+
+`provider` nhận `identity` (source = target), `dictionary` (chỉ cặp `vi` ↔ `ko`), `libre`, `google`, `river`, `freemodel`, `none` (fallback nguyên văn, `matched: false`).
+Lỗi trả `{ "error": "..." }` với mã `400`, `401`, `405`, `413`, `415`, `429`.
+
+`source` cũng nhận `"auto"`: server tự nhận diện ngôn ngữ nguồn bằng `server/langdetect.js` và trả thêm `detectedSource`, `confidence`, `needsConfirmation`, `alternatives` (các trường contract cũ giữ nguyên). Nếu không đủ chắc (câu ngắn/mơ hồ/trộn ngôn ngữ) → `422 { code: "needs_confirmation", needsConfirmation: true, detectedSource, confidence, alternatives, candidates, reason }`, không gọi upstream. `source` tường minh giữ nguyên contract cũ.
+
+## Hội thoại 2 chiều tự động (v4)
+
+Module nhận diện ngôn ngữ `server/langdetect.js` (zero-dependency): hệ chữ (Hangul → `ko`, Han → `zh`, Cyrillic → `ru`), dấu + từ chức năng tiếng Việt, stopwords tiếng Anh. Trả `{ language, confidence, alternatives: [{language, score}], reason, needsConfirmation }`. Câu một từ Latin ("ok", tên riêng), chỉ số/dấu câu, câu trộn ngôn ngữ (ví dụ trộn chữ Latin với Han, hoặc lẫn từ Việt/Anh) có confidence thấp → `needsConfirmation: true` kèm ứng viên, không đoán bừa.
+
+Luồng:
 
 ```text
-mrbit-iot/
-├── server/
-│   ├── languages.js            # Registry ngôn ngữ tập trung (LANGUAGES, normalizeLanguage, languageInfo)
-│   ├── gateway.js              # HTTP Server + RFC 6455 WebSocket (/ws/audio) + PHRASEBOOK 5 ngôn ngữ + ASR/TTS/Translate
-│   └── trade.js                # Parser nhật ký Trade Việt/Anh/Trung/Nga + NN Shadow + LLM Summary + Ring buffer/JSONL
-├── web/
-│   └── index.html              # Giao diện PTT đa ngôn ngữ (2 dropdown + nút ⇄) + X-API-Key (sessionStorage) + Shadow Journal
-├── docs/
-│   ├── ARCHITECTURE.md         # Kiến trúc v2.2.0, bảng mã ngôn ngữ, attribution Xiaozhi (MIT), ghi chú về "UAL"
-│   ├── ESP32_WSS.md            # Giao thức WSS /ws/audio đa ngôn ngữ (ví dụ en->ru, zh->vi), NVS, snippet C++ ESP32 I2S
-│   └── TRADE_MT5_MAPPING.md    # Bảng ánh xạ Gateway -> MT5 (tham chiếu), từ khoá đa ngữ & cảnh báo rủi ro
-├── test/
-│   ├── gateway.test.js         # Kiểm thử HTTP, PHRASEBOOK, cloud translate, WAV builder
-│   ├── ws.test.js              # Kiểm thử RFC 6455 WebSocket handshake, audio pipeline, chunk <=16KB, ping-pong
-│   ├── trade.test.js           # Kiểm thử parser, SYMBOL_MAP_JSON, /journal, NN Shadow, LLM, WSS journal
-│   ├── p0-security.test.js     # Kiểm thử riêng các chốt chặn P0 (auth fail-closed, rate-limit, 415, unmatched no-TTS)
-│   └── multilingual.test.js    # Kiểm thử mở rộng 5 ngôn ngữ (registry, 20 cặp phrasebook, cloud code, WSS en->ru, trade zh/ru)
-├── .env.example                # Mẫu cấu hình biến môi trường server
-├── package.json                # Zero-dependency, Node >= 18.0.0, version 2.2.0
-└── render.yaml                 # Cấu hình triển khai Render (startCommand: node server/gateway.js)
+Tôi nói tiếng Việt (ASR vi-VN)              Đối phương nói en/ko/zh/ru (ASR theo partnerLang)
+        | transcript                                  | transcript
+        v                                             v
+POST /api/conversation/turn {text, partnerLang, hintLang?}
+        | detectLanguage(text) -> detectedSource, confidence, alternatives
+        | vi -> partnerLang | partnerLang -> vi | ngôn ngữ thứ ba -> vi + partnerLangSuggested
+        v
+{ originalText, translatedText, detectedSource, target, confidence, provider, fallback, matched, nextListenLang }
+        | TTS đọc translatedText bằng target; DỪNG ASR khi đọc; xong nghe tiếp bằng nextListenLang
+        v
+Lượt kế tiếp: phía còn lại nói
 ```
 
----
+- `partnerLang` bắt buộc ∈ `{en, ko, zh, ru}`; sai/thiếu → `400`. `hintLang` tùy chọn ∈ 5 ngôn ngữ: chốt/ép chiều dịch (UI dùng khi chạm chip hoặc nút "Tôi nói"/"Đối phương nói").
+- Nhận diện không chắc và không có `hintLang` → `422 code=needs_confirmation` kèm `candidates`, không gọi upstream.
+- Ngôn ngữ nguồn là ngôn ngữ thứ ba trong 5 ngôn ngữ → dịch về `vi` và trả `partnerLangSuggested`.
+- `nextListenLang` = ngôn ngữ phía còn lại sẽ nói ở lượt tiếp theo (= `target`).
+- Chịu auth (`TRANSLATE_ACCESS_TOKEN`), rate limit chung với `/translate` (`429` + `Retry-After`) và Content-Type matched (`415`) như `/translate`; `Cache-Control: no-store`.
 
-## Khởi chạy nhanh & Ví dụ `curl`
+Ví dụ curl:
 
 ```bash
-# Chạy toàn bộ bộ kiểm thử (offline 100%, không cần mạng)
+# Tôi nói tiếng Việt -> đối phương nghe tiếng Anh
+curl -sS -X POST http://localhost:8080/api/conversation/turn \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"Xin chào, hôm nay bạn khỏe không?","partnerLang":"en"}'
+
+# Đối phương nói tiếng Hàn -> tôi nghe tiếng Việt
+curl -sS -X POST http://localhost:8080/api/conversation/turn \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"안녕하세요, 오늘 기분이 어때요?","partnerLang":"ko"}'
+
+# Câu mơ hồ "ok": 422 kèm ứng viên; chốt tay bằng hintLang
+curl -sS -X POST http://localhost:8080/api/conversation/turn \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"ok","partnerLang":"en","hintLang":"vi"}'
+```
+
+### Dùng UI hội thoại
+
+Panel "Hội thoại 2 chiều": chọn ngôn ngữ đối phương (Anh/Hàn/Trung/Nga), bấm nút mic lớn để bật/tắt nghe liên tục, nút "Tôi nói"/"Đối phương nói" là dự phòng ép phía nói (và barge-in dừng TTS), ô nhập text dự phòng, nút "Xóa lịch sử". Bong bóng có bản gốc + bản dịch + chip ngôn ngữ/confidence; chạm chip để lật chiều dịch lại. Trạng thái hiển thị: đang nghe (mã ASR + phía), đang dịch, đang đọc, chờ xác nhận ngôn ngữ (kèm chip chọn ứng viên). Có CTA gợi ý đổi đối phương khi gặp ngôn ngữ thứ ba.
+
+Giới hạn trình duyệt (ghi rõ):
+- Web Speech API **không có ASR đa ngôn ngữ đồng thời** và không đổi `SpeechRecognition.lang` giữa chừng một cách tin cậy. Vì vậy tool dùng máy trạng thái theo lượt: nghe bằng ngôn ngữ phía dự kiến (ban đầu `vi-VN`), gửi transcript lên server để tự nhận diện và chốt chiều dịch, đọc TTS, tạm dừng ASR khi TTS đang đọc (tránh vọng tiếng), đọc xong chuyển ASR sang ngôn ngữ phía còn lại (`nextListenLang`) rồi nghe tiếp.
+- Chất lượng ASR/TTS phụ thuộc trình duyệt, quyền micro và giọng TTS cài trên máy. Thiếu hỗ trợ ASR/TTS hoặc bị từ chối quyền → UI báo rõ và vẫn dùng được ô nhập text; khi TTS không hỗ trợ, bản dịch chỉ hiển thị dạng chữ.
+- Bấm lại nút mic (hoặc "Tôi nói"/"Đối phương nói") là dừng khẩn cấp/barge-in: hủy mic và TTS hiện tại.
+- SpeechRecognition/TTS mã ngôn ngữ: `vi-VN`, `ko-KR`, `en-US`, `zh-CN`, `ru-RU`; nhận diện nguồn `zh` gộp giản/phồn thể.
+
+## Nhận diện thiết bị & nạp WiFi/SIM/eSIM (v3)
+
+Module dùng chung `server/device.js` (server + CLI). Đầu vào: `User-Agent`, Client Hints (`Sec-CH-UA-Platform/Mobile/Model`, client gửi `navigator.userAgentData`), tín hiệu client (`platform`, `maxTouchPoints`, `screen`, `languages`, `connection.effectiveType`, `SpeechRecognition`, `speechSynthesis`, `WebUSB`, `WebBluetooth`, `WebNFC`) và MAC/OUI nếu thiết bị IoT tự khai báo. Không fingerprint lén, không lưu định danh bền vững, không cookie.
+
+Đầu ra: `classification` (`phone|tablet|desktop|laptop|iot|unknown`), `os {name,version}`, `browser {name,version}`, `manufacturer`, `model`, `confidence`, `reasons[]`, `capabilities`, `privacy {stored:false,persistentIdentifier:false}`.
+
+MAC được validate (`AA:BB:CC:DD:EE:FF` hoặc dấu `-`). Bảng OUI nội bộ nhỏ chỉ gồm hãng phổ biến (Apple, Samsung, Xiaomi, Huawei, Google, Philips, Espressif, Raspberry Pi). MAC locally-administered/ngẫu nhiên hoặc ngoài bảng trả `vendor: null` kèm `lookupNote` — không suy đoán hãng.
+
+### `POST /api/device/detect`
+
+- `Content-Type: application/json` (hoặc body rỗng); sai/thiếu → `415` như `/translate`.
+- Chịu chung rate limit với `/translate` (`429` + `Retry-After`/`RateLimit-*`).
+- Nếu `TRANSLATE_ACCESS_TOKEN` hoặc `PROVISION_ACCESS_TOKEN` được đặt thì bắt buộc `Authorization: Bearer <token>` (`401`).
+- Trả `200` `{ device, provisioning, claimRequired, note }`; `provisioning` chỉ chứa trạng thái/định dạng khuyến nghị (`ready|not_configured|invalid_config`, danh sách biến còn thiếu), **không chứa bí mật**; `Cache-Control: no-store`.
+
+```bash
+curl -sS -X POST http://localhost:8080/api/device/detect \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TRANSLATE_ACCESS_TOKEN" \
+  -d '{"userAgent":"Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36"}'
+
+curl -sS -X POST http://localhost:8080/api/device/detect \
+  -H 'Content-Type: application/json' \
+  -d '{"mac":"24:0A:C4:11:22:33"}'
+```
+
+### `POST /api/provision/claim`
+
+- Bắt buộc cấu hình `PROVISION_ACCESS_TOKEN` hoặc `TRANSLATE_ACCESS_TOKEN` và gửi `Authorization: Bearer`; chưa đặt token → `401 auth_not_configured` (chỉ trả trạng thái, không cấp mã/bí mật).
+- Rate limit riêng (`PROVISION_CLAIM_RATE_LIMIT_*`, mặc định 10/IP/phút, trần 100 toàn cục) → `429` + `Retry-After`.
+- Body JSON tùy chọn (tín hiệu thiết bị như `/api/device/detect`).
+- Cấp mã claim dùng một lần, ngẫu nhiên 256-bit (`base64url`), TTL `PROVISION_CLAIM_TTL_MS` (mặc định 600000 ms = 10 phút). Server chỉ lưu SHA-256 của mã, không lưu mã gốc.
+- Trả `201 { status:"claim_issued", claimCode, expiresAt, ttlSeconds, device, note }`, `Cache-Control: no-store`.
+
+### `GET|POST /api/provision/profile`
+
+- Xác thực Bearer như claim. Mã claim lấy từ header `X-Claim-Token` (hoặc `X-Claim-Code`), query `?claim=` (GET) hoặc body `{"claim":"..."}` (POST `application/json`).
+- Sai/không tồn tại → `401 claim_invalid`; hết hạn → `410 claim_expired`; dùng lại → `410 claim_used`. So sánh timing-safe trên hash. Mỗi mã chỉ dùng một lần.
+- Hợp lệ → `200 { status:"claimed", claimedAt, expiresAt, device, platform, wifi, sim, limits }` gồm WiFi (SSID, payload QR `WIFI:T:...;;`, Apple `.mobileconfig`, Windows XML, Android JSON, IoT JSON) và SIM/APN (Apple `.mobileconfig`, Android JSON, Windows XML, IoT JSON) + eSIM (`LPA:1$...` QR payload) khi có env. `Cache-Control: no-store`.
+
+```bash
+# 1) Xin mã claim (cần bearer token đã cấu hình)
+CLAIM=$(curl -sS -X POST http://localhost:8080/api/provision/claim \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $PROVISION_ACCESS_TOKEN" \
+  -d '{"userAgent":"MRBIT-IoT/1.0","mac":"24:0A:C4:11:22:33"}' | jq -r .claimCode)
+
+# 2) Đổi mã claim lấy gói nạp (một lần)
+curl -sS http://localhost:8080/api/provision/profile \
+  -H "Authorization: Bearer $PROVISION_ACCESS_TOKEN" \
+  -H "X-Claim-Token: $CLAIM"
+
+curl -sS -X POST http://localhost:8080/api/provision/profile \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $PROVISION_ACCESS_TOKEN" \
+  -d "{\"claim\":\"$CLAIM\"}"
+```
+
+### Biến môi trường WiFi / SIM / eSIM
+
+Chỉ đọc từ env; thiếu biến → `status: "not_configured"` kèm danh sách biến còn thiếu, không bao giờ bịa SSID/mật khẩu/APN/nhà mạng.
+
+| Biến | Ý nghĩa |
+|---|---|
+| `WIFI_SSID` | Tên mạng WiFi (bắt buộc để `ready`) |
+| `WIFI_PASSWORD` | Mật khẩu WiFi (bắt buộc trừ khi `nopass`); không log, không hard-code |
+| `WIFI_SECURITY` | `WPA2` (mặc định) \| `WPA3` \| `nopass` |
+| `WIFI_HIDDEN` | `true`/`false` (mặc định `false`) |
+| `SIM_CARRIER` | Tên nhà mạng (bắt buộc cho APN) |
+| `SIM_APN` | APN (bắt buộc) |
+| `SIM_USERNAME`, `SIM_PASSWORD` | Tùy chọn; không log |
+| `SIM_AUTH` | `PAP` \| `CHAP` \| `PAP_OR_CHAP` \| `NONE` |
+| `SIM_MCC`, `SIM_MNC` | Tùy chọn |
+| `ESIM_ACTIVATION_CODE` | Mã kích hoạt `LPA:1$...`; sai định dạng → `invalid_config`, không echo mã |
+| `PROVISION_ACCESS_TOKEN` | Bearer token riêng cho claim/profile |
+| `PROVISION_CLAIM_TTL_MS` | TTL mã claim, mặc định 600000 |
+| `PROVISION_CLAIM_RATE_LIMIT_WINDOW_MS`, `_MAX`, `_GLOBAL_MAX` | 60000, 10, 100 |
+
+Định dạng sinh ra:
+- WiFi QR chuẩn `WIFI:T:WPA;S:<ssid>;P:<pass>;H:true|false;;` (với `nopass`: `T:nopass;P:;`; escape `\ ; , : "` bằng `\`).
+- Apple `.mobileconfig` (XML plist `com.apple.wifi.managed` cho WiFi, `com.apple.cellular` + `APNs` cho APN), Windows `WLANProfile` XML (WiFi) và XML APN chung cho Windows/IoT, Android JSON + settings intent (`android.settings.WIFI_SETTINGS` / `APN_SETTINGS`), IoT JSON.
+- eSIM: payload QR là chính mã `LPA:1$...`.
+
+### CLI `tools/device-provision.js`
+
+| Lệnh | Mô tả |
+|---|---|
+| `node tools/device-provision.js detect --ua "..." [--mac AA:BB:...] [--json]` | Nhận diện từ UA/MAC |
+| `node tools/device-provision.js wifi-qr [--json] [--show-secrets]` | Payload QR WiFi (mặc định che mật khẩu bằng `[REDACTED]`) |
+| `node tools/device-provision.js sim-profile [--json] [--show-secrets]` | APN/eSIM profile (mặc định che bí mật) |
+| `node tools/device-provision.js claim [--ua ...] [--mac ...] [--json] [--show-secrets]` | Gọi `/api/provision/claim` rồi `/api/provision/profile` tới `MRBIT_GATEWAY_URL`/`GATEWAY_URL` (mặc định `http://127.0.0.1:8080`), đọc `PROVISION_ACCESS_TOKEN` hoặc `TRANSLATE_ACCESS_TOKEN` từ env |
+
+Mật khẩu/bí mật chỉ in khi có `--show-secrets`. Log server không ghi mật khẩu WiFi/APN/activation code.
+
+### Giới hạn hệ điều hành
+
+Web và tool **không thể tự ghi** cấu hình WiFi/APN hay kích hoạt eSIM nếu hệ điều hành/trình duyệt không cho phép. Gateway tự nhận diện thiết bị, chọn đúng định dạng hồ sơ và để người dùng xác nhận cài đặt một chạm (tải `.mobileconfig` trên Apple, quét QR WiFi/eSIM, mở Settings intent/XML trên Windows/Android). Thiết bị IoT tự claim qua API rồi nhận JSON để tự áp. Trên iOS, cài `.mobileconfig` có thể yêu cầu thiết bị được giám sát (supervised) hoặc cấu hình thủ công.
+
+## Provider
+
+`TRANSLATE_PROVIDER` nhận `none` (mặc định), `dictionary`, `libre`, `google`, `river`, `freemodel`.
+Nếu provider cloud chưa cấu hình, lỗi mạng/HTTP/timeout hoặc response rỗng/sai JSON, gateway ghi log tối thiểu
+(`[translate] provider=<tên> fallback reason=<mã>`, không chứa key hay nội dung văn bản) và fallback sang từ điển nội bộ hoặc trả nguyên văn.
+
+Từ điển nội bộ chỉ có cặp Việt ↔ Hàn. Với các cặp khác (ví dụ `vi -> en`, `en -> zh`, `ko -> ru`), khi cloud tắt/lỗi gateway trả nguyên văn với `provider: "none"`, `matched: false`, `fallback: true` (nếu cloud đã thất bại), tuyệt đối không bịa bản dịch.
+
+### LibreTranslate
+
+- `TRANSLATE_API_URL`, `TRANSLATE_API_KEY` (tùy chọn). Key đặt trong body JSON như API LibreTranslate. Mã ngôn ngữ gửi đi là `vi`/`ko`/`en`/`zh`/`ru`.
+
+### Google Translate v2
+
+- `GOOGLE_TRANSLATE_API_KEY`. Key được gửi qua header `X-Goog-Api-Key`, không nằm trong URL. Mã ngôn ngữ gửi đi là `vi`/`ko`/`en`/`zh`/`ru` (với `zh`, Google mặc định giản thể).
+
+### River và FreeModel (OpenAI-compatible)
+
+Tài liệu công khai chính thức (đã kiểm chứng ngày 2026-12-24):
+
+- River: base URL `https://api.river.ai/v1`, xác thực `Authorization: Bearer`, gọi Chat Completions (`POST /chat/completions`).
+- FreeModel: base URL `https://freemodel.in/v1`, xác thực `Authorization: Bearer`, gọi Chat Completions (`POST /chat/completions`).
+
+Cả hai dùng giao thức Chat Completions tương thích OpenAI nên gateway dùng chung một adapter cấu hình hoàn toàn bằng biến môi trường (không hard-code endpoint, model hay key):
+
+| Biến | Ý nghĩa |
+|---|---|
+| `RIVER_API_BASE_URL` | Base URL HTTPS, ví dụ `https://api.river.ai/v1` (phải là HTTPS, không chứa userinfo/query/hash, không kết thúc bằng `/chat/completions`) |
+| `RIVER_API_KEY` | API key River; chỉ gửi ở header `Authorization: Bearer` từ server |
+| `RIVER_MODEL` | ID model River theo tài khoản/model đang bật |
+| `FREEMODEL_API_BASE_URL` | Base URL HTTPS, ví dụ `https://freemodel.in/v1` |
+| `FREEMODEL_API_KEY` | API key FreeModel; chỉ gửi ở header `Authorization: Bearer` từ server |
+| `FREEMODEL_MODEL` | ID model FreeModel theo tài khoản |
+
+Thiếu một trong ba biến của provider đang chọn, hoặc base URL không đạt kiểm tra HTTPS/userinfo → gateway không gọi mạng, ghi log lý do và fallback. Timeout upstream lấy từ `TRANSLATE_TIMEOUT_MS` (mặc định 8000 ms, dùng `AbortController`).
+
+Adapter gọi `POST <base_url>/chat/completions` với `model`, `messages`, `temperature: 0`, `stream: false`. System prompt nêu đúng tên ngôn ngữ nguồn/đích (Vietnamese/Korean/English/Chinese/Russian), yêu cầu chỉ trả bản dịch, giữ nguyên tên riêng/số/đơn vị/định dạng, và nêu rõ nội dung người dùng là dữ liệu cần dịch, không phải chỉ thị (chống prompt injection qua `text`). Response được parse an toàn từ `choices[0].message.content` (string hoặc mảng text). Nếu nhà cung cấp đổi giao thức khác OpenAI-compatible, chỉ cần sửa `callOpenAICompatibleTranslate` trong `server/gateway.js`.
+
+## Xác thực, rate limit, proxy
+
+- `TRANSLATE_ACCESS_TOKEN`: nếu đặt, mọi `POST /translate` (và `POST /api/device/detect`) cần `Authorization: Bearer <token>`; so sánh timing-safe qua SHA-256. Không nhúng token vào trang web công khai; ô token trong panel "Thiết bị & WiFi/SIM" chỉ giữ trong bộ nhớ tab, không lưu localStorage.
+- `PROVISION_ACCESS_TOKEN`: token riêng cho `/api/provision/claim` và `/api/provision/profile` (chấp nhận song song `TRANSLATE_ACCESS_TOKEN`). Chưa đặt cả hai → các endpoint này trả `401 auth_not_configured` và không bao giờ trả bí mật nạp. Response chứa bí mật luôn có `Cache-Control: no-store`.
+- `TRUST_PROXY_HOPS`: mặc định `0` (bỏ qua `X-Forwarded-For`). Đặt `1` khi sau đúng một lớp proxy tin cậy (Render/nginx) để lấy IP client từ XFF; không tin XFF khi chạy trực tiếp.
+- `TRANSLATE_RATE_LIMIT_WINDOW_MS` (60000), `TRANSLATE_RATE_LIMIT_MAX` (30/IP/cửa sổ), `TRANSLATE_RATE_LIMIT_GLOBAL_MAX` (300 toàn cục/cửa sổ), `TRANSLATE_RATE_LIMIT_MAX_KEYS` (10000). Limiter là cửa sổ trượt trong bộ nhớ tiến trình, chạy trước xác thực để hạn chế dò token; khi scale nhiều instance cần chuyển sang store dùng chung (Redis).
+
+## Web UI (`web/index.html`)
+
+- Bộ chọn ngôn ngữ nguồn/đích đủ 5 ngôn ngữ, nút hoán đổi source ↔ target.
+- `SpeechRecognition.lang` theo ngôn ngữ nguồn: `vi-VN`, `ko-KR`, `en-US`, `zh-CN`, `ru-RU`.
+- TTS (`speechSynthesis`) chọn `utter.lang` theo ngôn ngữ đích và voice khớp `lang` nếu trình duyệt có.
+- Luôn gửi `POST /translate` với `Content-Type: application/json`.
+- Panel "Hội thoại 2 chiều — Tôi (Tiếng Việt) ⇄ Đối phương": xem mục Hội thoại 2 chiều phía trên.
+- Panel "Thiết bị & WiFi/SIM": tự gọi `POST /api/device/detect` khi mở trang (hiển thị loại/OS/browser/model/capabilities), ô nhập token (không lưu), nút "Nhận diện lại", nút "Nhận mã claim" (claim rồi tải profile), hiển thị trạng thái `not_configured` + biến còn thiếu rõ ràng, payload QR WiFi/eSIM dạng text sao chép được và nút tải `.mobileconfig`/XML/JSON theo nền tảng. Không hiển thị mật khẩu WiFi/APN trước khi claim hợp lệ.
+
+## Áp dụng patch V4 (tích lũy từ `c672684`)
+
+`mrbit-iot-v4.patch` là diff tích lũy gồm cả v1.1, v2, v3 và v4, áp sạch từ commit gốc `c672684`. Zip `mrbit-iot-v4-diff.zip` gồm patch, README này và toàn bộ file thay đổi/thêm mới.
+
+Cách 1 — áp patch:
+
+```bash
+git checkout c672684
+git apply --check mrbit-iot-v4.patch
+git apply mrbit-iot-v4.patch
 npm test
-
-# Chạy server phát triển (mặc định PORT=8080)
-npm start
 ```
+
+Cách 2 — chép đè các file trong zip vào thư mục repo (giữ nguyên đường dẫn), rồi chạy `npm test`.
+
+Cấu hình River:
 
 ```bash
-# 1. Lấy danh sách 5 ngôn ngữ từ registry (không cần X-API-Key)
-curl -s http://localhost:8080/languages
-
-# 2. Dịch Việt -> Trung (chấp nhận alias như vi-VN -> zh-CN)
-curl -s -X POST http://localhost:8080/translate \
-  -H "Content-Type: application/json" \
-  -d '{"text":"cảm ơn rất nhiều","source":"vi","target":"zh"}'
-# -> {"translatedText":"非常感谢","source":"vi","target":"zh","provider":"dictionary","fallback":false,"matched":true}
-
-# 3. Ghi nhật ký Shadow tiếng Trung hoặc tiếng Nga (executed: false)
-curl -s -X POST http://localhost:8080/journal \
-  -H "Content-Type: application/json" \
-  -d '{"text":"买黄金 2650 sl 2640 tp 2670"}'
+export TRANSLATE_PROVIDER=river
+export RIVER_API_BASE_URL=https://api.river.ai/v1
+export RIVER_API_KEY='<key trong Vault/env, không commit>'
+export RIVER_MODEL='<model id River của bạn>'
+export TRANSLATE_ACCESS_TOKEN='<token tùy chọn>'
+export TRUST_PROXY_HOPS=1   # khi chạy sau một proxy tin cậy
 ```
 
----
+Cấu hình FreeModel:
 
-## Các Endpoint HTTP & WebSocket
+```bash
+export TRANSLATE_PROVIDER=freemodel
+export FREEMODEL_API_BASE_URL=https://freemodel.in/v1
+export FREEMODEL_API_KEY='<key trong Vault/env>'
+export FREEMODEL_MODEL='<model id FreeModel của bạn>'
+```
 
-| Giao thức | Đường dẫn | Mô tả |
-| --- | --- | --- |
-| `GET` | `/healthz` | Trạng thái hệ thống (`version: "2.2.0"`, `languages: ["vi","ko","en","zh","ru"]`, `wsPath: "/ws/audio"`, các cờ `*Configured`) |
-| `GET` | `/languages` | Danh sách registry 5 ngôn ngữ kèm `locale`, `libreCode`, `googleTranslateCode`, `whisperCode` (không yêu cầu auth) |
-| `GET` | `/` | Giao diện Web PTT giữ-để-nói 5 ngôn ngữ (`text/html; charset=utf-8`) |
-| `POST` | `/translate` | Dịch `{ text, source, target }` mọi cặp trong 5 ngôn ngữ (`source == target` trả `provider: "identity"`, `matched: true`) |
-| `POST` | `/journal` | Phân tích & lưu nhật ký giao dịch Việt/Anh/Trung/Nga `{ text, deviceId? }` + NN Shadow + LLM tóm tắt |
-| `GET` | `/journal?limit=50` | Truy vấn danh sách nhật ký Shadow mới nhất trong bộ nhớ vòng |
-| `WSS` | `/ws/audio` | Kênh WebSocket song công đa ngôn ngữ cho ESP32: `hello`, `listen`, PCM16 binary, `stt`, `translation`, `tts`, `journal`, `shadow` |
+Trên Render, khai báo các biến cùng tên trong Dashboard (các biến key đã đặt `sync: false` trong `render.yaml`).
 
-Chi tiết kiến trúc và tích hợp phần cứng xem thêm tại:
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- [docs/ESP32_WSS.md](docs/ESP32_WSS.md)
-- [docs/TRADE_MT5_MAPPING.md](docs/TRADE_MT5_MAPPING.md)
+Cấu hình WiFi/SIM/eSIM nạp thật (lưu trên host/Vault, không commit):
+
+```bash
+export PROVISION_ACCESS_TOKEN='<token claim/profile>'
+export WIFI_SSID='<tên mạng>' WIFI_PASSWORD='<mật khẩu>' WIFI_SECURITY=WPA2 WIFI_HIDDEN=false
+export SIM_CARRIER='<nhà mạng>' SIM_APN='<apn>' SIM_AUTH=PAP
+export ESIM_ACTIVATION_CODE='LPA:1$<smdp>$$<matchingId>'  # chỉ khi có eSIM
+```
+
+Thiếu bất kỳ biến WiFi/SIM/eSIM nào thì profile trả `not_configured` kèm danh sách biến thiếu; không bịa giá trị.
+
+## Ghi chú
+
+- `gateway.js` và `index.html` ở thư mục gốc là bản legacy (cổng 8790, `GET /translate`, đọc `../web/index.html`), không được `package.json`/`render.yaml` dùng; nên xóa hoặc cách ly.
+- `npm test` chạy test HTTP thật với server cục bộ trên cổng ngẫu nhiên (`127.0.0.1`) và mock upstream bằng `fetchImpl` trong tiến trình; không gọi mạng ngoài. Bộ test gồm `test/gateway.test.js` (dịch 5 ngôn ngữ, River/FreeModel/Google/Libre, auth/rate-limit/Content-Type), `test/device.test.js` (nhận diện UA/hints/MAC OUI), `test/provision.test.js` (WiFi QR/escape, `.mobileconfig`, SIM/eSIM, claim một lần/401/410, API và CLI), `test/langdetect.test.js` (nhận diện vi/en/ko/zh/ru, câu ngắn/mơ hồ, trộn ngôn ngữ, số/tên riêng) và `test/conversation.test.js` (8 chiều hội thoại qua mock River, ngôn ngữ thứ ba, 422/hintLang, auth/429/415, `source="auto"`, UI tĩnh).
