@@ -1,0 +1,363 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MRBIT IoT — Dịch giọng nói Việt ⇄ Hàn</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --vi: #ef4444;
+      --vi-active: #dc2626;
+      --ko: #3b82f6;
+      --ko-active: #2563eb;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --err: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      padding: 20px 14px;
+    }
+    .app {
+      width: 100%;
+      max-width: 680px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    header {
+      text-align: center;
+    }
+    header h1 {
+      margin: 0 0 6px;
+      font-size: 1.5rem;
+    }
+    header p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.92rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    .ptt-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 520px) {
+      .ptt-grid { grid-template-columns: 1fr; }
+    }
+    .ptt-btn {
+      border: none;
+      border-radius: 14px;
+      padding: 22px 16px;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fff;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+      transition: transform 0.08s ease, filter 0.15s ease, box-shadow 0.15s ease;
+    }
+    .ptt-btn.vi {
+      background: var(--vi);
+      box-shadow: 0 6px 18px rgba(239, 68, 68, 0.28);
+    }
+    .ptt-btn.ko {
+      background: var(--ko);
+      box-shadow: 0 6px 18px rgba(59, 130, 246, 0.28);
+    }
+    .ptt-btn.recording {
+      transform: scale(0.97);
+      filter: brightness(1.15);
+      outline: 3px solid #fff;
+    }
+    .ptt-btn:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    .status-bar {
+      font-size: 0.92rem;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.7);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .status-bar.ok { color: var(--ok); }
+    .status-bar.warn { color: var(--warn); }
+    .status-bar.err { color: var(--err); }
+    .label {
+      font-size: 0.8rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .box {
+      min-height: 52px;
+      font-size: 1.15rem;
+      line-height: 1.45;
+      word-break: break-word;
+    }
+    .translation {
+      font-size: 1.45rem;
+      font-weight: 700;
+      color: #93c5fd;
+    }
+    .meta {
+      margin-top: 8px;
+      font-size: 0.82rem;
+      color: var(--muted);
+    }
+    .fallback-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    input[type="text"], select {
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.98rem;
+    }
+    input[type="text"] {
+      flex: 1 1 220px;
+    }
+    .btn-secondary {
+      background: #334155;
+      color: var(--text);
+      border: none;
+      border-radius: 10px;
+      padding: 10px 16px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-secondary:hover { background: #475569; }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header>
+      <h1>MRBIT IoT — Dịch giọng nói Việt ⇄ Hàn</h1>
+      <p>Nhấn giữ nút để nói, nhả nút để dịch và phát âm thanh</p>
+    </header>
+
+    <section class="card">
+      <div class="ptt-grid">
+        <button id="btn-vi" class="ptt-btn vi" type="button" data-source="vi" data-target="ko" data-lang="vi-VN">
+          Giữ để nói tiếng Việt
+        </button>
+        <button id="btn-ko" class="ptt-btn ko" type="button" data-source="ko" data-target="vi" data-lang="ko-KR">
+          Giữ để nói tiếng Hàn
+        </button>
+      </div>
+      <div id="status" class="status-bar" style="margin-top: 12px;">Sẵn sàng.</div>
+    </section>
+
+    <section class="card">
+      <div class="label">Nội dung nhận dạng (Transcript)</div>
+      <div id="transcript" class="box">—</div>
+      <div class="label" style="margin-top: 14px;">Bản dịch</div>
+      <div id="translation" class="box translation">—</div>
+      <div id="meta" class="meta"></div>
+    </section>
+
+    <section class="card">
+      <div class="label">Nhập văn bản dự phòng (khi không dùng mic/ASR)</div>
+      <div class="fallback-row">
+        <select id="direction" aria-label="Hướng dịch">
+          <option value="vi:ko">Việt → Hàn</option>
+          <option value="ko:vi">Hàn → Việt</option>
+        </select>
+        <input id="manual-text" type="text" placeholder="Nhập câu cần dịch (vd: xin chào)" value="">
+        <button id="btn-manual" class="btn-secondary" type="button">Dịch</button>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const btnVi = document.getElementById('btn-vi');
+      const btnKo = document.getElementById('btn-ko');
+      const statusEl = document.getElementById('status');
+      const transcriptEl = document.getElementById('transcript');
+      const translationEl = document.getElementById('translation');
+      const metaEl = document.getElementById('meta');
+      const directionEl = document.getElementById('direction');
+      const manualInput = document.getElementById('manual-text');
+      const btnManual = document.getElementById('btn-manual');
+
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      let recognition = null;
+      let activeSession = null;
+
+      function setStatus(message, level) {
+        statusEl.textContent = message;
+        statusEl.className = 'status-bar' + (level ? ' ' + level : '');
+      }
+
+      if (!SpeechRecognition) {
+        setStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói (SpeechRecognition). Vui lòng dùng ô nhập văn bản bên dưới.', 'warn');
+      }
+
+      function speakText(text, targetLang) {
+        if (!('speechSynthesis' in window) || !text) return;
+        try {
+          window.speechSynthesis.cancel();
+          const utter = new SpeechSynthesisUtterance(text);
+          utter.lang = targetLang === 'ko' ? 'ko-KR' : 'vi-VN';
+          window.speechSynthesis.speak(utter);
+        } catch (_) {
+          // Bỏ qua nếu trình duyệt chặn phát âm thanh
+        }
+      }
+
+      async function requestTranslation(text, source, target) {
+        const clean = (text || '').trim();
+        if (!clean) {
+          setStatus('Chưa có nội dung để dịch.', 'warn');
+          return;
+        }
+        transcriptEl.textContent = clean;
+        setStatus('Đang dịch...', '');
+
+        try {
+          const res = await fetch('/translate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: clean, source, target })
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            setStatus('Lỗi: ' + (data.error || res.status), 'err');
+            return;
+          }
+          translationEl.textContent = data.translatedText || clean;
+          const note = data.matched
+            ? 'Nguồn: ' + data.provider + (data.fallback ? ' (dự phòng)' : '')
+            : 'Chưa khớp từ điển / cloud tắt — giữ nguyên văn bản gốc';
+          metaEl.textContent = note;
+          setStatus('Hoàn tất.', 'ok');
+          speakText(data.translatedText, target);
+        } catch (err) {
+          setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
+        }
+      }
+
+      function startPTT(btn) {
+        if (!SpeechRecognition) {
+          setStatus('Trình duyệt không hỗ trợ mic/ASR. Hãy dùng ô nhập văn bản dự phòng.', 'warn');
+          return;
+        }
+        if (activeSession) return;
+
+        const source = btn.dataset.source;
+        const target = btn.dataset.target;
+        const lang = btn.dataset.lang;
+
+        try {
+          recognition = new SpeechRecognition();
+          recognition.lang = lang;
+          recognition.interimResults = true;
+          recognition.continuous = false;
+
+          activeSession = { btn, source, target, finalText: '' };
+          btn.classList.add('recording');
+          setStatus('Đang nghe (' + lang + ')... Hãy nói và giữ nút.', '');
+
+          recognition.onresult = function (event) {
+            if (!activeSession) return;
+            let text = '';
+            for (let i = 0; i < event.results.length; i++) {
+              text += event.results[i][0].transcript;
+            }
+            activeSession.finalText = text.trim();
+            transcriptEl.textContent = activeSession.finalText || '...';
+          };
+
+          recognition.onerror = function (event) {
+            setStatus('Lỗi nhận dạng giọng nói: ' + (event.error || 'không xác định'), 'err');
+            cleanupPTT();
+          };
+
+          recognition.onend = function () {
+            if (!activeSession) return;
+            const session = activeSession;
+            cleanupPTT();
+            if (session.finalText) {
+              requestTranslation(session.finalText, session.source, session.target);
+            } else {
+              setStatus('Không nghe rõ giọng nói, vui lòng thử lại.', 'warn');
+            }
+          };
+
+          recognition.start();
+        } catch (err) {
+          cleanupPTT();
+          setStatus('Không thể bật micro: ' + err.message, 'err');
+        }
+      }
+
+      function stopPTT() {
+        if (!activeSession || !recognition) return;
+        try {
+          recognition.stop();
+        } catch (_) {
+          cleanupPTT();
+        }
+      }
+
+      function cleanupPTT() {
+        if (activeSession && activeSession.btn) {
+          activeSession.btn.classList.remove('recording');
+        }
+        activeSession = null;
+        recognition = null;
+      }
+
+      [btnVi, btnKo].forEach(function (btn) {
+        btn.addEventListener('pointerdown', function (e) {
+          e.preventDefault();
+          startPTT(btn);
+        });
+        btn.addEventListener('pointerup', stopPTT);
+        btn.addEventListener('pointerleave', stopPTT);
+        btn.addEventListener('pointercancel', stopPTT);
+      });
+
+      btnManual.addEventListener('click', function () {
+        const parts = directionEl.value.split(':');
+        requestTranslation(manualInput.value, parts[0], parts[1]);
+      });
+
+      manualInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+          const parts = directionEl.value.split(':');
+          requestTranslation(manualInput.value, parts[0], parts[1]);
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
