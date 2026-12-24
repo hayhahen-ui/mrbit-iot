@@ -174,9 +174,108 @@
       font-size: 0.8rem;
       color: var(--muted);
     }
+    .device-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .device-value {
+      font-size: 0.95rem;
+      color: var(--text);
+      word-break: break-word;
+    }
+    .profile-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px;
+      margin-top: 10px;
+      background: rgba(15, 23, 42, 0.45);
+    }
+    .profile-item h3 {
+      margin: 0 0 8px;
+      font-size: 0.95rem;
+    }
+    .profile-item textarea {
+      width: 100%;
+      min-height: 68px;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.82rem;
+      resize: vertical;
+    }
+    .download-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .download-row button, .copy-btn {
+      background: #334155;
+      color: var(--text);
+      border: none;
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .download-row button:hover, .copy-btn:hover { background: #475569; }
+    .conv-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .conv-controls button { flex: 1 1 auto; }
+    .conv-log {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 12px;
+      max-height: 420px;
+      overflow-y: auto;
+    }
+    .bubble {
+      border-radius: 12px;
+      padding: 10px 12px;
+      max-width: 92%;
+      word-break: break-word;
+    }
+    .bubble.self { background: #1e3a5f; border: 1px solid #2b5b8f; align-self: flex-end; }
+    .bubble.partner { background: #1f2937; border: 1px solid #374151; align-self: flex-start; }
+    .bubble.current { outline: 2px solid #38bdf8; outline-offset: 1px; }
+    .bubble-orig { font-size: 0.95rem; color: var(--text); white-space: pre-wrap; }
+    .bubble-trans { font-size: 0.95rem; color: #a5f3d0; margin-top: 4px; white-space: pre-wrap; }
+    .bubble-meta {
+      font-size: 0.75rem;
+      color: #dbe4f0;
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .chip {
+      display: inline-block;
+      padding: 4px 9px;
+      border-radius: 999px;
+      background: #334155;
+      color: var(--text);
+      font-size: 0.72rem;
+      border: none;
+      cursor: pointer;
+    }
+    .chip.flip { background: #0f766e; }
+    .chip:hover { background: #475569; }
     @media (max-width: 520px) {
+      .device-grid { grid-template-columns: 1fr; }
       .lang-grid { grid-template-columns: 1fr; }
       .btn-swap { width: 100%; }
+      .conv-controls button { flex: 1 1 100%; }
     }
   </style>
 </head>
@@ -230,6 +329,69 @@
         <input id="manual-text" type="text" placeholder="Nhập câu cần dịch (theo ngôn ngữ nguồn đã chọn)" value="">
         <button id="btn-manual" class="btn-secondary" type="button">Dịch</button>
       </div>
+    </section>
+
+    <section class="card" id="conversation-panel">
+      <div class="label">Hội thoại 2 chiều — Tôi (Tiếng Việt) ⇄ Đối phương</div>
+      <div class="lang-grid">
+        <div class="lang-field">
+          <label for="partner-lang">Ngôn ngữ đối phương</label>
+          <select id="partner-lang" aria-label="Ngôn ngữ đối phương">
+            <option value="en" selected>Tiếng Anh</option>
+            <option value="ko">Tiếng Hàn</option>
+            <option value="zh">Tiếng Trung</option>
+            <option value="ru">Tiếng Nga</option>
+          </select>
+        </div>
+      </div>
+      <button id="btn-conv-mic" class="ptt-btn" type="button" aria-pressed="false">Bắt đầu hội thoại (mic)</button>
+      <div class="conv-controls">
+        <button id="btn-conv-self" class="btn-secondary" type="button">Tôi nói</button>
+        <button id="btn-conv-partner" class="btn-secondary" type="button">Đối phương nói</button>
+        <button id="btn-conv-clear" class="btn-secondary" type="button">Xóa lịch sử</button>
+      </div>
+      <div id="conv-status" class="status-bar" role="status" aria-live="polite" style="margin-top: 10px;">Sẵn sàng hội thoại.</div>
+      <div id="conv-interim" class="meta" aria-live="polite"></div>
+      <div id="conv-candidates" class="download-row" role="group" aria-label="Chọn ngôn ngữ người nói"></div>
+      <div id="conv-log" class="conv-log" aria-live="polite"></div>
+      <div class="fallback-row" style="margin-top: 10px;">
+        <input id="conv-manual" type="text" placeholder="Nhập câu dự phòng cho hội thoại" value="">
+        <button id="btn-conv-send" class="btn-secondary" type="button">Gửi</button>
+      </div>
+      <div class="hint">Web Speech API không có ASR đa ngôn ngữ đồng thời: tool nghe theo từng lượt bằng ngôn ngữ phía dự kiến, server tự nhận diện transcript và chốt chiều dịch; mic tạm dừng khi TTS đang đọc để tránh vọng tiếng. Chạm vào chip trong bong bóng để lật chiều dịch lại.</div>
+    </section>
+
+    <section class="card" id="device-panel">
+      <div class="label">Thiết bị &amp; WiFi/SIM</div>
+      <div class="device-grid">
+        <div>
+          <div class="label">Loại thiết bị</div>
+          <div id="device-type" class="device-value">Đang nhận diện...</div>
+        </div>
+        <div>
+          <div class="label">Hệ điều hành</div>
+          <div id="device-os" class="device-value">—</div>
+        </div>
+        <div>
+          <div class="label">Trình duyệt</div>
+          <div id="device-browser" class="device-value">—</div>
+        </div>
+        <div>
+          <div class="label">Hãng / Model</div>
+          <div id="device-model" class="device-value">—</div>
+        </div>
+      </div>
+      <div id="device-caps" class="meta"></div>
+      <div class="label" style="margin-top: 14px;">Token xác thực nạp (không lưu)</div>
+      <div class="fallback-row">
+        <input id="provision-token" type="password" autocomplete="off" placeholder="PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN">
+        <button id="btn-detect" class="btn-secondary" type="button">Nhận diện lại</button>
+      </div>
+      <div class="hint">Token chỉ giữ trong bộ nhớ trang, không lưu localStorage; bí mật WiFi/APN/eSIM chỉ trả sau khi xác thực và claim hợp lệ.</div>
+      <button id="btn-claim" class="btn-secondary" type="button" style="margin-top: 10px; width: 100%;">Nhận mã claim &amp; tải gói nạp</button>
+      <div id="provision-status" class="status-bar" style="margin-top: 10px;">Chưa tải trạng thái nạp.</div>
+      <div id="provision-output"></div>
+      <div class="hint">Giới hạn: web không tự ghi WiFi/APN/eSIM nếu hệ điều hành không cho phép; hãy xác nhận cài đặt hồ sơ hoặc quét QR trên thiết bị. Thiết bị IoT tự claim qua API rồi áp JSON.</div>
     </section>
   </main>
 
@@ -311,7 +473,7 @@
         try {
           const res = await fetch('/translate', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ text: clean, source: source, target: target })
           });
           const data = await res.json();
@@ -441,6 +603,809 @@
       }
 
       updatePttLabel();
+
+      const deviceTypeEl = document.getElementById('device-type');
+      const deviceOsEl = document.getElementById('device-os');
+      const deviceBrowserEl = document.getElementById('device-browser');
+      const deviceModelEl = document.getElementById('device-model');
+      const deviceCapsEl = document.getElementById('device-caps');
+      const provisionTokenEl = document.getElementById('provision-token');
+      const btnDetect = document.getElementById('btn-detect');
+      const btnClaim = document.getElementById('btn-claim');
+      const provisionStatusEl = document.getElementById('provision-status');
+      const provisionOutputEl = document.getElementById('provision-output');
+
+      function authHeaders(extra) {
+        const headers = Object.assign({}, extra || {});
+        const token = provisionTokenEl ? provisionTokenEl.value.trim() : '';
+        if (token) headers.Authorization = 'Bearer ' + token;
+        return headers;
+      }
+
+      function setProvisionStatus(message, level) {
+        provisionStatusEl.textContent = message;
+        provisionStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
+      }
+
+      function collectDevicePayload() {
+        const ud = navigator.userAgentData || null;
+        const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+        const hints = {};
+        if (ud) {
+          if (ud.platform) hints.platform = ud.platform;
+          if (typeof ud.mobile === 'boolean') hints.mobile = ud.mobile;
+        }
+        if (navigator.userAgentData && Array.isArray(navigator.userAgentData.brands)) {
+          hints.brands = navigator.userAgentData.brands.map(function (b) { return b.brand; });
+        }
+        return {
+          userAgent: navigator.userAgent || '',
+          clientHints: hints,
+          signals: {
+            platform: navigator.platform || '',
+            maxTouchPoints: navigator.maxTouchPoints || 0,
+            screen: {
+              width: (window.screen && window.screen.width) || 0,
+              height: (window.screen && window.screen.height) || 0,
+              dpr: window.devicePixelRatio || 1
+            },
+            languages: Array.isArray(navigator.languages) ? navigator.languages.slice() : [navigator.language],
+            connectionEffectiveType: connection ? connection.effectiveType || null : null,
+            speechRecognition: Boolean(window.SpeechRecognition || window.webkitSpeechRecognition),
+            speechSynthesis: 'speechSynthesis' in window,
+            webusb: 'usb' in navigator,
+            webbluetooth: 'bluetooth' in navigator,
+            webnfc: 'nfc' in navigator
+          }
+        };
+      }
+
+      async function readJsonSafe(res) {
+        try { return await res.json(); } catch (_) { return {}; }
+      }
+
+      function renderDevice(device) {
+        if (!device) return;
+        deviceTypeEl.textContent = device.classification || 'unknown';
+        deviceOsEl.textContent = (device.os && device.os.name ? device.os.name : 'unknown') +
+          (device.os && device.os.version ? ' ' + device.os.version : '');
+        deviceBrowserEl.textContent = (device.browser && device.browser.name ? device.browser.name : 'unknown') +
+          (device.browser && device.browser.version ? ' ' + device.browser.version : '');
+        deviceModelEl.textContent = [device.manufacturer, device.model].filter(Boolean).join(' / ') || '—';
+        const caps = device.capabilities || {};
+        const capLabels = [];
+        if (caps.touch) capLabels.push('cảm ứng');
+        if (caps.speechRecognition) capLabels.push('SpeechRecognition');
+        if (caps.speechSynthesis) capLabels.push('speechSynthesis');
+        if (caps.webusb) capLabels.push('WebUSB');
+        if (caps.webbluetooth) capLabels.push('WebBluetooth');
+        if (caps.webnfc) capLabels.push('WebNFC');
+        if (caps.screen) capLabels.push(caps.screen.width + 'x' + caps.screen.height);
+        if (caps.connectionEffectiveType) capLabels.push('mạng ' + caps.connectionEffectiveType);
+        const reasons = Array.isArray(device.reasons) && device.reasons.length
+          ? ' Lý do: ' + device.reasons.join('; ') + '.'
+          : '';
+        deviceCapsEl.textContent = 'Khả năng: ' + (capLabels.join(', ') || 'không xác định') +
+          ' | Độ tin cậy: ' + Math.round((device.confidence || 0) * 100) + '%.' + reasons;
+      }
+
+      function listText(items) {
+        return Array.isArray(items) && items.length ? items.join(', ') : 'không có';
+      }
+
+      function renderProposal(provisioning) {
+        provisionOutputEl.textContent = '';
+        if (!provisioning) return;
+        const wrap = document.createElement('div');
+        wrap.className = 'profile-item';
+        const title = document.createElement('h3');
+        title.textContent = 'Trạng thái nạp theo nền tảng: ' + provisioning.platform;
+        wrap.appendChild(title);
+        const lines = [];
+        lines.push('WiFi: ' + provisioning.wifi.status +
+          (provisioning.wifi.configured ? '' : ' (thiếu: ' + listText(provisioning.wifi.missing) + ')') +
+          ' | định dạng: ' + listText(provisioning.wifi.recommendedFormats));
+        lines.push('APN/SIM: ' + provisioning.sim.apn.status +
+          (provisioning.sim.apn.configured ? '' : ' (thiếu: ' + listText(provisioning.sim.apn.missing) + ')'));
+        lines.push('eSIM: ' + provisioning.sim.esim.status +
+          (provisioning.sim.esim.configured ? '' : ' (thiếu: ' + listText(provisioning.sim.esim.missing) + ')'));
+        const p = document.createElement('div');
+        p.className = 'meta';
+        p.style.whiteSpace = 'pre-line';
+        p.textContent = lines.join('\n');
+        wrap.appendChild(p);
+        const note = document.createElement('div');
+        note.className = 'hint';
+        note.textContent = provisioning.secretsNote || '';
+        wrap.appendChild(note);
+        provisionOutputEl.appendChild(wrap);
+      }
+
+      function addDownload(parent, label, filename, mime, content) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = label;
+        btn.addEventListener('click', function () {
+          const blob = new Blob([content], { type: mime });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        });
+        parent.appendChild(btn);
+      }
+
+      function addCopyTextarea(parent, label, value) {
+        const labelEl = document.createElement('div');
+        labelEl.className = 'label';
+        labelEl.style.marginTop = '10px';
+        labelEl.textContent = label;
+        parent.appendChild(labelEl);
+        const ta = document.createElement('textarea');
+        ta.readOnly = true;
+        ta.value = value || '';
+        ta.setAttribute('aria-label', label);
+        parent.appendChild(ta);
+        const row = document.createElement('div');
+        row.className = 'download-row';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'copy-btn';
+        copyBtn.textContent = 'Sao chép';
+        copyBtn.addEventListener('click', function () {
+          const done = function () { copyBtn.textContent = 'Đã sao chép'; };
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            navigator.clipboard.writeText(ta.value).then(done, function () {
+              ta.focus(); ta.select();
+            });
+          } else {
+            ta.focus(); ta.select();
+            try { document.execCommand('copy'); done(); } catch (_) {}
+          }
+        });
+        row.appendChild(copyBtn);
+        parent.appendChild(row);
+      }
+
+      function renderProfileBundle(bundle) {
+        provisionOutputEl.textContent = '';
+        if (!bundle) return;
+        if (bundle.device) renderDevice(bundle.device);
+        const info = document.createElement('div');
+        info.className = 'profile-item';
+        const infoTitle = document.createElement('h3');
+        infoTitle.textContent = 'Gói nạp cho nền tảng: ' + (bundle.platform || 'unknown');
+        info.appendChild(infoTitle);
+        const claimed = document.createElement('div');
+        claimed.className = 'meta';
+        claimed.textContent = 'Đã claim lúc ' + (bundle.claimedAt || '') + '; hạn ' + (bundle.expiresAt || '');
+        info.appendChild(claimed);
+        const limits = document.createElement('div');
+        limits.className = 'hint';
+        limits.textContent = 'Lưu ý: Web không tự ghi WiFi/APN/eSIM nếu hệ điều hành không cho phép; hãy xác nhận cài đặt hồ sơ hoặc quét QR trên thiết bị.';
+        info.appendChild(limits);
+        provisionOutputEl.appendChild(info);
+
+        const wifi = bundle.wifi || {};
+        const wifiBox = document.createElement('div');
+        wifiBox.className = 'profile-item';
+        const wifiTitle = document.createElement('h3');
+        wifiTitle.textContent = 'WiFi';
+        wifiBox.appendChild(wifiTitle);
+        if (wifi.status === 'ready') {
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'SSID: ' + wifi.ssid + ' | bảo mật: ' + wifi.security + ' | ẩn: ' + (wifi.hidden ? 'có' : 'không');
+          wifiBox.appendChild(meta);
+          addCopyTextarea(wifiBox, 'Payload QR WiFi', wifi.qrPayload);
+          const row = document.createElement('div');
+          row.className = 'download-row';
+          addDownload(row, 'Apple .mobileconfig', 'mrbit-wifi.mobileconfig', 'application/x-apple-aspen-config', wifi.appleMobileConfig || '');
+          addDownload(row, 'Windows XML', 'mrbit-wifi-windows.xml', 'application/xml', wifi.windowsXml || '');
+          addDownload(row, 'Android JSON', 'mrbit-wifi-android.json', 'application/json', JSON.stringify(wifi.android || {}, null, 2));
+          addDownload(row, 'IoT JSON', 'mrbit-wifi-iot.json', 'application/json', JSON.stringify(wifi.iotJson || {}, null, 2));
+          wifiBox.appendChild(row);
+        } else {
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'Trạng thái: ' + wifi.status +
+            ' | thiếu: ' + listText(wifi.missing) +
+            (wifi.invalid && wifi.invalid.length ? ' | cấu hình sai: ' + listText(wifi.invalid) : '');
+          wifiBox.appendChild(meta);
+        }
+        provisionOutputEl.appendChild(wifiBox);
+
+        const sim = bundle.sim || {};
+        const simBox = document.createElement('div');
+        simBox.className = 'profile-item';
+        const simTitle = document.createElement('h3');
+        simTitle.textContent = 'SIM / APN';
+        simBox.appendChild(simTitle);
+        if (sim.status === 'ready') {
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'Nhà mạng: ' + (sim.carrier || '—') + ' | APN: ' + (sim.apn || '—') +
+            ' | xác thực: ' + (sim.auth || '—') +
+            (sim.mcc ? ' | MCC ' + sim.mcc : '') + (sim.mnc ? ' | MNC ' + sim.mnc : '');
+          simBox.appendChild(meta);
+          const profiles = sim.profiles || {};
+          const row = document.createElement('div');
+          row.className = 'download-row';
+          addDownload(row, 'Apple APN .mobileconfig', 'mrbit-apn.mobileconfig', 'application/x-apple-aspen-config', profiles.appleMobileConfig || '');
+          addDownload(row, 'Android APN JSON', 'mrbit-apn-android.json', 'application/json', JSON.stringify(profiles.androidJson || {}, null, 2));
+          addDownload(row, 'Windows APN XML', 'mrbit-apn-windows.xml', 'application/xml', profiles.windowsXml || '');
+          addDownload(row, 'IoT APN JSON', 'mrbit-apn-iot.json', 'application/json', JSON.stringify(profiles.iotJson || {}, null, 2));
+          simBox.appendChild(row);
+        } else {
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'Trạng thái APN: ' + sim.status +
+            ' | thiếu: ' + listText(sim.missing) +
+            (sim.optionalMissing && sim.optionalMissing.length ? ' | tùy chọn chưa đặt: ' + listText(sim.optionalMissing) : '') +
+            (sim.invalid && sim.invalid.length ? ' | cấu hình sai: ' + listText(sim.invalid) : '');
+          simBox.appendChild(meta);
+        }
+        const esim = sim.esim || {};
+        const esimLabel = document.createElement('h3');
+        esimLabel.style.marginTop = '12px';
+        esimLabel.textContent = 'eSIM';
+        simBox.appendChild(esimLabel);
+        if (esim.status === 'ready') {
+          addCopyTextarea(simBox, 'Payload QR eSIM (LPA)', esim.qrPayload || esim.activationCode || '');
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = esim.note || 'Quét QR eSIM trong Cài đặt di động.';
+          simBox.appendChild(meta);
+        } else {
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          meta.textContent = 'Trạng thái eSIM: ' + esim.status +
+            ' | thiếu: ' + listText(esim.missing) +
+            (esim.error ? ' | lỗi: ' + esim.error : '');
+          simBox.appendChild(meta);
+        }
+        provisionOutputEl.appendChild(simBox);
+      }
+
+      async function handleDetect() {
+        setProvisionStatus('Đang nhận diện thiết bị...', '');
+        try {
+          const res = await fetch('/api/device/detect', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(collectDevicePayload())
+          });
+          const data = await readJsonSafe(res);
+          if (res.status === 401) {
+            setProvisionStatus('Cần token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN) để nhận diện. Nhập token rồi bấm "Nhận diện lại".', 'warn');
+            return;
+          }
+          if (!res.ok) {
+            setProvisionStatus('Lỗi nhận diện: ' + (data.error || res.status), 'err');
+            return;
+          }
+          renderDevice(data.device);
+          renderProposal(data.provisioning);
+          setProvisionStatus('Đã nhận diện thiết bị. ' + (data.provisioning
+            ? 'WiFi: ' + data.provisioning.wifi.status + ', APN: ' + data.provisioning.sim.apn.status + ', eSIM: ' + data.provisioning.sim.esim.status + '.'
+            : ''), 'ok');
+        } catch (err) {
+          setProvisionStatus('Không thể kết nối API nhận diện: ' + err.message, 'err');
+        }
+      }
+
+      async function handleClaim() {
+        setProvisionStatus('Đang xin mã claim và tải gói nạp...', '');
+        try {
+          const claimRes = await fetch('/api/provision/claim', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(collectDevicePayload())
+          });
+          const claimData = await readJsonSafe(claimRes);
+          if (!claimRes.ok) {
+            setProvisionStatus('Không cấp được claim: ' + (claimData.error || claimRes.status) + '. Không có bí mật nào được trả.', 'err');
+            return;
+          }
+          if (!claimData.claimCode) {
+            setProvisionStatus('Phản hồi claim thiếu mã claim.', 'err');
+            return;
+          }
+          const profileRes = await fetch('/api/provision/profile', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json', 'X-Claim-Token': claimData.claimCode }),
+            body: JSON.stringify({ claim: claimData.claimCode })
+          });
+          const profileData = await readJsonSafe(profileRes);
+          if (!profileRes.ok) {
+            setProvisionStatus('Claim không hợp lệ hoặc đã hết hạn: ' + (profileData.error || profileRes.status), 'err');
+            return;
+          }
+          renderProfileBundle(profileData);
+          setProvisionStatus('Đã claim hợp lệ. Gói nạp sẵn sàng; làm theo hướng dẫn từng nền tảng bên dưới.', 'ok');
+        } catch (err) {
+          setProvisionStatus('Không thể kết nối API nạp: ' + err.message, 'err');
+        }
+      }
+
+      const partnerEl = document.getElementById('partner-lang');
+      const btnConvMic = document.getElementById('btn-conv-mic');
+      const btnConvSelf = document.getElementById('btn-conv-self');
+      const btnConvPartner = document.getElementById('btn-conv-partner');
+      const btnConvClear = document.getElementById('btn-conv-clear');
+      const convStatusEl = document.getElementById('conv-status');
+      const convInterimEl = document.getElementById('conv-interim');
+      const convCandidatesEl = document.getElementById('conv-candidates');
+      const convLogEl = document.getElementById('conv-log');
+      const convManual = document.getElementById('conv-manual');
+      const btnConvSend = document.getElementById('btn-conv-send');
+      const speechSynthesisSupported =
+        'speechSynthesis' in window && typeof window.SpeechSynthesisUtterance === 'function';
+
+      const conv = {
+        active: false,
+        state: 'idle',
+        listening: false,
+        speaking: false,
+        busy: false,
+        expectedLang: 'vi',
+        recognition: null,
+        sessionId: 0,
+        submitted: false,
+        retryDelay: 250
+      };
+
+      function langLabel(code) {
+        return (LANGUAGES[code] && LANGUAGES[code].label) || code || 'không rõ';
+      }
+
+      function speechLangOf(code) {
+        return (LANGUAGES[code] || LANGUAGES.vi).speechLang;
+      }
+
+      function setConvStatus(message, level) {
+        convStatusEl.textContent = message;
+        convStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
+      }
+
+      function clearConvCandidates() {
+        convCandidatesEl.textContent = '';
+      }
+
+      function updateConvMicButton() {
+        btnConvMic.classList.toggle('recording', conv.active);
+        btnConvMic.setAttribute('aria-pressed', conv.active ? 'true' : 'false');
+        btnConvMic.textContent = conv.active
+          ? 'Dừng hội thoại (dừng khẩn cấp)'
+          : 'Bắt đầu hội thoại (mic)';
+      }
+
+      function abortCurrentRecognition() {
+        conv.sessionId += 1;
+        const rec = conv.recognition;
+        conv.recognition = null;
+        conv.listening = false;
+        if (rec) {
+          try { rec.abort(); } catch (_) {}
+        }
+      }
+
+      function cancelSpeech() {
+        if (!speechSynthesisSupported) return;
+        try { window.speechSynthesis.cancel(); } catch (_) {}
+      }
+
+      function startListening() {
+        if (!conv.active || conv.busy || conv.speaking || conv.listening || conv.state === 'confirming') return;
+        if (!SpeechRecognition) {
+          setConvStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói (SpeechRecognition); hãy dùng ô nhập dự phòng.', 'warn');
+          return;
+        }
+        const langCode = speechLangOf(conv.expectedLang);
+        const sideLabel = conv.expectedLang === 'vi' ? 'Tôi' : 'Đối phương';
+        let rec;
+        try {
+          rec = new SpeechRecognition();
+        } catch (err) {
+          setConvStatus('Không thể khởi tạo nhận dạng giọng nói: ' + err.message, 'err');
+          return;
+        }
+        const session = conv.sessionId + 1;
+        conv.sessionId = session;
+        conv.recognition = rec;
+        conv.listening = true;
+        conv.submitted = false;
+        conv.retryDelay = 250;
+        conv.state = 'listening';
+        rec.lang = langCode;
+        rec.interimResults = true;
+        rec.continuous = false;
+        rec.maxAlternatives = 1;
+        setConvStatus('Đang nghe (' + langCode + ') — phía ' + sideLabel + '...', '');
+
+        rec.onresult = function (event) {
+          if (session !== conv.sessionId || !conv.active) return;
+          let finalText = '';
+          let interimText = '';
+          for (let i = 0; i < event.results.length; i++) {
+            const item = event.results[i];
+            const txt = item[0] ? item[0].transcript : '';
+            if (item.isFinal) finalText += txt;
+            else interimText += txt;
+          }
+          finalText = finalText.trim();
+          interimText = interimText.trim();
+          if (interimText) {
+            convInterimEl.textContent = 'Đang nghe: ' + ((finalText + ' ' + interimText).trim());
+          } else if (finalText) {
+            convInterimEl.textContent = 'Đã nghe: ' + finalText;
+          }
+          if (finalText && !conv.submitted) {
+            conv.submitted = true;
+            try { rec.stop(); } catch (_) {}
+            conv.listening = false;
+            conv.recognition = null;
+            handleConversationTurn(finalText, null);
+          }
+        };
+
+        rec.onerror = function (event) {
+          if (session !== conv.sessionId) return;
+          const errName = event && event.error ? event.error : 'unknown';
+          if (errName === 'no-speech' || errName === 'aborted') return;
+          if (errName === 'not-allowed' || errName === 'service-not-allowed') {
+            setConvStatus('Trình duyệt từ chối quyền micro (' + errName + '). Hãy cấp quyền hoặc dùng ô nhập dự phòng.', 'err');
+            stopConversation(false);
+            return;
+          }
+          conv.retryDelay = 1500;
+          setConvStatus(
+            'Lỗi nhận dạng giọng nói: ' + errName + '. Dùng nút "Tôi nói"/"Đối phương nói" hoặc nhập chữ.',
+            'warn'
+          );
+        };
+
+        rec.onend = function () {
+          if (session !== conv.sessionId) return;
+          conv.listening = false;
+          conv.recognition = null;
+          if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming' || conv.submitted) return;
+          setTimeout(function () {
+            if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming' || conv.submitted) return;
+            startListening();
+          }, conv.retryDelay);
+        };
+
+        try {
+          rec.start();
+        } catch (err) {
+          conv.listening = false;
+          conv.recognition = null;
+          setConvStatus('Không thể bật micro: ' + err.message, 'err');
+        }
+      }
+
+      function startConversation() {
+        if (!SpeechRecognition) {
+          setConvStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói; hãy dùng ô nhập văn bản dự phòng bên dưới.', 'warn');
+          return;
+        }
+        conv.active = true;
+        conv.expectedLang = 'vi';
+        conv.submitted = false;
+        updateConvMicButton();
+        startListening();
+      }
+
+      function stopConversation(message) {
+        conv.active = false;
+        conv.busy = false;
+        conv.speaking = false;
+        conv.state = 'idle';
+        abortCurrentRecognition();
+        cancelSpeech();
+        clearConvCandidates();
+        convInterimEl.textContent = '';
+        updateConvMicButton();
+        if (message !== false) setConvStatus(message || 'Đã dừng hội thoại.', '');
+      }
+
+      function forceListen(langCode) {
+        if (!SpeechRecognition) {
+          setConvStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói; hãy dùng ô nhập văn bản dự phòng bên dưới.', 'warn');
+          return;
+        }
+        // Barge-in: dừng TTS/ASR hiện tại rồi nghe ngay phía được chọn.
+        abortCurrentRecognition();
+        cancelSpeech();
+        conv.speaking = false;
+        conv.busy = false;
+        conv.state = 'listening';
+        conv.expectedLang = langCode;
+        conv.active = true;
+        conv.submitted = false;
+        clearConvCandidates();
+        updateConvMicButton();
+        startListening();
+      }
+
+      function speakAndResume(text, langCode, nextListenLang) {
+        conv.speaking = true;
+        conv.state = 'speaking';
+        const finish = function () {
+          if (!conv.speaking) return;
+          conv.speaking = false;
+          conv.expectedLang = nextListenLang || (conv.expectedLang === 'vi' ? partnerEl.value : 'vi');
+          if (conv.active) {
+            conv.state = 'listening';
+            setConvStatus('Đang nghe (' + speechLangOf(conv.expectedLang) + ') — phía ' +
+              (conv.expectedLang === 'vi' ? 'Tôi' : 'Đối phương') + '...', '');
+            startListening();
+          } else {
+            conv.state = 'idle';
+            setConvStatus('Hoàn tất.', 'ok');
+          }
+        };
+        if (!speechSynthesisSupported || !text) {
+          if (!speechSynthesisSupported) {
+            setConvStatus('Trình duyệt không hỗ trợ đọc TTS; bản dịch chỉ hiển thị dạng chữ.', 'warn');
+          }
+          setTimeout(finish, 0);
+          return;
+        }
+        try {
+          window.speechSynthesis.cancel();
+          const meta = LANGUAGES[langCode] || LANGUAGES.vi;
+          const utter = new window.SpeechSynthesisUtterance(text);
+          utter.lang = meta.speechLang;
+          const voice = findVoice(meta.speechLang);
+          if (voice) utter.voice = voice;
+          let finished = false;
+          const guard = function () {
+            if (finished) return;
+            finished = true;
+            finish();
+          };
+          utter.onend = guard;
+          utter.onerror = guard;
+          window.speechSynthesis.speak(utter);
+          const safetyMs = Math.max(8000, String(text).length * 160);
+          setTimeout(function () {
+            if (conv.speaking && conv.state === 'speaking') guard();
+          }, safetyMs);
+        } catch (_) {
+          finish();
+        }
+      }
+
+      function scheduleResume() {
+        if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming') return;
+        setTimeout(function () {
+          if (!conv.active || conv.busy || conv.speaking || conv.state === 'confirming') return;
+          startListening();
+        }, 400);
+      }
+
+      function appendMetaChip(parent, text, title, onClick, extraClass) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'chip' + (extraClass ? ' ' + extraClass : '');
+        chip.textContent = text;
+        if (title) chip.title = title;
+        chip.addEventListener('click', onClick);
+        parent.appendChild(chip);
+        return chip;
+      }
+
+      function addConversationBubble(data, originalText, hintLang) {
+        const speaker = data.speaker === 'self' ? 'self' : 'partner';
+        const bubble = document.createElement('div');
+        bubble.className = 'bubble ' + speaker;
+
+        const orig = document.createElement('div');
+        orig.className = 'bubble-orig';
+        orig.textContent = originalText || data.originalText || '';
+        bubble.appendChild(orig);
+
+        const trans = document.createElement('div');
+        trans.className = 'bubble-trans';
+        trans.textContent = data.translatedText || '';
+        bubble.appendChild(trans);
+
+        const metaRow = document.createElement('div');
+        metaRow.className = 'bubble-meta';
+        const speakerText = speaker === 'self' ? 'Tôi' : 'Đối phương';
+        const confPct = Math.round((Number(data.confidence) || 0) * 100);
+        const detected = data.detectedSource;
+        const flipHint = detected === 'vi' ? partnerEl.value : 'vi';
+        appendMetaChip(
+          metaRow,
+          speakerText + ' | ' + langLabel(detected) + ' (' + confPct + '%)',
+          'Chạm để lật chiều dịch lại (nguồn: ' + langLabel(flipHint) + ')',
+          function () {
+            bubble.remove();
+            handleConversationTurn(originalText || data.originalText, flipHint);
+          },
+          'flip'
+        );
+        const route = document.createElement('span');
+        route.textContent = langLabel(detected) + ' → ' + langLabel(data.target) +
+          (data.confirmedBy === 'hint' ? ' (chọn tay)' : '') +
+          ' | ' + (data.provider || 'none') + (data.fallback ? ' (dự phòng)' : '') +
+          (data.matched ? '' : ' | chưa khớp từ điển/giữ nguyên');
+        metaRow.appendChild(route);
+
+        if (data.partnerLangSuggested) {
+          const suggested = data.partnerLangSuggested;
+          appendMetaChip(
+            metaRow,
+            'Đổi đối phương sang ' + langLabel(suggested),
+            'Ngôn ngữ thứ ba được nhận diện: ' + langLabel(suggested),
+            function () {
+              partnerEl.value = suggested;
+              conv.expectedLang = 'vi';
+              setConvStatus('Đã đổi ngôn ngữ đối phương sang ' + langLabel(suggested) + '.', 'ok');
+            }
+          );
+        }
+        bubble.appendChild(metaRow);
+        convLogEl.appendChild(bubble);
+        convLogEl.scrollTop = convLogEl.scrollHeight;
+      }
+
+      function showLanguageCandidates(text, data) {
+        clearConvCandidates();
+        const wrap = document.createElement('div');
+        wrap.style.display = 'flex';
+        wrap.style.flexWrap = 'wrap';
+        wrap.style.gap = '6px';
+        wrap.style.alignItems = 'center';
+        const label = document.createElement('span');
+        label.className = 'meta';
+        label.textContent = 'Chọn ngôn ngữ người nói:';
+        wrap.appendChild(label);
+        const seen = {};
+        const options = [];
+        const alternatives = Array.isArray(data.alternatives) ? data.alternatives : [];
+        for (const alt of alternatives) {
+          if (alt && alt.language && !seen[alt.language]) {
+            seen[alt.language] = true;
+            options.push({ language: alt.language, score: Number(alt.score) || 0 });
+          }
+        }
+        for (const fallbackLang of ['vi', partnerEl.value]) {
+          if (!seen[fallbackLang]) {
+            seen[fallbackLang] = true;
+            options.push({ language: fallbackLang, score: 0 });
+          }
+        }
+        for (const option of options) {
+          const pct = Math.round(option.score * 100);
+          appendMetaChip(
+            wrap,
+            langLabel(option.language) + (pct ? ' ' + pct + '%' : ''),
+            'Xác nhận người vừa nói bằng ' + langLabel(option.language),
+            function () {
+              clearConvCandidates();
+              handleConversationTurn(text, option.language);
+            }
+          );
+        }
+        appendMetaChip(wrap, 'Bỏ qua', 'Không dịch câu này', function () {
+          clearConvCandidates();
+          convInterimEl.textContent = '';
+          conv.state = 'listening';
+          if (conv.active) startListening();
+          else setConvStatus('Sẵn sàng hội thoại.', '');
+        });
+        convCandidatesEl.appendChild(wrap);
+      }
+
+      async function handleConversationTurn(text, hintLang) {
+        const clean = String(text || '').trim();
+        if (!clean) {
+          setConvStatus('Chưa có nội dung để dịch.', 'warn');
+          return;
+        }
+        abortCurrentRecognition();
+        cancelSpeech();
+        conv.speaking = false;
+        conv.busy = true;
+        conv.state = 'translating';
+        convInterimEl.textContent = '';
+        clearConvCandidates();
+        setConvStatus('Đang dịch...', '');
+
+        const payload = { text: clean, partnerLang: partnerEl.value };
+        if (hintLang) payload.hintLang = hintLang;
+        try {
+          const res = await fetch('/api/conversation/turn', {
+            method: 'POST',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(payload)
+          });
+          const data = await readJsonSafe(res);
+          if (res.status === 422 && data && data.needsConfirmation) {
+            conv.busy = false;
+            conv.state = 'confirming';
+            setConvStatus('Chờ xác nhận ngôn ngữ người nói (chạm chọn bên dưới).', 'warn');
+            showLanguageCandidates(clean, data);
+            return;
+          }
+          if (res.status === 401) {
+            conv.busy = false;
+            setConvStatus('Cần token xác thực (TRANSLATE_ACCESS_TOKEN) để dùng hội thoại.', 'warn');
+            scheduleResume();
+            return;
+          }
+          if (!res.ok) {
+            conv.busy = false;
+            setConvStatus('Lỗi hội thoại: ' + (data.error || res.status), 'err');
+            scheduleResume();
+            return;
+          }
+          addConversationBubble(data, clean, hintLang);
+          conv.busy = false;
+          setConvStatus('Đang đọc (' + langLabel(data.target) + ')...', '');
+          speakAndResume(data.translatedText, data.target, data.nextListenLang);
+        } catch (err) {
+          conv.busy = false;
+          setConvStatus('Không thể kết nối máy chủ hội thoại: ' + err.message, 'err');
+          scheduleResume();
+        }
+      }
+
+      btnConvMic.addEventListener('click', function () {
+        if (conv.active) {
+          stopConversation('Đã dừng hội thoại (dừng khẩn cấp: đã hủy TTS và mic).');
+        } else {
+          startConversation();
+        }
+      });
+      btnConvSelf.addEventListener('click', function () {
+        forceListen('vi');
+      });
+      btnConvPartner.addEventListener('click', function () {
+        forceListen(partnerEl.value);
+      });
+      btnConvClear.addEventListener('click', function () {
+        convLogEl.textContent = '';
+        convInterimEl.textContent = '';
+        clearConvCandidates();
+        setConvStatus('Đã xóa lịch sử hội thoại.', 'ok');
+      });
+      btnConvSend.addEventListener('click', function () {
+        const text = convManual.value;
+        convManual.value = '';
+        if (!text.trim()) {
+          setConvStatus('Chưa có nội dung để dịch.', 'warn');
+          return;
+        }
+        handleConversationTurn(text, null);
+      });
+      convManual.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter') btnConvSend.click();
+      });
+      partnerEl.addEventListener('change', function () {
+        conv.expectedLang = 'vi';
+        if (conv.state === 'confirming') {
+          clearConvCandidates();
+          conv.state = 'idle';
+          if (conv.active) startListening();
+        }
+        setConvStatus('Đối phương: ' + langLabel(partnerEl.value) + '. ' +
+          (conv.active ? 'Đang nghe phía Tôi...' : 'Sẵn sàng hội thoại.'), 'ok');
+      });
+      updateConvMicButton();
+
+      if (btnDetect) btnDetect.addEventListener('click', handleDetect);
+      if (btnClaim) btnClaim.addEventListener('click', handleClaim);
+      if (provisionTokenEl) provisionTokenEl.addEventListener('change', handleDetect);
+      handleDetect();
     })();
   </script>
 </body>
