@@ -6,3 +6,14 @@ services:
     buildCommand: echo ok
     startCommand: node server/gateway.js
     healthCheckPath: /healthz
+    envVars:
+      - key: TRANSLATE_PROVIDER
+        value: none
+      - key: TRANSLATE_TIMEOUT_MS
+        value: "8000"
+      - key: TRANSLATE_API_URL
+        sync: false
+      - key: TRANSLATE_API_KEY
+        sync: false
+      - key: GOOGLE_TRANSLATE_API_KEY
+        sync: false
