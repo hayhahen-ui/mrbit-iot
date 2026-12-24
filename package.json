@@ -1,7 +1,7 @@
 {
   "name": "mrbit-iot-gateway",
-  "version": "1.0.0",
-  "description": "Zero-dependency Node.js voice translation gateway (Vietnamese <-> Korean) for MRBIT IoT",
+  "version": "2.1.0",
+  "description": "Zero-dependency Node.js IoT voice translation gateway (VI <-> KO, HTTP + WSS /ws/audio) & Trade/MT5 Shadow Journal",
   "main": "server/gateway.js",
   "scripts": {
     "start": "node server/gateway.js",
@@ -9,5 +9,6 @@
   },
   "engines": {
     "node": ">=18.0.0"
-  }
+  },
+  "license": "MIT"
 }
