@@ -1,6 +1,8 @@
 'use strict';
 
 const { languageInfo } = require('./languages');
+const { openDeepgram } = require('./deepgram');
+const { createEdgeVoice } = require('./edge');
 
 const AUDIO = Object.freeze({ format: 'pcm16', sample_rate: 16000, channels: 1, frame_duration: 20 });
 const FRAME_BYTES = AUDIO.sample_rate * 2 * AUDIO.frame_duration / 1000;
@@ -15,11 +17,14 @@ function getSpeechStatus(env = process.env, { asr, tts } = {}) {
 
   const asrConfigured =
     typeof asr === 'function' ||
+    (asrProvider === 'deepgram' && Boolean(env.DEEPGRAM_API_KEY?.trim() || env.GROQ_API_KEY?.trim())) ||
+    (asrProvider === 'groq' && Boolean(env.GROQ_API_KEY?.trim())) ||
     (asrProvider === 'openai' && Boolean(openAiKey)) ||
     (asrProvider === 'google' && Boolean(googleSpeechKey));
 
   const ttsConfigured =
     typeof tts === 'function' ||
+    ttsProvider === 'edge' ||
     (ttsProvider === 'openai' && Boolean(openAiKey)) ||
     (ttsProvider === 'google' && Boolean(googleTtsKey));
 
@@ -88,9 +93,9 @@ function pcm24to16(data) {
   return result;
 }
 
-function createSpeech({ env, fetchImpl, asr, tts }) {
+function createSpeech({ env, fetchImpl, asr, tts, deepgramSocket, edgeRender }) {
   const status = getSpeechStatus(env, { asr, tts });
-  const timeout = Math.min(90000, Math.max(1000, Number(env.SPEECH_TIMEOUT_MS) || 20000));
+  const timeout = Math.floor(Math.min(90000, Math.max(1000, Number(env.SPEECH_TIMEOUT_MS) || 20000)));
   async function post(url, headers, body, signal, binary = false) {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -123,17 +128,34 @@ function createSpeech({ env, fetchImpl, asr, tts }) {
     { 'X-Goog-Api-Key': key.trim(), 'Content-Type': 'application/json' }, JSON.stringify(payload), signal);
   const auth = () => ({ Authorization: 'Bearer ' + env.OPENAI_API_KEY.trim() });
 
-  async function recognize(pcmBuffer, lang, signal) {
+  const streaming = !asr && status.asrProvider === 'deepgram' && !!env.DEEPGRAM_API_KEY?.trim();
+  function startStream(lang) {
+    return openDeepgram(env.DEEPGRAM_API_KEY.trim(), lang, timeout, deepgramSocket);
+  }
+
+  async function recognize(pcmBuffer, lang, signal, stream) {
     const { locale, whisperCode } = languageInfo(lang);
+    if (stream) {
+      const transcript = await stream.finish(signal);
+      if (transcript) return transcript;
+      if (!env.GROQ_API_KEY?.trim()) {
+        if (transcript === null) throw new Error('deepgram_failed');
+        return '';
+      }
+    }
     let result;
     if (asr) {
       result = await asr({ pcmBuffer, lang, locale, whisperCode, language: whisperCode, sampleRate: 16000, channels: 1, signal });
-    } else if (status.asrProvider === 'openai') {
+    } else if (['openai', 'groq', 'deepgram'].includes(status.asrProvider)) {
+      const groq = status.asrProvider !== 'openai';
       const form = new FormData();
-      form.append('model', env.OPENAI_ASR_MODEL || 'whisper-1');
+      form.append('model', groq ? 'whisper-large-v3-turbo' : env.OPENAI_ASR_MODEL || 'whisper-1');
       form.append('language', whisperCode);
       form.append('file', new Blob([pcm16ToWav(pcmBuffer)], { type: 'audio/wav' }), 'turn.wav');
-      result = await post('https://api.openai.com/v1/audio/transcriptions', auth(), form, signal);
+      result = groq
+        ? await post('https://api.groq.com/openai/v1/audio/transcriptions',
+          { Authorization: 'Bearer ' + env.GROQ_API_KEY.trim() }, form, signal)
+        : await post('https://api.openai.com/v1/audio/transcriptions', auth(), form, signal);
     } else {
       const json = await google(env.GOOGLE_SPEECH_API_KEY, {
         config: { encoding: 'LINEAR16', languageCode: locale, sampleRateHertz: 16000, audioChannelCount: 1 },
@@ -144,12 +166,14 @@ function createSpeech({ env, fetchImpl, asr, tts }) {
     return (typeof result === 'string' ? result : result?.text || '').trim();
   }
 
+  const edge = createEdgeVoice(timeout, pcm24to16, edgeRender);
   async function synthesize(text, lang, signal) {
     const { locale } = languageInfo(lang);
     if (tts) {
       const result = await tts({ text, lang, locale, language: lang, sampleRate: 16000, channels: 1, signal });
       return Buffer.from(result?.audioBuffer || result);
     }
+    if (status.ttsProvider === 'edge') return edge(text, lang, signal);
     if (status.ttsProvider === 'openai') {
       const raw = await post('https://api.openai.com/v1/audio/speech',
         { ...auth(), 'Content-Type': 'application/json' },
@@ -164,7 +188,7 @@ function createSpeech({ env, fetchImpl, asr, tts }) {
     return googlePcm(Buffer.from(json.audioContent, 'base64'));
   }
 
-  return { status, recognize, synthesize };
+  return { status, recognize, synthesize, streaming, startStream };
 }
 
 module.exports = { AUDIO, FRAME_BYTES, createSpeech, pcm16ToWav };

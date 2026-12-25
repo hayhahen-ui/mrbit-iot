@@ -5,10 +5,18 @@ services:
     name: mrbit-iot-gateway
     env: node
     plan: free
-    buildCommand: echo ok
+    buildCommand: npm ci --omit=dev
     startCommand: node server/gateway.js
     healthCheckPath: /healthz
     envVars:
+      - key: ASR_PROVIDER
+        value: deepgram
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: TTS_PROVIDER
+        value: edge
       - key: TRANSLATE_PROVIDER
         value: none
       - key: TRANSLATE_TIMEOUT_MS

@@ -86,28 +86,42 @@ function createDeviceGateway(options) {
   function session(deviceId, ip) {
     const session_id = randomUUID();
     let ready = false, frames = null, job = null, turns = 0;
+    let stream = null;
     const lifetime = new AbortController();
     let source = 'vi', target = 'ko';
     const send = (ws, message) => ws.json({ session_id, ...message });
     const error = (ws, code, extra) => send(ws, { type: 'error', code, ...extra });
     function abort() {
+      if (stream) countAudio(frames.length);
+      stream?.cancel();
+      stream = null;
       frames = null;
       job?.abort();
       job = null;
     }
 
-    async function save(ws, text, auto, signal) {
+    function countAudio(frameCount) {
+      const durationMs = frameCount * AUDIO.frame_duration;
+      // Usage is independent of trade detection, translation success and fallback attempts.
+      trade.recordAsr(deviceId, durationMs).catch(() => {
+        // The store exposes write failures through journalStorageError.
+      });
+      return durationMs / 60000;
+    }
+
+    async function save(ws, text, auto, signal, asrMinutes) {
       const rate = journal.take(ip, now());
       if (!rate.allowed) return error(ws, 'rate_limited', { scope: 'journal', status: 429, retryAfter: rate.retryAfterSeconds });
-      const { entry, shadow } = await trade.recordJournal({ text, deviceId });
+      const { entry, shadow } = await trade.recordJournal({ text, deviceId, asrMinutes });
       if (signal.aborted) return;
       send(ws, { type: 'journal', entry, auto, executed: false });
       send(ws, { type: 'shadow', entryId: entry.id, ...shadow, shadow: true, executed: false });
     }
 
-    async function processTurn(ws, pcm, signal) {
+    async function processTurn(ws, pcm, signal, live) {
       if (!speech.status.asrConfigured) return error(ws, 'asr_not_configured');
-      const text = await speech.recognize(pcm, source, signal);
+      const asrMinutes = countAudio(pcm.length / FRAME_BYTES);
+      const text = await speech.recognize(pcm, source, signal, live);
       if (signal.aborted) return;
       if (text.length > 2000) return error(ws, 'transcript_too_long');
       send(ws, { type: 'stt', text, source, locale: languageInfo(source).locale });
@@ -159,7 +173,7 @@ function createDeviceGateway(options) {
       // The device may press PTT as soon as TTS stops. Slow shadow evaluation
       // must not keep the audio turn busy, or cancel the following recording.
       if (intent) {
-        save(ws, intent, true, lifetime.signal).catch(() => {
+        save(ws, intent, true, lifetime.signal, asrMinutes).catch(() => {
           if (!lifetime.signal.aborted) error(ws, 'journal_unavailable', { scope: 'journal', executed: false });
         });
       }
@@ -175,10 +189,16 @@ function createDeviceGateway(options) {
     function receive(ws, payload) {
       if (Buffer.isBuffer(payload) && frames) {
         if (payload.length !== FRAME_BYTES || frames.length >= seconds * 50) {
-          frames = null;
+          abort();
           return error(ws, payload.length !== FRAME_BYTES ? 'invalid_pcm_frame' : 'audio_too_long');
         }
+        // Reserve the turn before the first upstream byte, including for aborted streams.
+        if (!frames.length && speech.streaming) {
+          if (!reserveTurn(ws)) return;
+          stream = speech.startStream(source);
+        }
         frames.push(payload);
+        stream?.send(payload);
         return;
       }
       const rate = controls.take(deviceId, now());
@@ -221,16 +241,28 @@ function createDeviceGateway(options) {
         const chunks = frames;
         frames = null;
         if (!chunks?.length) return error(ws, 'empty_audio');
-        if (++turns > maxTurns) return error(ws, 'session_turn_limit', { status: 429 });
-        const quota = takeTranslation(ip);
-        if (!quota.allowed) return error(ws, 'rate_limited', { status: 429, retryAfter: quota.retryAfterSeconds });
-        return run(ws, signal => processTurn(ws, Buffer.concat(chunks), signal), 'asr_failed');
+        if (!speech.streaming && !reserveTurn(ws)) return;
+        const live = stream;
+        stream = null;
+        return run(ws, signal => processTurn(ws, Buffer.concat(chunks), signal, live), 'asr_failed');
       }
       if (msg.type === 'journal' && !frames) {
         if (!textOK(msg.text)) return error(ws, 'invalid_journal_text');
         return run(ws, signal => save(ws, msg.text, false, signal), 'journal_unavailable');
       }
       error(ws, 'invalid_message');
+    }
+    function reserveTurn(ws) {
+      if (++turns > maxTurns) {
+        frames = null;
+        error(ws, 'session_turn_limit', { status: 429 });
+        return false;
+      }
+      const quota = takeTranslation(ip);
+      if (quota.allowed) return true;
+      frames = null;
+      error(ws, 'rate_limited', { status: 429, retryAfter: quota.retryAfterSeconds });
+      return false;
     }
     return { receive, onClose() { lifetime.abort(); abort(); }, limit, heartbeatMs };
   }

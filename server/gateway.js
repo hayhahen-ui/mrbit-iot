@@ -1509,7 +1509,7 @@ function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
   webIndexPath = WEB_INDEX_PATH,
-  asr, tts, nnShadow, llm, deviceTokens,
+  asr, tts, deepgramSocket, nnShadow, llm, deviceTokens,
   now = () => Date.now()
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
@@ -1549,7 +1549,7 @@ function createServer({
   const freeModelLimiter = createFreeModelLimiter({ env, now });
 
   const devices = createDeviceGateway({
-    env, fetchImpl, asr, tts, nnShadow, llm, deviceTokens, now,
+    env, fetchImpl, asr, tts, deepgramSocket, nnShadow, llm, deviceTokens, now,
     authorize: isAuthorizedWithTokens,
     clientKey: req => getClientKey(req, trustProxyHops),
     makeLimiter: max => createRateLimiter({

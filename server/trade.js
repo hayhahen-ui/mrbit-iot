@@ -705,9 +705,18 @@ function createTradeService({
   const rawMax = Number(env.JOURNAL_MAX);
   const maxEntries =
     Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_JOURNAL_MAX;
-  const store = journalStore(String(env.JOURNAL_FILE || '').trim() || 'data/journal.jsonl', maxEntries);
+  const file = String(env.JOURNAL_FILE || '').trim() || 'data/journal.jsonl';
+  const store = journalStore(file, maxEntries);
+  const usage = journalStore(file + '.asr.jsonl', maxEntries);
 
-  async function recordJournal({ text, deviceId = 'http-client' }) {
+  function recordAsr(deviceId, durationMs) {
+    return usage.append({
+      id: crypto.randomUUID(), deviceId, timestamp: now(), durationMs,
+      asrMinutes: durationMs / 60000, executed: false, shadow: { executed: false }
+    });
+  }
+
+  async function recordJournal({ text, deviceId = 'http-client', asrMinutes }) {
     const baseEntry = parseTradeJournal(text, { deviceId, env, now });
     // Đảm bảo bất biến shadow-only
     baseEntry.mode = 'shadow';
@@ -721,6 +730,7 @@ function createTradeService({
 
     const entry = {
       ...baseEntry,
+      ...(asrMinutes === undefined ? {} : { asrMinutes }),
       mode: 'shadow',
       executed: false
     };
@@ -744,17 +754,24 @@ function createTradeService({
     };
   }
 
-  function listJournal(limit = 50, deviceId) {
+  async function listJournal(limit = 50, deviceId) {
     const safeLimit = Math.max(1, Math.min(maxEntries, Math.floor(Number(limit) || 50)));
-    return store.list(safeLimit, deviceId);
+    const journal = await store.list(safeLimit, deviceId);
+    const { entries } = await usage.list(maxEntries, deviceId);
+    const durationMs = entries.reduce((sum, row) => sum + row.durationMs, 0);
+    return { ...journal, asrMinutes: durationMs / 60000 };
   }
 
   return {
     recordJournal,
+    recordAsr,
     listJournal,
     parseJournal: (text, deviceId) => parseTradeJournal(text, { deviceId, env, now }),
     hasTradeIntent: (text) => hasTradeIntent(text, env),
-    getStatus: () => ({ ...getTradeConfigStatus(env, { llm, nnShadow }), ...store.status() })
+    getStatus: () => ({
+      ...getTradeConfigStatus(env, { llm, nnShadow }), ...store.status(),
+      journalStorageError: store.status().journalStorageError || usage.status().journalStorageError
+    })
   };
 }
 
