@@ -1,0 +1,434 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { createServer } = require('../server/gateway');
+const { pcm16ToWav } = require('../server/speech');
+
+const token = () => crypto.randomBytes(24).toString('hex');
+const setup = 'BUY XAUUSD M15 entry 2300 SL 2290 TP 2320 lot 0.1';
+const hello = { type: 'hello', source: 'vi', target: 'ko' };
+const start = { type: 'listen', state: 'start' };
+const stop = { type: 'listen', state: 'stop' };
+const pcm = Buffer.alloc(640);
+
+async function service(t, { env = {}, ...options } = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'iot-'));
+  const key = token();
+  const file = path.join(dir, 'journal.jsonl');
+  const config = {
+    env: { JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
+    fetchImpl: async () => { throw new Error('unexpected network'); },
+    ...options
+  };
+  let server, port;
+  async function restart() {
+    if (server) await new Promise(resolve => server.close(resolve));
+    server = createServer(config);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    port = server.address().port;
+  }
+  await restart();
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await fs.rm(dir, { force: true, recursive: true });
+  });
+  const headers = { 'Device-Id': 'board', Authorization: 'Bearer ' + key };
+  async function request(url, body, extra) {
+    return fetch('http://127.0.0.1:' + port + url, {
+      method: body ? 'POST' : 'GET',
+      headers: { ...headers, 'Content-Type': 'application/json', ...extra },
+      body: body && JSON.stringify(body)
+    });
+  }
+  function connect(extra = {}, url = '/ws/audio') {
+    return new Promise((resolve, reject) => {
+      const nonce = crypto.randomBytes(16).toString('base64');
+      const req = http.request({
+        host: '127.0.0.1', port, path: url, agent: false,
+        headers: { Connection: 'Upgrade', Upgrade: 'websocket', ...headers,
+          'Sec-WebSocket-Key': nonce, 'Sec-WebSocket-Version': '13', ...extra }
+      });
+      req.on('error', reject);
+      req.on('response', res => { res.resume(); resolve({ status: res.statusCode, headers: res.headers }); });
+      req.on('upgrade', (res, socket, head) => {
+        socket.setTimeout(5000, () => socket.destroy(new Error('missing WS response')));
+        socket.on('error', reject);
+        const digest = crypto.createHash('sha1').update(nonce + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+        if (res.headers['sec-websocket-accept'] !== digest) return reject(new Error('bad websocket accept'));
+        const iter = socket[Symbol.asyncIterator]();
+        let data = head;
+        async function read(n) {
+          while (data.length < n) {
+            const next = await iter.next();
+            assert.ok(!next.done, 'unexpected EOF');
+            data = Buffer.concat([data, next.value]);
+          }
+          const result = data.subarray(0, n);
+          data = data.subarray(n);
+          return result;
+        }
+        async function next() {
+          const [first, length] = await read(2);
+          assert.equal(first & 0xf0, 128);
+          assert.ok(length < 128);
+          const payload = await read(length === 126 ? (await read(2)).readUInt16BE() : length);
+          if (first === 129) return JSON.parse(payload);
+          if (first === 130) return payload;
+          return { op: first & 15, payload };
+        }
+        resolve({ status: res.statusCode, next, raw: b => socket.write(b),
+          send: (...items) => socket.write(Buffer.concat(items.map(item => frame(item)))) });
+      });
+      req.end();
+    });
+  }
+  return { request, connect, restart, file, key };
+}
+
+function frame(message, opcode = Buffer.isBuffer(message) ? 2 : 1, fin = true) {
+  const data = Buffer.isBuffer(message) ? message : Buffer.from(JSON.stringify(message));
+  const header = Buffer.alloc(data.length < 126 ? 2 : 4);
+  header[0] = (fin ? 128 : 0) | opcode;
+  header[1] = 128 | (data.length < 126 ? data.length : 126);
+  if (data.length >= 126) header.writeUInt16BE(data.length, 2);
+  const mask = crypto.randomBytes(4);
+  return Buffer.concat([header, mask, data.map((v, i) => v ^ mask[i % 4])]);
+}
+
+async function open(s, languages = hello) {
+  const ws = await s.connect();
+  assert.equal(ws.status, 101);
+  ws.send(languages);
+  const ack = await ws.next();
+  assert.equal(ack.type, 'hello');
+  assert.deepEqual(ack.audio_params, { format: 'pcm16', channels: 1, sample_rate: 16000, frame_duration: 20 });
+  return ws;
+}
+
+test('Device endpoints fail closed even outside production, health and languages stay public', async t => {
+  const s = await service(t, { env: { DEVICE_TOKENS: '' } });
+  assert.equal((await s.connect()).status, 503);
+  assert.equal((await s.request('/journal')).status, 503);
+  assert.equal((await s.request('/ws/audio')).status, 426);
+  const status = await (await s.request('/healthz')).json();
+  assert.equal(status.deviceAuthConfigured, false);
+  assert.equal(status.wsPath, '/ws/audio');
+  assert.equal(status.asrConfigured, false);
+  const langs = await (await s.request('/languages')).json();
+  assert.deepEqual(langs.languages.map(l => l.locale), ['vi-VN', 'ko-KR', 'en-US', 'zh-CN', 'ru-RU']);
+});
+
+test('Real HTTP upgrades enforce Bearer + Device-Id, origin, path, key and version', async t => {
+  const s = await service(t);
+  assert.equal((await s.connect({ Authorization: '' })).status, 401);
+  assert.equal((await s.connect({ 'Device-Id': 'other' })).status, 401);
+  assert.equal((await s.connect({ Origin: 'https://other.invalid' })).status, 403);
+  assert.equal((await s.connect({}, '/ws/audio?auth=invalid')).status, 404);
+  assert.equal((await s.connect({ 'Sec-WebSocket-Key': 'bad' })).status, 400);
+  assert.equal((await s.connect({ 'Sec-WebSocket-Version': '12' })).status, 426);
+  assert.ok(!(await (await s.request('/healthz')).text()).includes(s.key));
+});
+
+test('HTTP 429 before upgrade and for journal, 429 control error inside WS', async t => {
+  const s = await service(t, { env: { WS_RATE_LIMIT_PER_MINUTE: 1, JOURNAL_RATE_LIMIT_PER_MINUTE: 1 } });
+  const ws = await open(s);
+  const reject = await s.connect();
+  assert.equal(reject.status, 429);
+  assert.ok(Number(reject.headers['retry-after']) > 0);
+  ws.send(start);
+  assert.equal((await ws.next()).status, 429);
+  assert.equal((await s.request('/journal')).status, 200);
+  assert.equal((await s.request('/journal')).status, 429);
+});
+
+test('Fragmented hello with interleaved ping, multiple PCM frames and padded 20 ms TTS tail', async t => {
+  let input, voice;
+  const s = await service(t, {
+    asr: args => { input = args; return 'xin chào'; },
+    tts: args => { voice = args; return Buffer.alloc(642, 4); }
+  });
+  const ws = await s.connect();
+  const message = Buffer.from(JSON.stringify(hello));
+  const part = frame(message.subarray(0, 7), 1, false);
+  ws.raw(part.subarray(0, 1));
+  ws.raw(Buffer.concat([part.subarray(1), frame(Buffer.from('ok'), 9), frame(message.subarray(7), 0)]));
+  assert.deepEqual(await ws.next(), { op: 10, payload: Buffer.from('ok') });
+  assert.equal((await ws.next()).type, 'hello');
+  ws.send(start, pcm, pcm, stop);
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal(input.pcmBuffer.length, 1280);
+  assert.equal(input.locale, 'vi-VN');
+  const translated = await ws.next();
+  assert.equal(translated.provider, 'dictionary');
+  assert.equal(translated.matched, true);
+  assert.equal((await ws.next()).state, 'start');
+  assert.equal(voice.locale, 'ko-KR');
+  assert.equal(voice.text, translated.translatedText);
+  assert.deepEqual(await ws.next(), Buffer.alloc(640, 4));
+  assert.deepEqual(await ws.next(), Buffer.concat([Buffer.from([4, 4]), Buffer.alloc(638)]));
+  assert.equal((await ws.next()).state, 'stop');
+  ws.raw(frame(Buffer.from([3, 232]), 8));
+  assert.equal((await ws.next()).op, 8);
+});
+
+test('RFC6455 rejects unmasked data, invalid UTF-8, reserved bits, and oversized fragments', async t => {
+  const s = await service(t, { env: { WS_MAX_FRAME_BYTES: 640 } });
+  for (const [bad, code] of [
+    [Buffer.from([129, 0]), 1002], [frame(Buffer.from([0xff]), 1), 1007],
+    [Buffer.from([193, 128]), 1002], [frame(Buffer.alloc(1), 8), 1002],
+    [Buffer.concat([frame(pcm, 2, false), frame(Buffer.alloc(1), 0)]), 1009]
+  ]) {
+    const ws = await s.connect();
+    ws.raw(bad);
+    const closed = await ws.next();
+    assert.equal(closed.op, 8);
+    assert.equal(closed.payload.readUInt16BE(), code);
+  }
+});
+
+test('Strict audio parameters, hello first, frame size and session cap, no ASR without adapter', async t => {
+  const s = await service(t, { env: { WS_MAX_AUDIO_SECONDS: 1 } });
+  const ws = await s.connect();
+  ws.send(start, { ...hello, audio_params: { sample_rate: 24000 } }, { ...hello, target: 'vi' }, hello);
+  for (const c of ['hello_required', 'invalid_audio_params', 'unsupported_language']) assert.equal((await ws.next()).code, c);
+  assert.equal((await ws.next()).type, 'hello');
+  ws.send(start, Buffer.alloc(638), start, ...Array(51).fill(pcm), start, pcm, stop);
+  for (const c of ['invalid_pcm_frame', 'audio_too_long', 'asr_not_configured']) assert.equal((await ws.next()).code, c);
+});
+
+test('Unmatched transcript never invokes TTS or echoes a translation', async t => {
+  let calls = 0;
+  const s = await service(t, { asr: () => 'unlisted sentence', tts: () => { calls++; return pcm; } });
+  const ws = await open(s);
+  ws.send(start, pcm, stop);
+  assert.equal((await ws.next()).text, 'unlisted sentence');
+  const msg = await ws.next();
+  assert.equal(msg.matched, false);
+  assert.equal(msg.translatedText, '');
+  assert.equal((await ws.next()).reason, 'unmatched');
+  assert.equal(calls, 0);
+});
+
+test('Audio uses the v5 auto registry and falls back from River to FreeModel', async t => {
+  const calls = [];
+  const s = await service(t, {
+    env: { TRANSLATE_PROVIDER: 'auto', RIVER_API_BASE_URL: 'https://r.invalid/v1',
+      FREEMODEL_API_BASE_URL: 'https://f.invalid/v1', RIVER_API_KEY: token(),
+      FREEMODEL_API_KEY: token(), RIVER_MODEL: 'river-pro', FREEMODEL_MODEL: 'free-max' },
+    asr: () => 'xin chào',
+    fetchImpl: async url => {
+      const host = new URL(url).hostname;
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: host === 'r.invalid' ? 'river-pro' : 'free-max' }] });
+      calls.push(host);
+      return host === 'r.invalid' ? new Response('', { status: 503 }) :
+        Response.json({ choices: [{ message: { content: 'Hello' } }] });
+    }
+  });
+  const ws = await open(s, { ...hello, target: 'en' });
+  ws.send(start, pcm, stop);
+  assert.equal((await ws.next()).type, 'stt');
+  const translation = await ws.next();
+  assert.equal(translation.provider, 'freemodel');
+  assert.equal(translation.translatedText, 'Hello');
+  assert.deepEqual(calls, ['r.invalid', 'f.invalid']);
+  assert.equal((await ws.next()).reason, 'tts_not_configured');
+});
+
+for (const provider of ['openai', 'google']) {
+  test(provider + ' speech adapters keep secrets in headers, normalize audio to 16 kHz', async t => {
+    const key = token(), calls = [];
+    const s = await service(t, {
+      env: { ASR_PROVIDER: provider, TTS_PROVIDER: provider, OPENAI_API_KEY: key, GOOGLE_SPEECH_API_KEY: key },
+      fetchImpl: async (url, init) => {
+        assert.ok(!url.includes(key) && !new URL(url).search);
+        assert.equal(init.redirect, 'error');
+        calls.push(url);
+        if (provider === 'openai') {
+          assert.ok(init.headers.Authorization === 'Bearer ' + key);
+          if (url.endsWith('transcriptions')) {
+            const wav = Buffer.from(await init.body.get('file').arrayBuffer());
+            assert.equal(wav.readUInt32LE(24), 16000);
+            assert.deepEqual(wav.subarray(44), pcm);
+            return Response.json({ text: 'xin chào' });
+          }
+          assert.equal(JSON.parse(init.body).response_format, 'pcm');
+          return new Response(Buffer.alloc(960));
+        }
+        assert.ok(init.headers['X-Goog-Api-Key'] === key);
+        const body = JSON.parse(init.body);
+        if (url.includes('speech:recognize')) {
+          assert.equal(body.config.languageCode, 'vi-VN');
+          return Response.json({ results: ['xin', 'chào'].map(transcript => ({ alternatives: [{ transcript }] })) });
+        }
+        assert.equal(body.voice.languageCode, 'ko-KR');
+        assert.equal(body.audioConfig.sampleRateHertz, 16000);
+        return Response.json({ audioContent: pcm16ToWav(pcm).toString('base64') });
+      }
+    });
+    const ws = await open(s);
+    ws.send(start, pcm, stop);
+    assert.equal((await ws.next()).text, 'xin chào');
+    assert.equal((await ws.next()).matched, true);
+    assert.equal((await ws.next()).state, 'start');
+    assert.deepEqual(await ws.next(), pcm);
+    assert.equal((await ws.next()).state, 'stop');
+    assert.equal(calls.length, 2);
+    assert.ok(!(await (await s.request('/healthz')).text()).includes(key));
+  });
+}
+
+test('Abort during ASR suppresses stale results and prevents overlapping turns', async t => {
+  let finish, current;
+  const s = await service(t, { asr: ({ signal }) => {
+    current = signal;
+    return new Promise(resolve => { finish = resolve; });
+  } });
+  const ws = await open(s);
+  ws.send(start, pcm, stop, start, { type: 'abort' });
+  assert.equal((await ws.next()).code, 'busy');
+  assert.equal((await ws.next()).state, 'stop');
+  assert.ok(current.aborted);
+  finish('xin chào');
+  ws.send({ type: 'ping' });
+  assert.equal((await ws.next()).type, 'pong');
+});
+
+test('WS auto and explicit journal use the same shadow-only store as HTTP', async t => {
+  const s = await service(t, { asr: () => setup,
+    nnShadow: () => ({ score: 0.95, verdict: 'allow_shadow', executed: true, shadow: false }) });
+  const ws = await open(s);
+  ws.send(start, pcm, stop);
+  for (const kind of ['stt', 'translation', 'tts']) assert.equal((await ws.next()).type, kind);
+  const journal = await ws.next();
+  assert.equal(journal.type, 'journal');
+  assert.equal(journal.auto, true);
+  const shadow = await ws.next();
+  assert.equal(shadow.executed, false);
+  assert.equal(shadow.shadow, true);
+  ws.send({ type: 'journal', text: setup });
+  assert.equal((await ws.next()).auto, false);
+  assert.equal((await ws.next()).executed, false);
+  const list = await (await s.request('/journal')).json();
+  assert.equal(list.count, 2);
+  for (const row of list.entries) {
+    assert.equal(row.mode, 'shadow');
+    assert.equal(row.executed, false);
+    assert.equal(row.shadow.executed, false);
+    assert.equal(row.symbol, 'XAUUSD');
+    assert.equal(row.rr, 2);
+  }
+});
+
+test('GET and POST journal require credentials, enforce device scope and validate JSON', async t => {
+  const admin = token();
+  const s = await service(t, { env: { JOURNAL_ACCESS_TOKEN: admin } });
+  for (const body of [undefined, { text: setup }]) {
+    assert.equal((await s.request('/journal', body, { Authorization: '' })).status, 401);
+  }
+  assert.equal((await s.request('/journal?limit=-1')).status, 400);
+  assert.equal((await s.request('/journal', { text: setup }, { 'Content-Type': 'text/plain' })).status, 415);
+  assert.equal((await s.request('/journal', { text: ' ' })).status, 400);
+  assert.equal((await s.request('/journal', { text: setup, deviceId: 'other' })).status, 400);
+  const root = { Authorization: 'Bearer ' + admin };
+  assert.equal((await s.request('/journal', { text: setup, deviceId: 'other' }, root)).status, 200);
+  assert.equal((await (await s.request('/journal')).json()).count, 0);
+  assert.equal((await (await s.request('/journal', undefined, root)).json()).count, 1);
+  assert.equal((await s.connect(root)).status, 401);
+});
+
+test('Concurrent journal writes rotate JSONL without loss and recover the hot window after restart', async t => {
+  const s = await service(t, { env: { JOURNAL_MAX: 2 } });
+  const ids = await Promise.all(Array.from({ length: 7 }, async (_, i) => {
+    const res = await s.request('/journal', { text: setup + ' #' + i });
+    assert.equal(res.status, 200);
+    const json = await res.json();
+    assert.equal(json.executed, false);
+    return json.entry.id;
+  }));
+  const dir = s.file + '.archive';
+  const files = (await fs.readdir(dir)).sort().map(name => path.join(dir, name));
+  assert.equal(files.length, 3);
+  const rows = [];
+  for (const file of [...files, s.file]) {
+    for (const line of (await fs.readFile(file, 'utf8')).trim().split('\n')) rows.push(JSON.parse(line).id);
+  }
+  assert.equal(rows.length, ids.length);
+  assert.deepEqual(new Set(rows), new Set(ids));
+  await s.restart();
+  const newest = await (await s.request('/journal')).json();
+  assert.deepEqual(newest.entries.map(e => e.id), rows.slice(-2).reverse());
+  assert.equal((await (await s.request('/journal?limit=1')).json()).count, 1);
+});
+
+test('Archive failure is visible, keeps the previous record and permits safe retry', async t => {
+  const s = await service(t, { env: { JOURNAL_MAX: 1 } });
+  const entry = (await (await s.request('/journal', { text: setup })).json()).entry;
+  const dir = s.file + '.archive';
+  const before = await fs.readFile(s.file);
+  await fs.writeFile(dir, 'blocked');
+  assert.equal((await s.request('/journal', { text: setup })).status, 503);
+  assert.equal((await (await s.request('/healthz')).json()).journalStorageError, true);
+  assert.deepEqual(await fs.readFile(s.file), before);
+  await fs.unlink(dir);
+  assert.equal((await (await s.request('/journal')).json()).entries[0].id, entry.id);
+  assert.equal((await s.request('/journal', { text: setup })).status, 200);
+  assert.equal((await fs.readdir(dir)).length, 1);
+});
+
+test('A slow auto journal does not block the reverse PTT turn after skipped TTS', async t => {
+  let release;
+  const decision = new Promise(resolve => { release = resolve; });
+  const s = await service(t, { asr: ({ lang }) => lang === 'vi' ? setup : '안녕하세요',
+    nnShadow: () => decision });
+  const ws = await open(s);
+  ws.send(start, pcm, stop);
+  for (const kind of ['stt', 'translation', 'tts']) assert.equal((await ws.next()).type, kind);
+  ws.send({ ...start, source: 'ko', target: 'vi' }, pcm, stop);
+  assert.equal((await ws.next()).locale, 'ko-KR');
+  const translated = await ws.next();
+  assert.equal(translated.target, 'vi');
+  assert.equal(translated.matched, true);
+  assert.equal((await ws.next()).state, 'skipped');
+  release({ score: 0.4, verdict: 'caution' });
+  assert.equal((await ws.next()).type, 'journal');
+  assert.equal((await ws.next()).executed, false);
+});
+
+test('WS audio and HTTP translation share the same v5 IP rate limit', async t => {
+  const s = await service(t, { env: { TRANSLATE_RATE_LIMIT_MAX: 1 }, asr: () => 'xin chào' });
+  const ws = await open(s);
+  assert.equal((await s.request('/translate', { text: 'xin chào', source: 'vi', target: 'ko' })).status, 200);
+  ws.send(start, pcm, stop);
+  assert.equal((await ws.next()).status, 429);
+});
+
+test('Corrupt existing JSONL fails closed and is never overwritten', async t => {
+  const s = await service(t);
+  await fs.writeFile(s.file, '{"incomplete":');
+  assert.equal((await s.request('/journal', { text: setup })).status, 503);
+  assert.equal((await s.request('/journal')).status, 503);
+  assert.equal(await fs.readFile(s.file, 'utf8'), '{"incomplete":');
+});
+
+test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t => {
+  const { connect } = await service(t, { env: { WS_HEARTBEAT_MS: '60', WS_MAX_TURNS_PER_SESSION: '1' } });
+  const ws = await connect();
+  ws.send(hello);
+  assert.equal((await ws.next()).type, 'hello');
+  const ping = await ws.next();
+  assert.equal(ping.op, 9);
+  ws.send(start, pcm, stop);
+  let msg = await ws.next();
+  while (msg.op === 9) msg = await ws.next();
+  assert.equal(msg.code, 'asr_not_configured');
+  ws.send(start, pcm, stop);
+  msg = await ws.next();
+  while (msg.op === 9) msg = await ws.next();
+  assert.equal(msg.code, 'session_turn_limit');
+});

@@ -1,0 +1,56 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+// Xu ly mau PCM thuan C++ (khong include Arduino): bien dich + test tren host.
+// Format luong: PCM16 signed little-endian, 16 kHz, mono, frame 20 ms = 320 mau = 640 byte.
+
+namespace pcm {
+constexpr size_t kSampleRate = 16000;
+constexpr size_t kFrameMs = 20;
+constexpr size_t kFrameSamples = kSampleRate * kFrameMs / 1000;  // 320
+constexpr size_t kFrameBytes = kFrameSamples * sizeof(int16_t);  // 640
+
+// DMA I2S 32-bit -> PCM16. Ca hai mic deu MSB-can le trai trong slot 32-bit:
+//  - INMP441 (TDK InvenSense, datasheet INMP441 "I2S Interface"): 24-bit valid o [31:8].
+//  - SPH0645 (Knowles, datasheet SPH0645LM4H): 18-bit valid o [31:14] (LSB=0),
+//    nen lay top 16 bit giong INMP441 la duoc PCM16 (kiem lai tren board that).
+inline int16_t raw32ToPcm16(uint32_t raw) {
+  return static_cast<int16_t>(raw >> 16);
+}
+
+// Ring buffer SPSC (1 producer/1 consumer), capacity power-of-two.
+class Ring {
+ public:
+  Ring(int16_t* storage, size_t capacitySamples);
+  size_t write(const int16_t* src, size_t n);  // tra ve so mau ghi duoc (day -> bo phan du)
+  size_t read(int16_t* dst, size_t n);         // tra ve so mau doc duoc
+  size_t available() const { return count_; }
+  size_t space() const { return capacity_ - count_; }
+  size_t capacity() const { return capacity_; }
+  bool empty() const { return count_ == 0; }
+  void reset() {
+    head_ = 0;
+    tail_ = 0;
+    count_ = 0;
+  }
+ private:
+  int16_t* buf_ = nullptr;
+  size_t capacity_ = 0;
+  size_t mask_ = 0;
+  volatile size_t head_ = 0;  // index ghi ke tiep
+  volatile size_t tail_ = 0;  // index doc ke tiep
+  volatile size_t count_ = 0;
+};
+
+// Gom mau le thanh dung frame kFrameSamples (20 ms), giu phan du cho lan sau.
+class Framer {
+ public:
+  // `in` co `n` mau; ghi toi da `outFrames` frame day du vao `out`; tra ve so frame.
+  size_t feed(const int16_t* in, size_t n, int16_t* out, size_t outFrames);
+  size_t pending() const { return leftover_; }
+  void reset() { leftover_ = 0; }
+ private:
+  size_t leftover_ = 0;
+  int16_t carry_[kFrameSamples] = {0};
+};
+}  // namespace pcm

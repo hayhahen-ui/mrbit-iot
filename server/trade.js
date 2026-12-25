@@ -1,8 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
+const { journalStore } = require('./journal-store');
 
 const DEFAULT_JOURNAL_MAX = 500;
 const DEFAULT_NN_TIMEOUT_MS = 5000;
@@ -507,7 +506,12 @@ async function evaluateShadow(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      const endpoint = new URL(shadowUrl);
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
+        return evaluateHeuristicShadow(entry);
+      }
       const res = await fetchImpl(shadowUrl, {
+        redirect: 'error',
         method: 'POST',
         headers,
         body: JSON.stringify({ features }),
@@ -609,7 +613,9 @@ async function summarizeJournal(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
+      if (chatUrl !== 'https://api.openai.com/v1/chat/completions') return buildTemplateSummary(entry, shadow);
       const res = await fetchImpl(chatUrl, {
+        redirect: 'error',
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -699,15 +705,7 @@ function createTradeService({
   const rawMax = Number(env.JOURNAL_MAX);
   const maxEntries =
     Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_JOURNAL_MAX;
-  const journalFile = String(env.JOURNAL_FILE || '').trim();
-  const ring = [];
-
-  async function appendToFileIfConfigured(record) {
-    if (!journalFile) return;
-    const resolved = path.resolve(journalFile);
-    await fs.promises.mkdir(path.dirname(resolved), { recursive: true });
-    await fs.promises.appendFile(resolved, `${JSON.stringify(record)}\n`, 'utf8');
-  }
+  const store = journalStore(String(env.JOURNAL_FILE || '').trim() || 'data/journal.jsonl', maxEntries);
 
   async function recordJournal({ text, deviceId = 'http-client' }) {
     const baseEntry = parseTradeJournal(text, { deviceId, env, now });
@@ -735,16 +733,8 @@ function createTradeService({
       llm: llmResult
     };
 
-    ring.push(storedRecord);
-    while (ring.length > maxEntries) {
-      ring.shift();
-    }
-
-    try {
-      await appendToFileIfConfigured(storedRecord);
-    } catch (_) {
-      // Không làm sập gateway nếu ổ đĩa tạm thời không ghi được
-    }
+    // A failed rotation or write must never be acknowledged as a saved trade.
+    await store.append(storedRecord);
 
     return {
       entry,
@@ -754,14 +744,9 @@ function createTradeService({
     };
   }
 
-  function listJournal(limit = 50) {
+  function listJournal(limit = 50, deviceId) {
     const safeLimit = Math.max(1, Math.min(maxEntries, Math.floor(Number(limit) || 50)));
-    const slice = ring.slice(-safeLimit).reverse();
-    return {
-      total: ring.length,
-      count: slice.length,
-      entries: slice
-    };
+    return store.list(safeLimit, deviceId);
   }
 
   return {
@@ -769,7 +754,7 @@ function createTradeService({
     listJournal,
     parseJournal: (text, deviceId) => parseTradeJournal(text, { deviceId, env, now }),
     hasTradeIntent: (text) => hasTradeIntent(text, env),
-    getStatus: () => getTradeConfigStatus(env, { llm, nnShadow })
+    getStatus: () => ({ ...getTradeConfigStatus(env, { llm, nnShadow }), ...store.status() })
   };
 }
 

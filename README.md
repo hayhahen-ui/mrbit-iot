@@ -1,4 +1,4 @@
-# mrbit-iot-gateway (v5.0.0)
+# mrbit-iot-gateway (v6.0.0)
 
 Gateway dịch văn bản 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga) + hội thoại 2 chiều tự động + nghe lại từng bong bóng + tự chọn model mạnh nhất River/FreeModel + tự nhận diện thiết bị và cấp gói nạp WiFi/SIM/eSIM, không phụ thuộc gói ngoài (Node.js >= 18), phục vụ MRBIT IoT.
 
@@ -12,6 +12,44 @@ npm run wifi-qr -- --json
 npm run sim-profile -- --json
 npm run claim -- --ua "MRBIT-IoT/1.0" --json
 ```
+
+## ESP32, WSS và nhật ký shadow
+
+Dùng `npm start` để chạy `server/gateway.js`. Xem [firmware/README.md](firmware/README.md) để build, nạp bo và thiết lập NVS. Mã Node dùng các module có sẵn. Cấu hình trong `.env.example` là danh sách biến, cần đưa giá trị vào môi trường tiến trình khi chạy.
+
+### Kết nối thiết bị
+
+- Bên ngoài dùng `wss://mrbit-iot.onrender.com/ws/audio`. Render hoặc reverse proxy kết thúc TLS, chuyển HTTP/1.1 Upgrade tới cổng Node nội bộ. Không công khai cổng WS thuần. Với proxy riêng, chuyển nguyên header Upgrade, Connection, Device-Id và Authorization. Cấu hình `TRUST_PROXY_HOPS` đúng số proxy tin cậy.
+- Gán từng thiết bị một token ngẫu nhiên độc lập qua `DEVICE_TOKENS`, định dạng `id1:token1,id2:token2`. ID dài 1–96 ký tự ASCII gồm chữ, số, dấu chấm, gạch ngang hoặc gạch dưới. Không dùng dấu phẩy hoặc khoảng trắng trong token. Với một bo có thể đặt `DEVICE_ID` và `DEVICE_TOKEN`. Chế độ cũ chỉ có `DEVICE_TOKEN` hoặc ID `*` cho phép người giữ token tự chọn ID, chỉ dùng trong một miền tin cậy.
+- Handshake phải có `Device-Id` và `Authorization: Bearer <device-token>`. Không dùng query string. Thiếu cấu hình trả 503 ở mọi môi trường, sai thông tin trả 401. Client phần cứng không gửi Origin. Nếu có Origin, giá trị phải khớp chính xác `WS_ALLOWED_ORIGIN`.
+- Trước Upgrade áp hạn mức theo IP, tối đa 16 kết nối đồng thời mặc định. Vượt mức trả HTTP 429 kèm Retry-After. Sau 101, hạn mức điều khiển theo ID trả JSON `error` với `status:429`. Khung PCM hợp lệ không tính như lệnh điều khiển. Mỗi lượt đã thu còn dùng hạn mức dịch v5 theo IP và toàn cục. Dùng ping/pong để duy trì phiên rỗi.
+- `GET /languages` trả 5 mã cùng locale. `GET /healthz` giữ các trường v5 và bổ sung `wsPath`, `languages`, `deviceAuthConfigured`, `asrConfigured`, `ttsConfigured`, `journalAuthConfigured`, `journalStorage`, `journalStorageError`, `journalMax`, `nnShadowConfigured`, `llmConfigured`. Đây là trạng thái cấu hình và lỗi lưu trữ quan sát được. Không có lệnh gọi cloud nào trong health check.
+
+### Giao thức một lượt
+
+Gửi từng đối tượng dưới đây trong **một message text riêng**. Chờ phản hồi hello trước khi bắt đầu. Giữa start và stop, gửi từng message binary **640 byte** PCM16 signed little-endian mono, 16.000 Hz, 320 mẫu mỗi 20 ms, không có header WAV.
+
+```json
+{"type":"hello","source":"vi","target":"ko","audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
+{"type":"listen","state":"start","source":"vi","target":"ko"}
+{"type":"listen","state":"stop"}
+```
+
+- Hello trả `session_id`, `audio_params` và `max_frames`. Giữ một lượt tại một thời điểm. Đảo `source` và `target` ở start kế tiếp. Gửi `{"type":"abort"}` để hủy lượt, ngắt phát và bỏ kết quả trễ. Các mã `vi/ko/en/zh/ru` được chuẩn hóa ở `server/languages.js`.
+- Thứ tự phản hồi là `stt`, `translation`, rồi `tts` state `start`, các khung binary, `tts` state `stop`. Khung cuối đệm 0. Nếu trượt từ điển, trả nguyên văn hoặc thiếu TTS, server gửi `tts` state `skipped` và không phát âm thanh. Khi lỗi đọc `error.code`. Khi thiếu ASR, mã là `asr_not_configured`.
+- Gateway gom PCM trong RAM cho API nhận dạng theo lượt. Mặc định 55 giây, `WS_MAX_AUDIO_SECONDS` 1–60, giới hạn bản chép lời 2.000 ký tự UTF-16. Vượt giới hạn khung hoặc sai kích thước sẽ bỏ cả lượt và báo lỗi. Điều này chỉ áp dụng cho kênh thiết bị, không đổi chế độ nghe liên tục trên web.
+- Đặt `TRANSLATE_PROVIDER=auto` cùng cấu hình River và FreeModel của v5 để dùng chung model registry, cooldown, timeout và quota. Khi không bật cloud, từ điển Việt–Hàn vẫn có hiệu lực. `matched:false` luôn bỏ qua tổng hợp tiếng, trường bản dịch để trống.
+- ASR và TTS chọn riêng `none` (mặc định), `openai` hoặc `google`. OpenAI dùng `OPENAI_API_KEY` trong header Bearer, gửi WAV khi nhận dạng, đổi PCM 24 kHz về 16 kHz khi đọc. Google dùng `GOOGLE_SPEECH_API_KEY` và `GOOGLE_TTS_API_KEY` (mặc định dùng khóa Speech) trong X-Goog-Api-Key, yêu cầu LINEAR16, kiểm tra và bóc RIFF. Không chuyển tiếp redirect. Mặc định timeout 20 giây cho mỗi yêu cầu speech. Chỉ bật khi được phép gửi giọng nói hoặc văn bản tới nhà cung cấp. Giọng phát là giọng tổng hợp.
+
+### Nhật ký Trade/MT5
+
+- POST `/journal` với `Content-Type: application/json` và body `{"text":"BUY XAUUSD M15 entry 2300 SL 2290 TP 2320 lot 0.1"}`. GET `/journal?limit=50` nhận bản ghi mới nhất trước, limit 1–500. Cả hai yêu cầu xác thực thiết bị như WSS. Khóa riêng `JOURNAL_ACCESS_TOKEN` trong Bearer dành cho quản trị có thể xem mọi ID hoặc ghi với trường `deviceId`. Token này không mở được WSS.
+- Có thể gửi `{"type":"journal","text":"..."}` trong phiên đã hello. Kênh giọng nói tự ghi nếu lời gốc hoặc bản dịch có dấu hiệu giao dịch theo `server/trade.js`. Lượt khớp trả thêm `journal` và `shadow`. Không có đường gọi lệnh đặt giao dịch. Kết quả luôn có `executed:false`, kể cả khi NN trả kết quả trái ngược.
+- Đánh giá mặc định dùng heuristic và tóm tắt bằng mẫu. Tùy chọn `NN_SHADOW_URL` HTTPS nhận features, khóa ở header. `LLM_PROVIDER=openai` gửi nội dung nhật ký tới OpenAI để tóm tắt. Không bật khi chưa có phép xử lý dữ liệu đó.
+- `JOURNAL_FILE` mặc định `data/journal.jsonl`. Dùng một tiến trình ghi trên một volume có lưu bền. Trên Render cần gắn persistent disk và đặt đường dẫn trỏ vào đó. File hệ thống tạm có thể mất sau khi thay instance. Dữ liệu là JSONL rõ, giới hạn quyền đọc và sao lưu cả tệp chính lẫn thư mục `.archive/` cạnh tệp.
+- Mỗi đoạn đầy `JOURNAL_MAX` bản ghi sẽ chuyển vào `<JOURNAL_FILE>.archive/000000000001.jsonl` và tăng số dần, không tự xóa. GET chỉ đọc cửa sổ gần nhất của toàn bộ dịch vụ, rồi lọc theo thiết bị. Ghi tuần tự, đồng bộ dữ liệu trước xác nhận. Lỗi lưu hoặc xoay tệp trả 503 hoặc `journal_unavailable` qua WS. Kiểm tra dung lượng, quyền ghi và nội dung trước khi thử lại. Giám sát đĩa để chủ động chuyển các bản lưu cũ ra kho sao lưu.
+
+Chạy `node --test test/audio.test.js` cho handshake TCP, frame, adapter mô phỏng và lưu journal, hoặc `npm test` cho toàn bộ dự án.
 
 ## Ngôn ngữ hỗ trợ
 
@@ -35,13 +73,13 @@ Quy tắc chuẩn hóa: lấy subtag ngôn ngữ chính (phần trước `-` đ�
 
 ### `GET /healthz`
 
-Trả `200`:
+Ví dụ rút gọn khi nhận mã 200, các trường âm thanh và journal được mô tả ở trên.
 
 ```json
 {
   "ok": true,
   "service": "mrbit-iot-gateway",
-  "version": "5.0.0",
+  "version": "6.0.0",
   "uptimeSeconds": 12,
   "cloudConfigured": false
 }

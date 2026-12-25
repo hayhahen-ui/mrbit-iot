@@ -4,6 +4,8 @@ const http = require('http');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { createDeviceGateway, WS_PATH } = require('./audio');
+const { LANGUAGE_CODES, LANGUAGES } = require('./languages');
 const { detectDevice } = require('./device');
 const { detectLanguage } = require('./langdetect');
 const {
@@ -23,7 +25,7 @@ const DEFAULT_PORT = 8080;
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_BODY_BYTES = 16 * 1024; // ~16KB
 const MAX_TEXT_LENGTH = 2000;
-const SUPPORTED_LANGUAGES = ['vi', 'ko', 'en', 'zh', 'ru'];
+const SUPPORTED_LANGUAGES = LANGUAGE_CODES;
 const DEFAULT_RATE_WINDOW_MS = 60 * 1000;
 const DEFAULT_RATE_MAX_PER_IP = 30;
 const DEFAULT_RATE_MAX_GLOBAL = 300;
@@ -47,7 +49,7 @@ const OPENAI_COMPATIBLE_PROVIDERS = {
   }
 };
 
-let APP_VERSION = '5.0.0';
+let APP_VERSION = '6.0.0';
 try {
   const pkg = JSON.parse(
     fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')
@@ -1507,6 +1509,7 @@ function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
   webIndexPath = WEB_INDEX_PATH,
+  asr, tts, nnShadow, llm, deviceTokens,
   now = () => Date.now()
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
@@ -1545,7 +1548,18 @@ function createServer({
   const modelRegistry = createModelRegistry({ env, fetchImpl, now });
   const freeModelLimiter = createFreeModelLimiter({ env, now });
 
-  return http.createServer(async (req, res) => {
+  const devices = createDeviceGateway({
+    env, fetchImpl, asr, tts, nnShadow, llm, deviceTokens, now,
+    authorize: isAuthorizedWithTokens,
+    clientKey: req => getClientKey(req, trustProxyHops),
+    makeLimiter: max => createRateLimiter({
+      windowMs: 60000, maxPerIp: positiveInt(max, 30), maxGlobal: rateMaxGlobal, maxKeys: rateMaxKeys
+    }),
+    takeTranslation: key => rateLimiter.take(key),
+    translate: request => translateText(request, { env, fetchImpl, registry: modelRegistry, freeModelLimiter })
+  });
+
+  const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
     const method = (req.method || 'GET').toUpperCase();
@@ -1565,7 +1579,24 @@ function createServer({
         service: SERVICE_NAME,
         version: APP_VERSION,
         uptimeSeconds: Math.floor(process.uptime()),
-        cloudConfigured: cloud.configured
+        cloudConfigured: cloud.configured,
+        languages: LANGUAGE_CODES,
+        ...devices.health()
+      });
+    }
+
+    if (pathname === '/languages') {
+      if (method !== 'GET') return sendJson(res, 405, { code: 'method_not_allowed' }, { Allow: 'GET' });
+      return sendJson(res, 200, { ok: true, count: LANGUAGES.length, codes: LANGUAGE_CODES, languages: LANGUAGES });
+    }
+    if (pathname === WS_PATH) {
+      return sendJson(res, 426, { code: 'upgrade_required' }, { Upgrade: 'websocket', 'Sec-WebSocket-Version': '13' });
+    }
+    if (pathname === '/journal') {
+      return devices.journalHttp(req, url, (status, body, headers) => sendJson(res, status, body, headers), () => {
+        const err = validateJsonRequest(req);
+        if (err) throw err;
+        return readJsonBody(req);
       });
     }
 
@@ -2145,6 +2176,8 @@ function createServer({
 
     return sendJson(res, 404, { error: 'Không tìm thấy đường dẫn' });
   });
+  devices.attach(server);
+  return server;
 }
 
 if (require.main === module) {

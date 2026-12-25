@@ -902,7 +902,7 @@ test('web/index.html có đủ 5 ngôn ngữ, nút hoán đổi, mã ASR/TTS và
   assert.ok(html.includes('JSON.stringify({ text: clean, source: source, target: target })'));
 });
 
-test('healthz báo version 5.0.0 và provider river configured đúng', async () => {
+test('healthz báo version 6.0.0 và provider river configured đúng', async () => {
   const gateway = await startGateway({
     TRANSLATE_PROVIDER: 'river',
     RIVER_API_BASE_URL: 'https://api.river.ai/v1',
@@ -914,7 +914,7 @@ test('healthz báo version 5.0.0 và provider river configured đúng', async ()
     assert.equal(res.status, 200);
     assert.equal(res.json.ok, true);
     assert.equal(res.json.service, 'mrbit-iot-gateway');
-    assert.equal(res.json.version, '5.0.0');
+    assert.equal(res.json.version, '6.0.0');
     assert.equal(res.json.cloudConfigured, true);
   } finally {
     await gateway.close();
