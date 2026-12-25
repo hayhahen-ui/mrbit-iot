@@ -101,12 +101,10 @@ function createDeviceGateway(options) {
     }
 
     function countAudio(frameCount) {
-      const durationMs = frameCount * AUDIO.frame_duration;
       // Usage is independent of trade detection, translation success and fallback attempts.
-      trade.recordAsr(deviceId, durationMs).catch(() => {
+      return trade.recordAsr(deviceId, frameCount * AUDIO.frame_duration).catch(() => {
         // The store exposes write failures through journalStorageError.
       });
-      return durationMs / 60000;
     }
 
     async function save(ws, text, auto, signal, asrMinutes) {
@@ -120,8 +118,10 @@ function createDeviceGateway(options) {
 
     async function processTurn(ws, pcm, signal, live) {
       if (!speech.status.asrConfigured) return error(ws, 'asr_not_configured');
-      const asrMinutes = countAudio(pcm.length / FRAME_BYTES);
-      const text = await speech.recognize(pcm, source, signal, live);
+      const frameCount = pcm.length / FRAME_BYTES;
+      const asrMinutes = frameCount * AUDIO.frame_duration / 60000;
+      const usage = countAudio(frameCount);
+      const text = await speech.recognize(pcm, source, signal, live).finally(() => usage);
       if (signal.aborted) return;
       if (text.length > 2000) return error(ws, 'transcript_too_long');
       send(ws, { type: 'stt', text, source, locale: languageInfo(source).locale });
