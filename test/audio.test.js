@@ -299,6 +299,11 @@ test('Abort during ASR suppresses stale results and prevents overlapping turns',
   finish('xin chào');
   ws.send({ type: 'ping' });
   assert.equal((await ws.next()).type, 'pong');
+  // Pong does not wait for the ASR journal write. The journal read queues
+  // behind it, so the temporary directory can be removed after the response.
+  const usage = await s.request('/journal');
+  assert.equal(usage.status, 200);
+  assert.equal((await usage.json()).asrMinutes, 20 / 60000);
 });
 
 test('WS auto and explicit journal use the same shadow-only store as HTTP', async t => {
