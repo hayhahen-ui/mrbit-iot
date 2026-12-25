@@ -60,8 +60,9 @@ static void test_fsm_stuck_ptt_timeout_requires_release() {
   Fsm fsm;
   fsm.toIdle();
   TEST_ASSERT_TRUE(fsm.startRecord(Direction::ViToForeign, 1000));
-  TEST_ASSERT_FALSE(fsm.recordTimedOut(15999, cfg::kMaxRecordMs));
-  TEST_ASSERT_TRUE(fsm.recordTimedOut(16000, cfg::kMaxRecordMs));
+  const unsigned long negotiatedMs = 750 * cfg::kFrameMs;
+  TEST_ASSERT_FALSE(fsm.recordTimedOut(15999, negotiatedMs));
+  TEST_ASSERT_TRUE(fsm.recordTimedOut(16000, negotiatedMs));
   fsm.beginWaitReply(16000, true);
   fsm.beginPlaying();
   fsm.finishPlaying();

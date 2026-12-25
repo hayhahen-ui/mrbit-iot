@@ -1,6 +1,7 @@
 'use strict';
 
-const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
+const { Worker, workerData, parentPort } = require('node:worker_threads');
+const { stage } = require('./deadline');
 
 const voices = {
   vi: 'vi-VN-HoaiMyNeural', ko: 'ko-KR-SunHiNeural', zh: 'zh-CN-XiaoxiaoNeural',
@@ -27,11 +28,9 @@ async function decodeMp3(mp3) {
 
 const xmlEntities = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
 
-async function renderEdge(text, voice, signal, timeout) {
+async function renderEdge({ text, voice, timeout }) {
+  const { MsEdgeTTS, OUTPUT_FORMAT } = require('msedge-tts');
   const tts = new MsEdgeTTS({ connectionTimeoutMs: timeout, synthesisTimeoutMs: timeout });
-  const stop = () => tts.close();
-  const timer = setTimeout(stop, timeout);
-  signal.addEventListener('abort', stop, { once: true });
   try {
     await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
     const escaped = text.replace(/[^\u0009\u000A\u000D\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/gu, ' ')
@@ -45,16 +44,34 @@ async function renderEdge(text, voice, signal, timeout) {
       if (size > 1500000) throw new Error('speech_size');
       chunks.push(chunk);
     }
-    signal.throwIfAborted();
     return await decodeMp3(Buffer.concat(chunks));
   } finally {
-    clearTimeout(timer);
-    signal.removeEventListener('abort', stop);
-    stop();
+    tts.close();
   }
 }
 
-function createEdgeVoice(timeout, resample, render = renderEdge) {
+if (parentPort && workerData?.edgeVoice) {
+  renderEdge(workerData).then(pcm => parentPort.postMessage(pcm), () => parentPort.postMessage(null));
+}
+
+async function renderInWorker(text, voice, signal, timeout) {
+  const worker = new Worker(__filename, { workerData: { edgeVoice: true, text, voice, timeout } });
+  let abort;
+  try {
+    return await new Promise((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      worker.once('error', reject);
+      worker.once('exit', () => reject(new Error('worker_exit')));
+      worker.once('message', data => data ? resolve(Buffer.from(data)) : reject(new Error('edge_render')));
+    });
+  } finally {
+    signal.removeEventListener('abort', abort);
+    await worker.terminate();
+  }
+}
+
+function createEdgeVoice(timeout, resample, render = renderInWorker) {
   const cache = new Map();
   let bytes = 0;
   return async (text, lang, signal) => {
@@ -67,10 +84,22 @@ function createEdgeVoice(timeout, resample, render = renderEdge) {
       cache.set(key, hit);
       return hit;
     }
-    const raw = await render(text, voice, signal, timeout);
+    let pcm;
+    const attemptMs = Math.min(3000, timeout);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const raw = await stage(signal, attemptMs, 'edge', child => render(text, voice, child, attemptMs));
+        pcm = resample(raw);
+        if (!pcm.length) throw new Error('empty_audio');
+        break;
+      } catch (err) {
+        signal.throwIfAborted();
+        const reason = ['edge_timeout', 'worker_exit', 'empty_audio'].includes(err?.message) ? err.message : 'render_failed';
+        console.warn('[edge]', voice, attempt, reason, attempt === 1 ? 'retry' : 'text_only');
+        if (attempt === 2) throw new Error('edge_failed');
+      }
+    }
     signal.throwIfAborted();
-    const pcm = resample(raw);
-    if (!pcm.length) throw new Error('empty_audio');
     if (cache.has(key)) return cache.get(key);
     cache.set(key, pcm);
     bytes += pcm.length;

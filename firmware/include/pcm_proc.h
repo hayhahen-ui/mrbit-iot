@@ -53,4 +53,19 @@ class Framer {
   size_t leftover_ = 0;
   int16_t carry_[kFrameSamples] = {0};
 };
+// Keep incomplete samples in the ring until PTT release. Only the very last
+// frame is zero padded. The gateway negotiates the maximum frame count.
+template <typename Mic, typename Send, typename FeedWatchdog>
+bool sendFrames(Mic& mic, uint32_t& sent, unsigned limit, bool drain, Send send, FeedWatchdog feed) {
+  for (unsigned i = 0; sent < limit && (drain || i < 3); ++i) {
+    const size_t available = mic.micQueued();
+    if (!available || (!drain && available < kFrameSamples)) break;
+    feed();
+    int16_t frame[kFrameSamples] = {};
+    if (!mic.micRead(frame, kFrameSamples)) break;
+    if (!send(reinterpret_cast<const uint8_t*>(frame), kFrameBytes)) return false;
+    ++sent;
+  }
+  return true;
+}
 }  // namespace pcm

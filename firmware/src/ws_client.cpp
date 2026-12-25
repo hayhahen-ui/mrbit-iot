@@ -4,6 +4,7 @@
 #include <esp_random.h>
 
 #include <cstring>
+#include <esp_task_wdt.h>
 
 #ifdef MRBIT_ALLOW_INSECURE
 #error "Tat xac thuc TLS bi cam (AGENTS.md): dung CA ghim qua setCACert."
@@ -130,6 +131,7 @@ bool WssClient::configure(const char* url, const char* caPem, const char* device
 bool WssClient::writeAll_(const std::string& bytes) {
   size_t off = 0;
   while (off < bytes.size()) {
+    esp_task_wdt_reset();
     const size_t n = tls_.write(reinterpret_cast<const uint8_t*>(bytes.data()) + off, bytes.size() - off);
     if (n == 0) return false;
     off += n;
@@ -173,12 +175,15 @@ bool WssClient::popText(std::string& out) {
   return true;
 }
 
-size_t WssClient::popBinary(uint8_t* dst, size_t cap) { return binPop_(dst, cap); }
+size_t WssClient::popBinary(uint8_t* dst, size_t cap) {
+  // TLS can split a signed 16-bit sample across reads.
+  return binPop_(dst, (cap < binCount_ ? cap : binCount_) & ~size_t(1));
+}
 
 bool WssClient::openConnection_(unsigned long now) {
   tls_.stop();
   tls_.setCACert(caPem_.c_str());
-  tls_.setHandshakeTimeout(cfg::kWsTimeoutMs);
+  tls_.setHandshakeTimeout(cfg::kWsTimeoutMs / 1000);
   tls_.setTimeout(cfg::kWsTimeoutMs);
   if (tls_.connect(host_.c_str(), port_, static_cast<int32_t>(cfg::kWsTimeoutMs)) != 1) {
     Serial.printf("[wss] TLS connect fail host=%s port=%u\n", host_.c_str(), port_);
@@ -213,6 +218,7 @@ bool WssClient::openConnection_(unsigned long now) {
   String resp;
   resp.reserve(1024);
   while (millis() < deadline && resp.length() < 2048) {
+    esp_task_wdt_reset();
     if (tls_.available() > 0) {
       const int c = tls_.read();
       if (c < 0) break;
@@ -316,6 +322,7 @@ void WssClient::readSocket_(unsigned long now) {
   uint8_t tmp[512];
   int budget = 2048;
   while (budget > 0 && state_ == kOpen) {
+    if (textCount_) return;  // Consume the control message before reading following PCM.
     if (parser_.error()) {
       Serial.printf("[wss] protocol error: %s\n", parser_.errorText());
       closeNow("ws_protocol");
@@ -410,7 +417,8 @@ void WssClient::tick(unsigned long now, bool allowConnect) {
 
 void WssClient::closeNow(const char* reason) {
   const bool wasOpen = (state_ == kOpen);
-  if (wasOpen && tls_.connected()) sendFrame_(wsframe::kClose, nullptr, 0);
+  state_ = kIdle;
+  if (wasOpen && tls_.connected()) writeAll_(wsframe::encodeClientFrame(wsframe::kClose, nullptr, 0, esp_random()));
   tls_.stop();
   if (wasOpen) Serial.printf("[wss] closed: %s\n", reason ? reason : "");
   state_ = kIdle;

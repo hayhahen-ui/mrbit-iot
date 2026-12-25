@@ -709,9 +709,9 @@ function createTradeService({
   const store = journalStore(file, maxEntries);
   const usage = journalStore(file + '.asr.jsonl', maxEntries);
 
-  function recordAsr(deviceId, durationMs) {
+  function recordAsr(deviceId, durationMs, sessionId, turnId) {
     return usage.append({
-      id: crypto.randomUUID(), deviceId, timestamp: now(), durationMs,
+      id: crypto.randomUUID(), deviceId, sessionId, turnId, timestamp: now(), durationMs,
       asrMinutes: durationMs / 60000, executed: false, shadow: { executed: false }
     });
   }

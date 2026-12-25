@@ -15,7 +15,7 @@
     "claim": "node tools/device-provision.js claim"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": "22.x || 24.x"
   },
   "dependencies": {
     "mpg123-decoder": "1.0.3",

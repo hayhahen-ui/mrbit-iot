@@ -778,6 +778,7 @@ async function translateText(
     env = process.env,
     fetchImpl = globalThis.fetch,
     registry = null,
+    signal,
     freeModelLimiter = null,
     now = null
   } = {}
@@ -827,7 +828,7 @@ async function translateText(
       ? rawReviseTimeout
       : DEFAULT_REVISE_TIMEOUT_MS;
   const deadline = Date.now() + totalTimeoutMs;
-  const remainingMs = () => deadline - Date.now();
+  const remainingMs = () => signal?.aborted ? 0 : deadline - Date.now();
   const reg =
     registry || createModelRegistry({ env, fetchImpl, now: now || (() => Date.now()) });
   const fmLimiter =
@@ -928,7 +929,7 @@ async function translateText(
       }
     } else if (cloud.provider === 'auto') {
       try {
-        const autoPlan = await reg.getAutoPlan();
+        const autoPlan = await reg.getAutoPlan(signal && { signal, fetchImpl });
         if (autoPlan.fatalError) {
           const fatal = createProviderError(autoPlan.fatalError.code, undefined, {
             provider: autoPlan.fatalError.provider,
@@ -1509,7 +1510,7 @@ function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
   webIndexPath = WEB_INDEX_PATH,
-  asr, tts, deepgramSocket, nnShadow, llm, deviceTokens,
+  asr, tts, deepgramSocket, edgeRender, nnShadow, llm, deviceTokens,
   now = () => Date.now()
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
@@ -1549,14 +1550,22 @@ function createServer({
   const freeModelLimiter = createFreeModelLimiter({ env, now });
 
   const devices = createDeviceGateway({
-    env, fetchImpl, asr, tts, deepgramSocket, nnShadow, llm, deviceTokens, now,
+    env, fetchImpl, asr, tts, deepgramSocket, edgeRender, nnShadow, llm, deviceTokens, now,
     authorize: isAuthorizedWithTokens,
     clientKey: req => getClientKey(req, trustProxyHops),
     makeLimiter: max => createRateLimiter({
       windowMs: 60000, maxPerIp: positiveInt(max, 30), maxGlobal: rateMaxGlobal, maxKeys: rateMaxKeys
     }),
     takeTranslation: key => rateLimiter.take(key),
-    translate: request => translateText(request, { env, fetchImpl, registry: modelRegistry, freeModelLimiter })
+    translate(request, signal) {
+      // Bind discovery as well as draft/revision requests to this turn.
+      const turnFetch = (url, init = {}) => {
+        signal.throwIfAborted();
+        const combined = init.signal ? AbortSignal.any([signal, init.signal]) : signal;
+        return fetchImpl(url, { ...init, signal: combined });
+      };
+      return translateText(request, { env, fetchImpl: turnFetch, signal, registry: modelRegistry, freeModelLimiter, now });
+    }
   });
 
   const server = http.createServer(async (req, res) => {
@@ -2183,6 +2192,14 @@ function createServer({
 if (require.main === module) {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
   const server = createServer();
+  let draining = false;
+  function shutdown() {
+    if (draining) return;
+    draining = true;
+    server.close(err => { if (err) process.exitCode = 1; });
+  }
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
   server.listen(port, '0.0.0.0', () => {
     console.log(`${SERVICE_NAME} v${APP_VERSION} listening on http://0.0.0.0:${port}`);
   });

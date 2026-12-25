@@ -1,12 +1,30 @@
 'use strict';
 
 const { languageInfo } = require('./languages');
-const { openDeepgram } = require('./deepgram');
+const { createDeepgram } = require('./deepgram');
+const { stage, budget } = require('./deadline');
+const keyOK = key => typeof key === 'string' && /^[a-zA-Z0-9_.-]+$/.test(key);
 const { createEdgeVoice } = require('./edge');
 
 const AUDIO = Object.freeze({ format: 'pcm16', sample_rate: 16000, channels: 1, frame_duration: 20 });
 const FRAME_BYTES = AUDIO.sample_rate * 2 * AUDIO.frame_duration / 1000;
 const MAX_RESPONSE = 8 * 1024 * 1024;
+
+function hasAudio(pcm) {
+  // Measure AC energy per frame so a DC offset cannot trigger Whisper.
+  for (let offset = 0; offset < pcm.length; offset += FRAME_BYTES) {
+    const end = Math.min(pcm.length, offset + FRAME_BYTES);
+    let sum = 0, squares = 0;
+    for (let i = offset; i + 1 < end; i += 2) {
+      const sample = pcm.readInt16LE(i);
+      sum += sample;
+      squares += sample * sample;
+    }
+    const count = (end - offset) / 2;
+    if (squares / count - (sum / count) ** 2 >= 128 ** 2) return true;
+  }
+  return false;
+}
 
 function getSpeechStatus(env = process.env, { asr, tts } = {}) {
   const asrProvider = String(env.ASR_PROVIDER || 'none').trim().toLowerCase();
@@ -17,8 +35,8 @@ function getSpeechStatus(env = process.env, { asr, tts } = {}) {
 
   const asrConfigured =
     typeof asr === 'function' ||
-    (asrProvider === 'deepgram' && Boolean(env.DEEPGRAM_API_KEY?.trim() || env.GROQ_API_KEY?.trim())) ||
-    (asrProvider === 'groq' && Boolean(env.GROQ_API_KEY?.trim())) ||
+    (asrProvider === 'deepgram' && (keyOK(env.DEEPGRAM_API_KEY) || keyOK(env.GROQ_API_KEY))) ||
+    (asrProvider === 'groq' && keyOK(env.GROQ_API_KEY)) ||
     (asrProvider === 'openai' && Boolean(openAiKey)) ||
     (asrProvider === 'google' && Boolean(googleSpeechKey));
 
@@ -128,21 +146,39 @@ function createSpeech({ env, fetchImpl, asr, tts, deepgramSocket, edgeRender }) 
     { 'X-Goog-Api-Key': key.trim(), 'Content-Type': 'application/json' }, JSON.stringify(payload), signal);
   const auth = () => ({ Authorization: 'Bearer ' + env.OPENAI_API_KEY.trim() });
 
-  const streaming = !asr && status.asrProvider === 'deepgram' && !!env.DEEPGRAM_API_KEY?.trim();
+  const streaming = !asr && status.asrProvider === 'deepgram' && keyOK(env.DEEPGRAM_API_KEY);
+  const canFallback = keyOK(env.GROQ_API_KEY);
+  const deepgram = createDeepgram(deepgramSocket);
+  const deepgramMs = budget(env.DEEPGRAM_TIMEOUT_MS, 2500);
   function startStream(lang) {
-    return openDeepgram(env.DEEPGRAM_API_KEY.trim(), lang, timeout, deepgramSocket);
+    if (!streaming || !languageInfo(lang)) throw new Error('invalid_stream');
+    return deepgram.open(env.DEEPGRAM_API_KEY, lang, deepgramMs);
   }
 
   async function recognize(pcmBuffer, lang, signal, stream) {
-    const { locale, whisperCode } = languageInfo(lang);
     if (stream) {
-      const transcript = await stream.finish(signal);
+      let transcript;
+      try {
+        transcript = await stage(signal, deepgramMs, 'deepgram', child => stream.finish(child));
+      } catch (err) {
+        if (signal.aborted || !canFallback) throw err;
+      }
       if (transcript) return transcript;
-      if (!env.GROQ_API_KEY?.trim()) {
+      if (!canFallback) {
         if (transcript === null) throw new Error('deepgram_failed');
         return '';
       }
     }
+    const groq = !asr && ['deepgram', 'groq'].includes(status.asrProvider);
+    if (groq) {
+      if (!canFallback) throw new Error('groq_unavailable');
+      if (!hasAudio(pcmBuffer)) return '';
+    }
+    return stage(signal, budget(env.ASR_TIMEOUT_MS, 5500), groq ? 'groq' : 'asr',
+      child => transcribe(pcmBuffer, lang, child));
+  }
+  async function transcribe(pcmBuffer, lang, signal) {
+    const { locale, whisperCode } = languageInfo(lang);
     let result;
     if (asr) {
       result = await asr({ pcmBuffer, lang, locale, whisperCode, language: whisperCode, sampleRate: 16000, channels: 1, signal });
@@ -161,7 +197,7 @@ function createSpeech({ env, fetchImpl, asr, tts, deepgramSocket, edgeRender }) 
         config: { encoding: 'LINEAR16', languageCode: locale, sampleRateHertz: 16000, audioChannelCount: 1 },
         audio: { content: pcmBuffer.toString('base64') }
       }, 'https://speech.googleapis.com/v1/speech:recognize', signal);
-      result = (json.results || []).map(r => r.alternatives?.[0]?.transcript).filter(Boolean).join(' ');
+      result = (json?.results || []).map(r => r?.alternatives?.[0]?.transcript).filter(Boolean).join(' ');
     }
     return (typeof result === 'string' ? result : result?.text || '').trim();
   }
@@ -188,7 +224,7 @@ function createSpeech({ env, fetchImpl, asr, tts, deepgramSocket, edgeRender }) 
     return googlePcm(Buffer.from(json.audioContent, 'base64'));
   }
 
-  return { status, recognize, synthesize, streaming, startStream };
+  return { status, recognize, synthesize, streaming, startStream, canFallback };
 }
 
 module.exports = { AUDIO, FRAME_BYTES, createSpeech, pcm16ToWav };

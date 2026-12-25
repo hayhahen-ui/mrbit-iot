@@ -68,8 +68,7 @@ constexpr int kFrameSamples = kSampleRate * kFrameMs / 1000;  // 320 mau = 640 b
 constexpr size_t kMicRingSamples = 4096;  // 256 ms dem mic -> WSS
 constexpr size_t kAmpRingSamples = 4096;  // 256 ms dem result -> loa
 
-constexpr unsigned long kMaxRecordMs = 15000;     // fail-safe: tu dung thu sau 15s
-constexpr unsigned long kResultTimeoutMs = 30000; // cho result sau khi gui end
+// Recording and response limits come from hello.max_frames and hello.turn_timeout_ms.
 constexpr unsigned long kPlaybackTimeoutMs = 60000;
 constexpr unsigned long kPlaybackEofMs = 300;     // het audio khi lang + ring rong
 constexpr unsigned long kWsTimeoutMs = 10000;

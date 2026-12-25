@@ -21,7 +21,7 @@
 #include "gateway_ca_local.h"
 #endif
 
-// Luong: PTT -> start -> stream PCM16 16kHz mono 20ms (640B/frame) -> end -> result (JSON) + PCM (binary) -> loa.
+// hello -> listen.start -> PCM16 -> listen.stop -> stt -> translation -> tts + PCM.
 // Fail-safe: amp OFF khi boot/Idle/loi/timeout; mat mang -> Fault (im lang), khong phat lai luot cu.
 // Watchdog: task WDT 15s (treo -> reset -> boot mute); moi block TLS/IO deu ngan hon nguong.
 namespace {
@@ -31,7 +31,6 @@ Fsm fsm;
 PttDebouncer pttA;
 PttDebouncer pttB;
 WssClient wss;
-pcm::Framer framer;
 DisplayEs3 display;
 
 // Cau hinh provisioning: NVS (namespace "mrbit") thang secrets.h neu co.
@@ -105,8 +104,11 @@ bool gWifiBegun = false;
 bool gTimeConfigured = false;
 uint32_t gLastWifiAttemptMs = 0;
 uint32_t gTurnStartMs = 0;
-uint32_t gLastBinaryMs = 0;
-uint32_t gPlaybackStartMs = 0;
+proto::VoiceTurn voice;
+bool helloSent = false;
+bool receivedStop = false;
+uint32_t lastAmpWrite = 0;
+uint32_t helloAt = 0;
 uint32_t gFramesSent = 0;
 
 void initWatchdog() {
@@ -147,8 +149,13 @@ void enterFault(const char* reason, uint32_t now) {
   Serial.printf("[fault] %s\n", reason);
   audio.micEnable(false);
   audio.ampEnable(false);
+  if (wss.connected() && (fsm.state == State::Recording || fsm.state == State::WaitingReply ||
+                          fsm.state == State::Playing)) {
+    const auto abort = voice.abort();
+    wss.sendText(abort.data(), abort.size());
+  }
+  helloSent = false;
   wss.closeNow(reason);
-  framer.reset();
   fsm.fault(now);
 }
 
@@ -172,7 +179,7 @@ void beginTurn(Direction dir, uint32_t now) {
     return;
   }
   const char* direction = (dir == Direction::ViToForeign) ? "vi_to_foreign" : "foreign_to_vi";
-  const std::string start = proto::buildStart(gCfg.deviceId.c_str(), direction, cfg::kTargetLang);
+  const auto start = voice.start(dir == Direction::ForeignToVi, cfg::kTargetLang);
   if (!wss.sendText(start.data(), start.size())) {
     enterFault("start_send", now);
     return;
@@ -180,31 +187,25 @@ void beginTurn(Direction dir, uint32_t now) {
   if (!fsm.startRecord(dir, now)) return;
   gTurnStartMs = now;
   gFramesSent = 0;
+  receivedStop = false;
   audio.ampEnable(false);  // fail-safe: im loa suot luc thu
   audio.micEnable(true);
-  framer.reset();
   Serial.printf("[turn] start dir=%s\n", direction);
 }
 
-void streamFrames(uint32_t now) {
-  for (int i = 0; i < 3; ++i) {
-    if (audio.micQueued() < pcm::kFrameSamples) break;
-    int16_t in[pcm::kFrameSamples];
-    if (audio.micRead(in, pcm::kFrameSamples) != pcm::kFrameSamples) break;
-    int16_t out[pcm::kFrameSamples];
-    const size_t frames = framer.feed(in, pcm::kFrameSamples, out, 1);
-    if (!frames) continue;
-    if (!wss.sendBinaryChunk(reinterpret_cast<const uint8_t*>(out), pcm::kFrameBytes)) {
-      enterFault("stream_send", now);
-      return;
-    }
-    ++gFramesSent;
-  }
+void streamFrames(uint32_t now, bool drain = false) {
+  const auto send = [](const uint8_t* data, size_t len) { return wss.sendBinaryChunk(data, len); };
+  if (!pcm::sendFrames(audio, gFramesSent, voice.maxFrames, drain, send, esp_task_wdt_reset))
+    enterFault("stream_send", now);
 }
 
 void endTurn(uint32_t now) {
+  // Transfer queued DMA blocks before draining and padding the last ring frame.
+  for (int i = 0; i < 6 && audio.pumpMic(); ++i) esp_task_wdt_reset();
+  streamFrames(now, true);
+  if (fsm.state != State::Recording) return;
   audio.micEnable(false);
-  const std::string end = proto::buildEnd(now - gTurnStartMs, gFramesSent);
+  const auto end = voice.stop(gFramesSent);
   if (!wss.sendText(end.data(), end.size())) {
     enterFault("end_send", now);
     return;
@@ -231,29 +232,36 @@ void pumpResultToAmp(uint32_t now) {
       enterFault("amp_overflow", now);
       return;
     }
-    gLastBinaryMs = now;
   }
 }
 
-bool handleResultText(uint32_t now) {
+void handleGateway(uint32_t now) {
+  if (!wss.connected()) {
+    helloSent = false;
+    if (fsm.state == State::WaitingReply || fsm.state == State::Playing || fsm.state == State::Recording)
+      enterFault("ws_lost", now);
+    return;
+  }
+  if (!helloSent) {
+    const auto hello = voice.hello(cfg::kTargetLang);
+    helloSent = wss.sendText(hello.data(), hello.size());
+    helloAt = now;
+    return;
+  }
+  if (!voice.maxFrames && now - helloAt > cfg::kWsTimeoutMs) return enterFault("hello_timeout", now);
   std::string text;
-  if (!wss.popText(text)) return false;
-  proto::Result r;
-  if (!proto::parseMessage(text, &r) || !r.ok) {
-    Serial.printf("[result] error=%s\n", r.error.c_str());
-    enterFault("gateway_error", now);
-    return true;
+  if (!wss.popText(text)) return;
+  switch (voice.receive(text)) {
+    case proto::Event::Translation: gLastTranslated = voice.text.c_str(); break;
+    case proto::Event::Play:
+      audio.ampEnable(true);
+      fsm.toPlaying(now);
+      break;
+    case proto::Event::Stop: receivedStop = true; break;
+    case proto::Event::Skip: endPlayback(now); break;
+    case proto::Event::Error: enterFault(voice.error.c_str(), now); break;
+    default: break;
   }
-  Serial.printf("[result] %s -> %s\n", r.sourceLang.c_str(), r.destLang.c_str());
-  if (!r.translated.empty()) {
-    Serial.printf("[translated] %s\n", r.translated.c_str());
-    gLastTranslated = r.translated.c_str();
-  }
-  audio.ampEnable(true);
-  gPlaybackStartMs = now;
-  gLastBinaryMs = now;
-  fsm.toPlaying(now);
-  return true;
 }
 
 void runFsm(uint32_t now) {
@@ -265,10 +273,15 @@ void runFsm(uint32_t now) {
 #endif
   pttA.update(digitalRead(cfg::kPttViToForeign) == LOW || gTouchZone == 0, now);
   pttB.update(digitalRead(cfg::kPttForeignToVi) == LOW || gTouchZone == 1, now);
+  if (fsm.state == State::Playing || fsm.state == State::WaitingReply) {
+    if (pttA.consumePress() || pttB.consumePress()) return enterFault("ptt_abort", now);
+    if (!receivedStop && now - gTurnStartMs >= voice.deadlineMs) return enterFault("turn_timeout", now);
+  }
 
   switch (fsm.state) {
     case State::Idle: {
       audio.micEnable(false);
+      if (!helloSent || !voice.maxFrames) break;
       const bool pressA = pttA.consumePress();
       const bool pressB = pttB.consumePress();
       // Nhan ca 2 nut cung luc: bo qua (khong mo nham huong).
@@ -290,12 +303,12 @@ void runFsm(uint32_t now) {
         break;
       }
       const bool active = (fsm.dir == Direction::ViToForeign) ? pttA.isPressed() : pttB.isPressed();
-      if (!active || fsm.recordTimedOut(now, cfg::kMaxRecordMs)) endTurn(now);
+      if (!active || gFramesSent >= voice.maxFrames ||
+          now - gTurnStartMs >= voice.maxFrames * pcm::kFrameMs) endTurn(now);
       break;
     }
     case State::WaitingReply: {
       audio.micEnable(false);
-      if (handleResultText(now)) break;
       if (wss.binaryPending() > 0) {
         enterFault("binary_before_result", now);
         break;
@@ -304,15 +317,14 @@ void runFsm(uint32_t now) {
         enterFault("ws_lost_reply", now);
         break;
       }
-      if (fsm.waitTimedOut(now, cfg::kResultTimeoutMs)) enterFault("result_timeout", now);
       break;
     }
     case State::Playing: {
       pumpResultToAmp(now);
       if (fsm.state != State::Playing) break;
-      audio.ampPump();
-      if (audio.ampQueued() == 0 && wss.binaryPending() == 0 &&
-          (now - gLastBinaryMs) >= cfg::kPlaybackEofMs) {
+      if (audio.ampPump()) lastAmpWrite = now;
+      if (receivedStop && audio.ampQueued() == 0 && wss.binaryPending() == 0 &&
+          now - lastAmpWrite >= cfg::kPlaybackEofMs) {
         endPlayback(now);
         break;
       }
@@ -454,7 +466,8 @@ void loop() {
   const bool wifiUp = gSecretsOk && WiFi.status() == WL_CONNECTED;
   const bool timeOk = time(nullptr) > 1700000000;
   wss.tick(now, wifiUp && timeOk);
-  runFsm(now);
+  handleGateway(millis());
+  runFsm(millis());
   updateLed(now);
   updateDisplay();
   delay(2);

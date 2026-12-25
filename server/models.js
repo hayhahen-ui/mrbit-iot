@@ -376,7 +376,7 @@ function createModelRegistry({
   const inflight = new Map();
   const cooldowns = new Map();
 
-  async function loadProvider(provider) {
+  async function loadProvider(provider, request = fetchImpl) {
     const meta = PROVIDER_META[provider];
     const fetchedAtMs = now();
     const expiresAtMs = fetchedAtMs + cacheTtlMs;
@@ -404,7 +404,7 @@ function createModelRegistry({
       discovered = await fetchProviderModelList({
         baseUrl: transport.baseUrl,
         apiKey: transport.apiKey,
-        fetchImpl,
+        fetchImpl: request,
         timeoutMs: discoveryTimeoutMs
       });
     } catch (err) {
@@ -556,10 +556,19 @@ function createModelRegistry({
     cache.clear();
   }
 
-  async function getAutoPlan() {
+  async function getAutoPlan(turn) {
     const states = {};
     for (const provider of PROVIDER_ORDER) {
-      states[provider] = await getProviderState(provider);
+      const cached = cache.get(provider);
+      if (turn && (!cached || cached.expiresAtMs <= now())) {
+        // Never share an abortable discovery request with a different turn.
+        turn.signal.throwIfAborted();
+        states[provider] = await loadProvider(provider, turn.fetchImpl);
+        turn.signal.throwIfAborted();
+        cache.set(provider, states[provider]);
+      } else {
+        states[provider] = await getProviderState(provider);
+      }
     }
     const plan = [];
     let fatalError = null;

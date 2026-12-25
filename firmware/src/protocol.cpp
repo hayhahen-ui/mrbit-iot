@@ -88,8 +88,8 @@ std::string jsonEscape(const std::string& in) {
   return out;
 }
 
-bool jsonGetString(const std::string& json, const char* key, std::string* out) {
-  if (!out || !key) return false;
+static bool findField(const std::string& json, const char* key, size_t* position) {
+  if (!key) return false;
   // Chi doc key o cap ngoai cung cua object (bo qua object/mang long nhau).
   size_t p = skipSpace(json, 0);
   if (p >= json.size() || json[p] != '{') return false;
@@ -108,7 +108,7 @@ bool jsonGetString(const std::string& json, const char* key, std::string* out) {
     if (p >= json.size() || json[p] != ':') return false;
     p = skipSpace(json, p + 1);
     if (p >= json.size()) return false;
-    if (k == key) return readString(json, p, out, nullptr);
+    if (k == key) { *position = p; return true; }
     if (json[p] == '"') {
       std::string skip;
       if (!readString(json, p, &skip, &end)) return false;
@@ -143,6 +143,105 @@ bool jsonGetString(const std::string& json, const char* key, std::string* out) {
     }
     return false;
   }
+}
+
+bool jsonGetString(const std::string& json, const char* key, std::string* out) {
+  size_t p;
+  return out && findField(json, key, &p) && readString(json, p, out, nullptr);
+}
+
+static unsigned number(const std::string& json, const char* key) {
+  size_t p;
+  if (!findField(json, key, &p)) return 0;
+  unsigned value = 0;
+  while (p < json.size() && json[p] >= '0' && json[p] <= '9') {
+    if (value > 99999) return 0;
+    value = value * 10 + (json[p++] - '0');
+  }
+  p = skipSpace(json, p);
+  return p < json.size() && (json[p] == ',' || json[p] == '}') ? value : 0;
+}
+
+std::string VoiceTurn::hello(const char* partner) {
+  phase = Phase::Hello;
+  id.clear();
+  maxFrames = 0;
+  return "{\"type\":\"hello\",\"source\":\"vi\",\"target\":\"" + jsonEscape(partner) +
+      "\",\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}}";
+}
+
+std::string VoiceTurn::start(bool reverse, const char* partner) {
+  if (phase != Phase::Ready) return {};
+  source = reverse ? partner : "vi";
+  target = reverse ? "vi" : partner;
+  id = std::to_string(++sequence);
+  phase = Phase::Listening;
+  return "{\"type\":\"listen\",\"state\":\"start\",\"turn_id\":\"" + id +
+      "\",\"source\":\"" + jsonEscape(source) + "\",\"target\":\"" + jsonEscape(target) + "\"}";
+}
+
+std::string VoiceTurn::stop(unsigned frames) {
+  if (phase != Phase::Listening || frames > maxFrames) return {};
+  phase = Phase::Stt;
+  return "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"" + id +
+      "\",\"frame_count\":" + std::to_string(frames) + "}";
+}
+
+std::string VoiceTurn::abort() {
+  phase = Phase::Ready;
+  return "{\"type\":\"abort\",\"turn_id\":\"" + id + "\"}";
+}
+
+Event VoiceTurn::receive(const std::string& json) {
+  std::string type, state, turn, lang;
+  if (!jsonGetString(json, "type", &type)) return Event::Ignore;
+  if (type == "hello" && phase == Phase::Hello) {
+    maxFrames = number(json, "max_frames");
+    deadlineMs = number(json, "turn_timeout_ms");
+    if (!maxFrames || !deadlineMs || deadlineMs >= 30000 || maxFrames > deadlineMs / 20) {
+      maxFrames = 0;
+      error = "invalid_limits";
+      return Event::Error;
+    }
+    phase = Phase::Ready;
+    return Event::Hello;
+  }
+  if (type == "journal" || type == "shadow" || type == "pong") return Event::Ignore;
+  if (jsonGetString(json, "turn_id", &turn) && turn != id) return Event::Ignore;
+  if (type == "error") {
+    if (!jsonGetString(json, "code", &error)) error = "gateway_error";
+    phase = Phase::Ready;
+    return Event::Error;
+  }
+  if (turn.empty() || phase == Phase::Ready) return Event::Ignore;
+  if (type == "stt" && phase == Phase::Stt && jsonGetString(json, "source", &lang) &&
+      lang == source && jsonGetString(json, "text", &text)) {
+    phase = text.empty() ? Phase::Tts : Phase::Translation;
+    return Event::Stt;
+  }
+  if (type == "translation" && phase == Phase::Translation &&
+      jsonGetString(json, "source", &lang) && lang == source &&
+      jsonGetString(json, "target", &lang) && lang == target && jsonGetString(json, "text", &text)) {
+    phase = Phase::Tts;
+    return Event::Translation;
+  }
+  if (type == "tts" && jsonGetString(json, "state", &state)) {
+    if (state == "start" && phase == Phase::Tts && !text.empty() &&
+        jsonGetString(json, "target", &lang) && lang == target) {
+      phase = Phase::Playing;
+      return Event::Play;
+    }
+    if (state == "stop" && phase == Phase::Playing) {
+      phase = Phase::Ready;
+      return Event::Stop;
+    }
+    if (state == "skipped" && phase == Phase::Tts && jsonGetString(json, "reason", &error)) {
+      phase = Phase::Ready;
+      return Event::Skip;
+    }
+  }
+  error = "unexpected_sequence";
+  return Event::Error;
 }
 
 std::string buildStart(const char* deviceId, const char* direction, const char* targetLang) {
