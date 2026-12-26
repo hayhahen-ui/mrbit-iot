@@ -80,6 +80,9 @@ try {
   // Fallback to workspace node_modules path
 }
 const DEVICE_FILES = new Map([
+  ['/manifest.webmanifest', ['manifest.webmanifest', 'application/manifest+json', 'no-cache']],
+  ['/sw.js', ['sw.js', 'text/javascript', 'no-cache']],
+  ...[180, 192, 512].map(size => [`/icon-${size}.png`, [`icon-${size}.png.b64`, 'image/png', 'no-cache']]),
   ['/firmware', ['firmware.html', 'text/html; charset=utf-8']],
   ['/guide', ['guide.html', 'text/html; charset=utf-8']],
   ['/device.css', ['device.css', 'text/css']],
@@ -1627,16 +1630,16 @@ function createServer({
 
     if (DEVICE_FILES.has(pathname)) {
       if (method !== 'GET') return sendJson(res, 405, { code: 'method_not_allowed' }, { Allow: 'GET' });
-      const [file, type] = DEVICE_FILES.get(pathname);
+      const [file, type, cacheControl = 'no-store'] = DEVICE_FILES.get(pathname);
       try {
         const data = await fs.promises.readFile(path.join(__dirname, '..', 'web', file));
         res.writeHead(200, {
           'Content-Type': type,
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
         });
-        return res.end(data);
+        return res.end(file.endsWith('.b64') ? Buffer.from(data.toString('ascii'), 'base64') : data);
       } catch {
         return sendJson(res, 404, { code: 'file_unavailable' });
       }
