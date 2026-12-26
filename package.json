@@ -1,7 +1,7 @@
 {
   "name": "mrbit-iot-gateway",
   "version": "6.0.0",
-  "description": "Zero-dependency Node.js 5-language voice translation, 2-way conversation + device provisioning gateway for MRBIT IoT",
+  "description": "Node.js 5-language voice translation, 2-way conversation + device provisioning gateway for MRBIT IoT",
   "main": "server/gateway.js",
   "bin": {
     "mrbit-device-provision": "tools/device-provision.js"
@@ -15,6 +15,11 @@
     "claim": "node tools/device-provision.js claim"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": "22.x || 24.x"
+  },
+  "dependencies": {
+    "mpg123-decoder": "1.0.3",
+    "msedge-tts": "2.1.1",
+    "ws": "8.23.4"
   }
 }

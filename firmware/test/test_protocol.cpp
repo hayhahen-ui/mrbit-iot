@@ -1,8 +1,10 @@
-// Host test cho protocol: JSON escape/parse, buildStart/buildEnd, result/error message.
+// Host test cho protocol: JSON escape/parse, E2E /ws/audio schema (hello, listen.start/stop, abort, stt, translation, tts, error).
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "protocol.h"
+#include "ws_protocol.h"
 
 static int gFail = 0;
 #define CHECK(c)                                               \
@@ -17,75 +19,169 @@ int main() {
   CHECK(proto::jsonEscape("a\"b\\c\nd\re\tf") == "a\\\"b\\\\c\\nd\\re\\tf");
   CHECK(proto::jsonEscape("tiếng Việt") == "tiếng Việt");
 
-  // buildStart: trung dich lai cac truong.
-  const std::string s = proto::buildStart("esp32-001", "vi_to_foreign", "ko");
-  std::string v;
-  CHECK(proto::jsonGetString(s, "type", &v) && v == "start");
-  CHECK(proto::jsonGetString(s, "deviceId", &v) && v == "esp32-001");
-  CHECK(proto::jsonGetString(s, "direction", &v) && v == "vi_to_foreign");
-  CHECK(proto::jsonGetString(s, "targetLang", &v) && v == "ko");
-  CHECK(s.find("\"audio\":{\"sampleRate\":16000,\"channels\":1,\"format\":\"pcm16\",\"frameMs\":20}") !=
-        std::string::npos);
-
-  // deviceId co ky tu dac biet -> escape hop le.
-  const std::string s2 = proto::buildStart("id\"\\x", "foreign_to_vi", "en");
-  CHECK(proto::jsonGetString(s2, "deviceId", &v) && v == "id\"\\x");
-  CHECK(proto::jsonGetString(s2, "direction", &v) && v == "foreign_to_vi");
-  CHECK(proto::jsonGetString(s2, "targetLang", &v) && v == "en");
-
-  const std::string e = proto::buildEnd(1200, 60);
-  CHECK(e == "{\"type\":\"end\",\"durationMs\":1200,\"frameCount\":60}");
-
-  // parseMessage: result tieng Han.
+  // buildHello: audio_params khop server/speech.js (format:pcm16, frame_duration:20).
   {
-    proto::Result r;
-    const std::string j =
-        "{\"type\":\"result\",\"sourceLang\":\"vi\",\"destLang\":\"ko\","
-        "\"transcript\":\"Xin ch\\u00e0o\",\"translated\":\"\\uc548\\ub155\\ud558\\uc138\\uc694\",\"ms\":12}";
-    CHECK(proto::parseMessage(j, &r));
-    CHECK(r.ok);
-    CHECK(r.error.empty());
-    CHECK(r.sourceLang == "vi");
-    CHECK(r.destLang == "ko");
-    CHECK(r.transcript == "Xin ch\xC3\xA0o");
-    CHECK(r.translated == "\xEC\x95\x88\xEB\x85\x95\xED\x95\x98\xEC\x84\xB8\xEC\x9A\x94");
+    const std::string h = proto::buildHello("vi", "ko");
+    std::string v;
+    CHECK(proto::jsonGetString(h, "type", &v) && v == "hello");
+    CHECK(proto::jsonGetString(h, "source", &v) && v == "vi");
+    CHECK(proto::jsonGetString(h, "target", &v) && v == "ko");
+    CHECK(h.find("\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}") !=
+          std::string::npos);
   }
-  // parseMessage: result tieng Trung/Nga/Anh.
+
+  // buildListenStart / buildListenStop / buildAbort / buildPing.
   {
+    const std::string s = proto::buildListenStart("ko", "vi", "t42");
+    std::string v;
+    CHECK(proto::jsonGetString(s, "type", &v) && v == "listen");
+    CHECK(proto::jsonGetString(s, "state", &v) && v == "start");
+    CHECK(proto::jsonGetString(s, "source", &v) && v == "ko");
+    CHECK(proto::jsonGetString(s, "target", &v) && v == "vi");
+    CHECK(proto::jsonGetString(s, "turn_id", &v) && v == "t42");
+    CHECK(s.find("\"format\":\"pcm16\"") != std::string::npos);
+    CHECK(s.find("\"frame_duration\":20") != std::string::npos);
+
+    const std::string stop = proto::buildListenStop("t42");
+    CHECK(stop == "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"t42\"}");
+    CHECK(proto::buildListenStop() == "{\"type\":\"listen\",\"state\":\"stop\"}");
+
+    const std::string ab = proto::buildAbort("t42");
+    CHECK(ab == "{\"type\":\"abort\",\"turn_id\":\"t42\"}");
+    CHECK(proto::buildAbort() == "{\"type\":\"abort\"}");
+    CHECK(proto::buildPing() == "{\"type\":\"ping\"}");
+  }
+
+  // wsproto C-buffer builders khop byte-for-byte voi proto::*.
+  {
+    char buf[256];
+    CHECK(wsproto::buildHelloJson(buf, sizeof(buf), "vi", "ko") > 0);
+    CHECK(proto::buildHello("vi", "ko") == buf);
+    CHECK(wsproto::buildHelloJson(buf, sizeof(buf), "vi", "vi") == 0);
+    CHECK(wsproto::buildHelloJson(buf, sizeof(buf), "vi\r\n", "ko") == 0);
+
+    CHECK(wsproto::buildListenStartJson(buf, sizeof(buf), "vi", "ko", "t1") > 0);
+    CHECK(proto::buildListenStart("vi", "ko", "t1") == buf);
+
+    CHECK(wsproto::buildListenStopJson(buf, sizeof(buf), "t1") > 0);
+    CHECK(proto::buildListenStop("t1") == buf);
+
+    CHECK(wsproto::buildAbortJson(buf, sizeof(buf), "t1") > 0);
+    CHECK(proto::buildAbort("t1") == buf);
+  }
+
+  // parseServerMessage: hello ack voi max_frames + turn_timeout_ms.
+  {
+    proto::ServerMsg m;
+    CHECK(proto::parseServerMessage(
+        "{\"session_id\":\"s-1\",\"type\":\"hello\",\"version\":5,\"source\":\"vi\",\"target\":\"ko\","
+        "\"max_frames\":2750,\"turn_timeout_ms\":25000}",
+        &m));
+    CHECK(m.ok && m.kind == proto::MsgKind::Hello);
+    CHECK(m.sessionId == "s-1");
+    CHECK(m.sourceLang == "vi" && m.destLang == "ko");
+    CHECK(m.maxFrames == 2750 && m.turnTimeoutMs == 25000);
+  }
+
+  // parseServerMessage: stt -> translation -> tts (start, stop, skipped).
+  {
+    proto::ServerMsg m;
+    CHECK(proto::parseServerMessage(
+        "{\"session_id\":\"s-1\",\"type\":\"stt\",\"text\":\"Xin ch\\u00e0o\",\"source\":\"vi\",\"turn_id\":\"t7\"}",
+        &m));
+    CHECK(m.ok && m.kind == proto::MsgKind::Stt);
+    CHECK(m.turnId == "t7" && m.transcript == "Xin ch\xC3\xA0o");
+
+    CHECK(proto::parseServerMessage(
+        "{\"type\":\"translation\",\"translatedText\":\"\\uc548\\ub155\\ud558\\uc138\\uc694\","
+        "\"source\":\"vi\",\"target\":\"ko\",\"matched\":true,\"provider\":\"dictionary\",\"turn_id\":\"t7\"}",
+        &m));
+    CHECK(m.ok && m.kind == proto::MsgKind::Translation && m.matched);
+    CHECK(m.translated == "\xEC\x95\x88\xEB\x85\x95\xED\x95\x98\xEC\x84\xB8\xEC\x9A\x94");
+    CHECK(m.provider == "dictionary" && m.turnId == "t7");
+
+    CHECK(proto::parseServerMessage(
+        "{\"type\":\"tts\",\"state\":\"start\",\"target\":\"ko\",\"turn_id\":\"t7\"}", &m));
+    CHECK(m.ok && m.kind == proto::MsgKind::Tts && m.ttsState == "start");
+
+    CHECK(proto::parseServerMessage(
+        "{\"type\":\"tts\",\"state\":\"stop\",\"aborted\":true,\"turn_id\":\"t7\"}", &m));
+    CHECK(m.ok && m.kind == proto::MsgKind::Tts && m.ttsState == "stop" && m.aborted);
+
+    CHECK(proto::parseServerMessage(
+        "{\"type\":\"tts\",\"state\":\"skipped\",\"reason\":\"unmatched\",\"turn_id\":\"t7\"}", &m));
+    CHECK(m.ok && m.kind == proto::MsgKind::Tts && m.ttsState == "skipped" && m.reason == "unmatched");
+  }
+
+  // parseServerMessage: error voi truong "code" cua gateway va legacy "error".
+  {
+    proto::ServerMsg m;
+    CHECK(proto::parseServerMessage("{\"type\":\"error\",\"code\":\"turn_timeout\",\"turn_id\":\"t9\"}", &m));
+    CHECK(!m.ok && m.kind == proto::MsgKind::Error);
+    CHECK(m.error == "turn_timeout" && m.turnId == "t9");
+
+    proto::Result r;
+    CHECK(proto::parseMessage("{\"type\":\"error\",\"error\":\"no speech\"}", &r));
+    CHECK(!r.ok && r.error == "no speech");
+    CHECK(proto::parseMessage("{\"type\":\"error\"}", &r));
+    CHECK(!r.ok && r.error == "gateway_error");
+  }
+
+  // parseServerMessage: pong, journal, shadow, legacy result.
+  {
+    proto::ServerMsg m;
+    CHECK(proto::parseServerMessage("{\"type\":\"pong\",\"ts\":123}", &m) && m.kind == proto::MsgKind::Pong);
+    CHECK(proto::parseServerMessage("{\"type\":\"journal\",\"auto\":true}", &m) && m.kind == proto::MsgKind::Journal);
+    CHECK(proto::parseServerMessage("{\"type\":\"shadow\",\"executed\":false}", &m) && m.kind == proto::MsgKind::Shadow);
+
     proto::Result r;
     CHECK(proto::parseMessage("{\"type\":\"result\",\"sourceLang\":\"ko\",\"destLang\":\"vi\","
                               "\"transcript\":\"hello\",\"translated\":\"xin chao\"}",
                               &r));
     CHECK(r.ok && r.transcript == "hello" && r.translated == "xin chao");
   }
-  // parseMessage: error.
+
+  // JSON hong / thieu type / tts state la / nested objects.
   {
     proto::Result r;
-    CHECK(proto::parseMessage("{\"type\":\"error\",\"error\":\"no speech\"}", &r));
-    CHECK(!r.ok);
-    CHECK(r.error == "no speech");
+    std::string v;
+    bool b = true;
+    unsigned long u = 0;
+    CHECK(!proto::parseMessage("not json", &r) && r.error == "missing_type");
+    CHECK(!proto::parseMessage("{\"type\":\"unknown_xyz\"}", &r) && r.error == "unsupported_type");
+    CHECK(!proto::parseMessage("{\"type\":\"tts\",\"state\":\"bogus\"}", &r) && r.error == "invalid_tts_state");
+    CHECK(!proto::parseMessage("{}", nullptr));
+    CHECK(!proto::jsonGetString("{\"type\":123}", "type", &v));
+    CHECK(proto::jsonGetString("{\"a\":{\"b\":\"nested\"},\"b\":\"outer\"}", "b", &v) && v == "outer");
+    CHECK(proto::jsonGetBool("{\"ok\":false,\"n\":42}", "ok", &b) && !b);
+    CHECK(proto::jsonGetUint("{\"ok\":false,\"n\":42}", "n", &u) && u == 42);
   }
-  // parseMessage: error rong -> gateway_error.
+
   {
-    proto::Result r;
-    CHECK(proto::parseMessage("{\"type\":\"error\"}", &r));
-    CHECK(!r.ok && r.error == "gateway_error");
+    proto::VoiceTurn turn;
+    using proto::Event;
+    const std::string ack = R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":50,"turn_timeout_ms":29000,"audio_params":)";
+    const std::string valid = R"({"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})";
+    const std::string invalid = R"({"format":"pcm16","sample_rate":24000,"channels":1,"frame_duration":20}})";
+    turn.hello("ko");
+    CHECK(turn.receive(ack + invalid) == Event::Error);
+    CHECK(turn.maxFrames == 0);
+    CHECK(turn.receive(ack + valid) == Event::Hello);
+    CHECK(turn.maxFrames == 50);
+    CHECK(!turn.start(false, "ko").empty());
+    CHECK(turn.stop(51).empty());
+    CHECK(!turn.stop(50).empty());
+    CHECK(turn.receive(R"({"type":"error","turn_id":"previous","code":"turn_timeout"})") == Event::Ignore);
+    CHECK(turn.receive(R"({"type":"stt","turn_id":"1","source":"vi","text":"xin chào"})") == Event::Stt);
+    CHECK(turn.receive(R"({"type":"translation","turn_id":"1","source":"vi","target":"ko","text":"안녕하세요"})") == Event::Translation);
+    const std::string play = R"({"type":"tts","state":"start","turn_id":"1","target":"ko","audio_params":)";
+    CHECK(turn.receive(play + invalid) == Event::Error);
+    turn.abort();
+    CHECK(turn.receive(play + valid) == Event::Ignore);
+    CHECK(!turn.start(true, "ko").empty());
+    CHECK(turn.receive(R"({"type":"error","turn_id":"2","code":"turn_timeout"})") == Event::Error);
+    CHECK(turn.error == "turn_timeout");
   }
-  // parseMessage: JSON hong / thieu type / type la.
-  {
-    proto::Result r;
-    CHECK(!proto::parseMessage("not json", &r));
-    CHECK(!r.ok && r.error == "missing_type");
-    CHECK(!proto::parseMessage("{\"type\":\"pong\"}", &r));
-    CHECK(!r.ok && r.error == "unsupported_type");
-    CHECK(!proto::parseMessage("{\"type\":\"result\",\"transcript\":\"unterminated", &r));
-  }
-  // parseMessage: null safety.
-  CHECK(!proto::parseMessage("{}", nullptr));
-  // jsonGetString: gia tri khong phai string -> false.
-  CHECK(!proto::jsonGetString("{\"type\":123}", "type", &v));
-  // jsonGetString: doi tuong long nhau khong lam sai key ngoai cung.
-  CHECK(proto::jsonGetString("{\"a\":{\"b\":\"nested\"},\"b\":\"outer\"}", "b", &v) && v == "outer");
 
   if (gFail) {
     std::printf("test_protocol: %d failure(s)\n", gFail);

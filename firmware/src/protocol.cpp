@@ -1,9 +1,13 @@
 #include "protocol.h"
 
 #include <cstdio>
+#include <cstring>
 
 namespace proto {
 namespace {
+
+constexpr const char* kAudioParamsJson =
+    "{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}";
 
 bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 
@@ -70,27 +74,9 @@ bool readString(const std::string& s, size_t p, std::string* out, size_t* end) {
   return false;
 }
 
-}  // namespace
-
-std::string jsonEscape(const std::string& in) {
-  std::string out;
-  out.reserve(in.size() + 8);
-  for (char c : in) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default: out.push_back(c); break;
-    }
-  }
-  return out;
-}
-
-bool jsonGetString(const std::string& json, const char* key, std::string* out) {
-  if (!out || !key) return false;
-  // Chi doc key o cap ngoai cung cua object (bo qua object/mang long nhau).
+// Tim vi tri bat dau value cua `key` o cap ngoai cung cua JSON object.
+bool findTopLevelValue(const std::string& json, const char* key, size_t* valuePos) {
+  if (!key || !valuePos) return false;
   size_t p = skipSpace(json, 0);
   if (p >= json.size() || json[p] != '{') return false;
   ++p;
@@ -108,7 +94,10 @@ bool jsonGetString(const std::string& json, const char* key, std::string* out) {
     if (p >= json.size() || json[p] != ':') return false;
     p = skipSpace(json, p + 1);
     if (p >= json.size()) return false;
-    if (k == key) return readString(json, p, out, nullptr);
+    if (k == key) {
+      *valuePos = p;
+      return true;
+    }
     if (json[p] == '"') {
       std::string skip;
       if (!readString(json, p, &skip, &end)) return false;
@@ -145,49 +134,344 @@ bool jsonGetString(const std::string& json, const char* key, std::string* out) {
   }
 }
 
-std::string buildStart(const char* deviceId, const char* direction, const char* targetLang) {
-  std::string s = "{\"type\":\"start\",\"deviceId\":\"";
-  s += jsonEscape(deviceId ? deviceId : "");
-  s += "\",\"direction\":\"";
-  s += jsonEscape(direction ? direction : "");
-  s += "\",\"targetLang\":\"";
-  s += jsonEscape(targetLang ? targetLang : "");
-  s += "\",\"audio\":{\"sampleRate\":16000,\"channels\":1,\"format\":\"pcm16\",\"frameMs\":20}}";
+}  // namespace
+
+std::string jsonEscape(const std::string& in) {
+  std::string out;
+  out.reserve(in.size() + 8);
+  for (char c : in) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (static_cast<unsigned char>(c) >= 0x20) out.push_back(c);
+        break;
+    }
+  }
+  return out;
+}
+
+bool jsonGetString(const std::string& json, const char* key, std::string* out) {
+  if (!out || !key) return false;
+  size_t pos = 0;
+  if (!findTopLevelValue(json, key, &pos)) return false;
+  return readString(json, pos, out, nullptr);
+}
+
+bool jsonGetBool(const std::string& json, const char* key, bool* out) {
+  if (!out || !key) return false;
+  size_t pos = 0;
+  if (!findTopLevelValue(json, key, &pos)) return false;
+  if (json.compare(pos, 4, "true") == 0) {
+    const size_t after = pos + 4;
+    if (after >= json.size() || json[after] == ',' || json[after] == '}' || isSpace(json[after])) {
+      *out = true;
+      return true;
+    }
+  }
+  if (json.compare(pos, 5, "false") == 0) {
+    const size_t after = pos + 5;
+    if (after >= json.size() || json[after] == ',' || json[after] == '}' || isSpace(json[after])) {
+      *out = false;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool jsonGetUint(const std::string& json, const char* key, unsigned long* out) {
+  if (!out || !key) return false;
+  size_t pos = 0;
+  if (!findTopLevelValue(json, key, &pos)) return false;
+  if (pos >= json.size() || json[pos] < '0' || json[pos] > '9') return false;
+  unsigned long val = 0;
+  while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') {
+    const unsigned digit = static_cast<unsigned>(json[pos] - '0');
+    val = val * 10UL + digit;
+    ++pos;
+  }
+  if (pos < json.size() && json[pos] != ',' && json[pos] != '}' && !isSpace(json[pos])) {
+    return false;
+  }
+  *out = val;
+  return true;
+}
+
+std::string buildHello(const char* source, const char* target) {
+  std::string s = "{\"type\":\"hello\",\"source\":\"";
+  s += jsonEscape(source && source[0] ? source : "vi");
+  s += "\",\"target\":\"";
+  s += jsonEscape(target && target[0] ? target : "ko");
+  s += "\",\"audio_params\":";
+  s += kAudioParamsJson;
+  s += "}";
   return s;
 }
 
-std::string buildEnd(unsigned long durationMs, unsigned long frameCount) {
-  char buf[96];
-  std::snprintf(buf, sizeof(buf), "{\"type\":\"end\",\"durationMs\":%lu,\"frameCount\":%lu}", durationMs,
-                frameCount);
-  return std::string(buf);
+std::string buildListenStart(const char* source, const char* target, const char* turnId) {
+  std::string s = "{\"type\":\"listen\",\"state\":\"start\",\"source\":\"";
+  s += jsonEscape(source && source[0] ? source : "vi");
+  s += "\",\"target\":\"";
+  s += jsonEscape(target && target[0] ? target : "ko");
+  s += "\"";
+  if (turnId && turnId[0]) {
+    s += ",\"turn_id\":\"";
+    s += jsonEscape(turnId);
+    s += "\"";
+  }
+  s += ",\"audio_params\":";
+  s += kAudioParamsJson;
+  s += "}";
+  return s;
 }
 
-bool parseMessage(const std::string& json, Result* out) {
+std::string buildListenStop(const char* turnId) {
+  if (turnId && turnId[0]) {
+    std::string s = "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"";
+    s += jsonEscape(turnId);
+    s += "\"}";
+    return s;
+  }
+  return "{\"type\":\"listen\",\"state\":\"stop\"}";
+}
+
+std::string buildAbort(const char* turnId) {
+  if (turnId && turnId[0]) {
+    std::string s = "{\"type\":\"abort\",\"turn_id\":\"";
+    s += jsonEscape(turnId);
+    s += "\"}";
+    return s;
+  }
+  return "{\"type\":\"abort\"}";
+}
+
+std::string buildPing() {
+  return "{\"type\":\"ping\"}";
+}
+
+bool parseServerMessage(const std::string& json, ServerMsg* out) {
   if (!out) return false;
-  *out = Result{};
+  *out = ServerMsg{};
+
   std::string type;
   if (!jsonGetString(json, "type", &type)) {
     out->error = "missing_type";
     return false;
   }
-  if (type == "error") {
-    if (!jsonGetString(json, "error", &out->error) || out->error.empty()) out->error = "gateway_error";
+
+  jsonGetString(json, "session_id", &out->sessionId);
+  if (!jsonGetString(json, "turn_id", &out->turnId)) {
+    jsonGetString(json, "turnId", &out->turnId);
+  }
+
+  if (type == "hello") {
+    out->kind = MsgKind::Hello;
+    out->ok = true;
+    jsonGetString(json, "source", &out->sourceLang);
+    jsonGetString(json, "target", &out->destLang);
+    jsonGetUint(json, "max_frames", &out->maxFrames);
+    jsonGetUint(json, "turn_timeout_ms", &out->turnTimeoutMs);
     return true;
   }
-  if (type != "result") {
-    out->error = "unsupported_type";
+
+  if (type == "stt") {
+    out->kind = MsgKind::Stt;
+    out->ok = true;
+    jsonGetString(json, "source", &out->sourceLang);
+    jsonGetString(json, "text", &out->transcript);
+    return true;
+  }
+
+  if (type == "translation") {
+    out->kind = MsgKind::Translation;
+    out->ok = true;
+    jsonGetString(json, "source", &out->sourceLang);
+    jsonGetString(json, "target", &out->destLang);
+    if (!jsonGetString(json, "translatedText", &out->translated)) {
+      jsonGetString(json, "text", &out->translated);
+    }
+    jsonGetBool(json, "matched", &out->matched);
+    jsonGetString(json, "provider", &out->provider);
+    jsonGetString(json, "model", &out->model);
+    return true;
+  }
+
+  if (type == "tts") {
+    if (!jsonGetString(json, "state", &out->ttsState) ||
+        (out->ttsState != "start" && out->ttsState != "stop" && out->ttsState != "skipped")) {
+      out->error = "invalid_tts_state";
+      return false;
+    }
+    out->kind = MsgKind::Tts;
+    out->ok = true;
+    jsonGetString(json, "target", &out->destLang);
+    jsonGetString(json, "reason", &out->reason);
+    jsonGetBool(json, "aborted", &out->aborted);
+    return true;
+  }
+
+  if (type == "journal") {
+    out->kind = MsgKind::Journal;
+    out->ok = true;
+    return true;
+  }
+
+  if (type == "shadow") {
+    out->kind = MsgKind::Shadow;
+    out->ok = true;
+    return true;
+  }
+
+  if (type == "pong") {
+    out->kind = MsgKind::Pong;
+    out->ok = true;
+    return true;
+  }
+
+  if (type == "error") {
+    out->kind = MsgKind::Error;
+    out->ok = false;
+    if (!jsonGetString(json, "code", &out->error) || out->error.empty()) {
+      if (!jsonGetString(json, "error", &out->error) || out->error.empty()) {
+        out->error = "gateway_error";
+      }
+    }
+    return true;
+  }
+
+  if (type == "result") {
+    out->kind = MsgKind::LegacyResult;
+    jsonGetString(json, "sourceLang", &out->sourceLang);
+    jsonGetString(json, "destLang", &out->destLang);
+    if (!jsonGetString(json, "transcript", &out->transcript) ||
+        !jsonGetString(json, "translated", &out->translated)) {
+      out->error = "malformed_result";
+      return false;
+    }
+    out->matched = !out->translated.empty();
+    out->ok = true;
+    return true;
+  }
+
+  out->error = "unsupported_type";
+  return false;
+}
+
+bool parseMessage(const std::string& json, Result* out) {
+  if (!out) return false;
+  *out = Result{};
+  ServerMsg msg;
+  if (!parseServerMessage(json, &msg)) {
+    out->error = msg.error;
     return false;
   }
-  jsonGetString(json, "sourceLang", &out->sourceLang);
-  jsonGetString(json, "destLang", &out->destLang);
-  if (!jsonGetString(json, "transcript", &out->transcript) ||
-      !jsonGetString(json, "translated", &out->translated)) {
-    out->error = "malformed_result";
-    return false;
-  }
-  out->ok = true;
+  out->ok = msg.ok;
+  out->error = msg.error;
+  out->sourceLang = msg.sourceLang;
+  out->destLang = msg.destLang;
+  out->transcript = msg.transcript;
+  out->translated = msg.translated;
+  out->turnId = msg.turnId;
+  out->ttsState = msg.ttsState;
+  out->reason = msg.reason;
+  out->matched = msg.matched;
   return true;
 }
 
+}  // namespace proto
+
+namespace proto {
+namespace {
+bool compatibleAudio(const std::string& json) {
+  // Anti jsonGet* is top-level only: isolate nested audio_params object first.
+  const size_t at = json.find("\"audio_params\"");
+  if (at == std::string::npos) return false;
+  const size_t open = json.find('{', at);
+  const size_t close = open == std::string::npos ? open : json.find('}', open);
+  if (open == std::string::npos || close == std::string::npos) return false;
+  const std::string params = json.substr(open, close - open + 1);
+  std::string format;
+  unsigned long rate = 0, channels = 0, frameMs = 0;
+  return jsonGetString(params, "format", &format) && format == "pcm16" &&
+         jsonGetUint(params, "sample_rate", &rate) && rate == 16000 &&
+         jsonGetUint(params, "channels", &channels) && channels == 1 &&
+         jsonGetUint(params, "frame_duration", &frameMs) && frameMs == 20;
+}
+unsigned numField(const std::string& json, const char* key) {
+  unsigned long v = 0;
+  return jsonGetUint(json, key, &v) ? static_cast<unsigned>(v) : 0;
+}
+}  // namespace
+
+std::string VoiceTurn::hello(const char* partner) {
+  phase = Phase::Hello; id.clear(); maxFrames = 0; target = partner ? partner : "";
+  return "{\"type\":\"hello\",\"version\":6,\"source\":\"vi\",\"target\":\"" + jsonEscape(target) +
+      "\",\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}}";
+}
+std::string VoiceTurn::start(bool reverse, const char* partner) {
+  if (phase != Phase::Ready) return {};
+  source = reverse ? partner : "vi";
+  target = reverse ? "vi" : partner;
+  id = std::to_string(++sequence);
+  phase = Phase::Listening;
+  return buildListenStart(source.c_str(), target.c_str(), id.c_str());
+}
+std::string VoiceTurn::stop(unsigned frames) {
+  if (phase != Phase::Listening || frames > maxFrames) return {};
+  phase = Phase::Stt;
+  return "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"" + id +
+      "\",\"frame_count\":" + std::to_string(frames) + "}";
+}
+std::string VoiceTurn::abort() {
+  phase = Phase::Ready;
+  return buildAbort(id.empty() ? nullptr : id.c_str());
+}
+Event VoiceTurn::receive(const std::string& json) {
+  std::string type, state, turn, lang;
+  if (!jsonGetString(json, "type", &type)) return Event::Ignore;
+  if (type == "hello" && phase == Phase::Hello) {
+    if (numField(json, "version") != 6 || !compatibleAudio(json) ||
+        !jsonGetString(json, "source", &lang) || lang != "vi" ||
+        !jsonGetString(json, "target", &lang) || lang != target) {
+      error = "incompatible_hello"; return Event::Error;
+    }
+    maxFrames = numField(json, "max_frames");
+    deadlineMs = numField(json, "turn_timeout_ms");
+    if (!maxFrames || !deadlineMs || deadlineMs >= 30000 || maxFrames > deadlineMs / 20 + 1500) {
+      maxFrames = 0; error = "invalid_limits"; return Event::Error;
+    }
+    phase = Phase::Ready; return Event::Hello;
+  }
+  if (type == "journal" || type == "shadow" || type == "pong") return Event::Ignore;
+  jsonGetString(json, "turn_id", &turn);
+  if (turn != id || phase == Phase::Ready) return Event::Ignore;
+  if (type == "error") {
+    if (!jsonGetString(json, "code", &error)) error = "gateway_error";
+    phase = Phase::Ready; return Event::Error;
+  }
+  if (turn.empty()) return Event::Ignore;
+  if (type == "stt" && phase == Phase::Stt && jsonGetString(json, "source", &lang) &&
+      lang == source && jsonGetString(json, "text", &text)) {
+    phase = text.empty() ? Phase::Tts : Phase::Translation; return Event::Stt;
+  }
+  if (type == "translation" && phase == Phase::Translation &&
+      jsonGetString(json, "source", &lang) && lang == source &&
+      jsonGetString(json, "target", &lang) && lang == target && jsonGetString(json, "text", &text)) {
+    phase = Phase::Tts; return Event::Translation;
+  }
+  if (type == "tts" && jsonGetString(json, "state", &state)) {
+    if (state == "start" && phase == Phase::Tts && !text.empty() && compatibleAudio(json) &&
+        jsonGetString(json, "target", &lang) && lang == target) {
+      phase = Phase::Playing; return Event::Play;
+    }
+    if (state == "stop" && phase == Phase::Playing) { phase = Phase::Ready; return Event::Stop; }
+    if (state == "skipped" && phase == Phase::Tts && jsonGetString(json, "reason", &error)) {
+      phase = Phase::Ready; return Event::Skip;
+    }
+  }
+  error = "unexpected_sequence"; return Event::Error;
+}
 }  // namespace proto

@@ -4,9 +4,12 @@
 #include <string>
 #include "config.h"
 #include "ws_frame.h"
+#include "ws_protocol.h"
 
 // WSS client (RFC6455) tren NetworkClientSecure voi CA ghim (setCACert + hostname verify).
-// Khong co duong tat xac thuc chung chi. Noi lai voi backoff khi Idle; giu ket noi giua cac luot.
+// Khong co duong tat xac thuc chung chi.
+// - Feed WDT va chia timeout tung chang (< WDT 15s) trong openConnection_ de khong reboot loop khi Render cold-start.
+// - Chi reset backoff reconnect sau khi nhan hello ack va phien on dinh >= kWsStableSessionMs.
 class WssClient {
  public:
   // Tra ve false neu cau hinh khong hop le (URL khong phai wss://, thieu CA, token CHANGE_ME...).
@@ -15,17 +18,21 @@ class WssClient {
   // Goi lien tuc. allowConnect=false -> chi doc/keepalive neu dang mo, khong mo moi.
   void tick(unsigned long nowMs, bool allowConnect);
   bool connected() const { return state_ == kOpen; }
+  void markHelloAcked(unsigned long nowMs) { backoff_.onHelloAck(nowMs); }
+  unsigned long currentBackoffMs() const { return backoff_.currentMs; }
   bool sendText(const char* data, size_t len);
   bool sendBinaryChunk(const uint8_t* data, size_t len);
   bool popText(std::string& out);
   size_t popBinary(uint8_t* dst, size_t cap);
   size_t binaryPending() const { return binCount_; }
+  void discardBinary();
   void closeNow(const char* reason);
   unsigned long lastActivityMs() const { return lastServerMs_; }
 
  private:
   enum ConnState { kIdle, kOpen };
   static constexpr size_t kBinBufBytes = 4096;
+  static constexpr size_t kTextQueueCap = 16;
 
   bool parseUrl_(const char* url);
   bool openConnection_(unsigned long now);
@@ -50,10 +57,10 @@ class WssClient {
   uint8_t curOpcode_ = 0;
   uint8_t pingBuf_[125] = {0};
   size_t pingLen_ = 0;
-  std::string textQ_[2];
-  int textCount_ = 0;
+  std::string textQ_[kTextQueueCap];
+  size_t textHead_ = 0, textTail_ = 0, textCount_ = 0;
   uint8_t binBuf_[kBinBufBytes] = {0};
   size_t binHead_ = 0, binTail_ = 0, binCount_ = 0;
-  unsigned long lastAttemptMs_ = 0, lastServerMs_ = 0, lastPingMs_ = 0;
-  unsigned long backoffMs_ = cfg::kWsRetryBaseMs;
+  unsigned long lastServerMs_ = 0, lastPingMs_ = 0;
+  wsproto::ReconnectBackoff backoff_;
 };

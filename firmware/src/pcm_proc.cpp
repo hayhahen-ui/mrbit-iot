@@ -18,16 +18,23 @@ size_t Ring::write(const int16_t* src, size_t n) {
   return want;
 }
 
-size_t Ring::read(int16_t* dst, size_t n) {
+size_t Ring::peek(int16_t* dst, size_t n) const {
   if (!buf_ || !dst) return 0;
-  size_t avail = count_;
-  size_t want = n < avail ? n : avail;
-  for (size_t i = 0; i < want; ++i) {
-    dst[i] = buf_[tail_ & mask_];
-    tail_ = (tail_ + 1) & mask_;
-  }
-  count_ -= want;
+  const size_t want = n < available() ? n : available();
+  for (size_t i = 0; i < want; ++i) dst[i] = buf_[(tail_ + i) & mask_];
   return want;
+}
+
+void Ring::consume(size_t n) {
+  if (n > available()) n = available();
+  tail_ = (tail_ + n) & mask_;
+  count_ -= n;
+}
+
+size_t Ring::read(int16_t* dst, size_t n) {
+  const size_t samples = peek(dst, n);
+  consume(samples);
+  return samples;
 }
 
 size_t Framer::feed(const int16_t* in, size_t n, int16_t* out, size_t outFrames) {
@@ -55,6 +62,16 @@ size_t Framer::feed(const int16_t* in, size_t n, int16_t* out, size_t outFrames)
     pos += take;
   }
   return frames;
+}
+
+bool Framer::flushPadded(int16_t* outFrame) {
+  if (!outFrame || leftover_ == 0) return false;
+  std::memcpy(outFrame, carry_, leftover_ * sizeof(int16_t));
+  if (leftover_ < kFrameSamples) {
+    std::memset(outFrame + leftover_, 0, (kFrameSamples - leftover_) * sizeof(int16_t));
+  }
+  leftover_ = 0;
+  return true;
 }
 
 }  // namespace pcm

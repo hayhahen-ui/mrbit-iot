@@ -7,8 +7,10 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const http = require('node:http');
+const { once } = require('node:events');
+const { WebSocket, WebSocketServer } = require('ws');
 const { createServer } = require('../server/gateway');
-const { pcm16ToWav } = require('../server/speech');
+const { createSpeech, pcm16ToWav } = require('../server/speech');
 
 const token = () => crypto.randomBytes(24).toString('hex');
 const setup = 'BUY XAUUSD M15 entry 2300 SL 2290 TP 2320 lot 0.1';
@@ -16,6 +18,8 @@ const hello = { type: 'hello', source: 'vi', target: 'ko' };
 const start = { type: 'listen', state: 'start' };
 const stop = { type: 'listen', state: 'stop' };
 const pcm = Buffer.alloc(640);
+const loud = Buffer.alloc(640);
+for (let i = 0; i < 320; i++) loud.writeInt16LE(Math.round(2000 * Math.sin(i / 8)), i * 2);
 
 async function service(t, { env = {}, ...options } = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'iot-'));
@@ -46,12 +50,12 @@ async function service(t, { env = {}, ...options } = {}) {
       body: body && JSON.stringify(body)
     });
   }
-  function connect(extra = {}, url = '/ws/audio') {
+  function connect(extra = {}, url = '/ws/audio', auth = headers) {
     return new Promise((resolve, reject) => {
       const nonce = crypto.randomBytes(16).toString('base64');
       const req = http.request({
         host: '127.0.0.1', port, path: url, agent: false,
-        headers: { Connection: 'Upgrade', Upgrade: 'websocket', ...headers,
+        headers: { Connection: 'Upgrade', Upgrade: 'websocket', ...auth,
           'Sec-WebSocket-Key': nonce, 'Sec-WebSocket-Version': '13', ...extra }
       });
       req.on('error', reject);
@@ -73,11 +77,13 @@ async function service(t, { env = {}, ...options } = {}) {
           data = data.subarray(n);
           return result;
         }
-        async function next() {
+        async function next(raw = false) {
           const [first, length] = await read(2);
           assert.equal(first & 0xf0, 128);
           assert.ok(length < 128);
-          const payload = await read(length === 126 ? (await read(2)).readUInt16BE() : length);
+          const extra = length === 126 ? await read(2) : Buffer.alloc(0);
+          const payload = await read(length === 126 ? extra.readUInt16BE() : length);
+          if (raw) return Buffer.concat([Buffer.from([first, length]), extra, payload]);
           if (first === 129) return JSON.parse(payload);
           if (first === 130) return payload;
           return { op: first & 15, payload };
@@ -110,6 +116,86 @@ async function open(s, languages = hello) {
   assert.deepEqual(ack.audio_params, { format: 'pcm16', channels: 1, sample_rate: 16000, frame_duration: 20 });
   return ws;
 }
+
+test('Firmware C++ masked PTT, Vietnamese/Korean responses, playback and abort', { timeout: 15000 }, async t => {
+  const { execFileSync, spawn } = require('node:child_process');
+  const liveEdge = process.env.TEST_EDGE_LIVE === '1';
+  const edge = createSpeech({ env: { TTS_PROVIDER: 'edge' } });
+  let block = false;
+  let asrMode = 'speech';
+  let cancelled;
+  const aborted = new Promise(resolve => { cancelled = resolve; });
+  const s = await service(t, {
+    env: { ASR_TIMEOUT_MS: 300 },
+    asr: ({ lang, pcmBuffer }) => {
+      const expected = Buffer.alloc(1280);
+      expected.fill(lang === 'vi' ? 1 : 2, 0, 642);
+      assert.deepEqual(pcmBuffer, expected);
+      if (asrMode === 'silent') return '';
+      if (asrMode === 'timeout') return new Promise(() => {});
+      return lang === 'vi' ? 'xin chào' : '안녕하세요';
+    },
+    tts: ({ signal, text, lang }) => {
+      if (!block && liveEdge) return edge.synthesize(text, lang, signal);
+      if (!block) return Buffer.alloc(640, 3);
+      signal.addEventListener('abort', cancelled, { once: true });
+      return new Promise(() => {});
+    }
+  });
+  const exe = path.join(path.dirname(s.file), 'voice_peer');
+  execFileSync('g++', ['-std=c++17', '-Ifirmware/include', 'firmware/test/voice_peer.cpp',
+    'firmware/src/protocol.cpp', 'firmware/src/ws_frame.cpp', 'firmware/src/pcm_proc.cpp', '-o', exe]);
+  const peer = spawn(exe);
+  t.after(() => peer.kill());
+  const lines = require('node:readline').createInterface({ input: peer.stdout })[Symbol.asyncIterator]();
+  const ws = await s.connect({}, '/ws/audio', { 'X-Device-Id': 'board', Authorization: 'Bearer ' + s.key });
+  const forward = async () => ws.raw(Buffer.from((await lines.next()).value, 'hex'));
+  async function check(event) {
+    const message = await ws.next(true);
+    peer.stdin.write('receive\n');
+    peer.stdin.write(message);
+    const received = (await lines.next()).value;
+    if (event) assert.equal(received, event);
+    return { received, payload: message.subarray(message[1] === 126 ? 4 : 2) };
+  }
+  await forward();
+  await check('hello');
+  for (const direction of ['forward', 'reverse', 'forward']) {
+    peer.stdin.write(direction + '\n');
+    for (let i = 0; i < 4; i++) await forward();
+    await check('stt');
+    await check('translation');
+    if (block) {
+      peer.stdin.write('abort\n');
+      await forward();
+      await aborted;
+      await check('ignore');
+    } else {
+      await check('play');
+      let audible = false;
+      for (;;) {
+        const { received, payload } = await check();
+        if (received === 'stop') break;
+        assert.equal(received, 'pcm');
+        if (!liveEdge) assert.deepEqual(payload, Buffer.alloc(640, 3));
+        audible ||= payload.some(Boolean);
+      }
+      assert.ok(audible);
+    }
+    block = direction === 'reverse';
+  }
+  asrMode = 'silent';
+  peer.stdin.write('forward\n');
+  for (let i = 0; i < 4; i++) await forward();
+  await check('stt');
+  await check('skip');
+  asrMode = 'timeout';
+  peer.stdin.write('reverse\n');
+  for (let i = 0; i < 4; i++) await forward();
+  const { payload } = await check('error');
+  assert.equal(JSON.parse(payload.toString()).code, 'asr_timeout');
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 200 / 60000);
+});
 
 test('Device endpoints fail closed even outside production, health and languages stay public', async t => {
   const s = await service(t, { env: { DEVICE_TOKENS: '' } });
@@ -297,6 +383,11 @@ test('Abort during ASR suppresses stale results and prevents overlapping turns',
   finish('xin chào');
   ws.send({ type: 'ping' });
   assert.equal((await ws.next()).type, 'pong');
+  // Pong does not wait for the ASR journal write. The journal read queues
+  // behind it, so the temporary directory can be removed after the response.
+  const usage = await s.request('/journal');
+  assert.equal(usage.status, 200);
+  assert.equal((await usage.json()).asrMinutes, 20 / 60000);
 });
 
 test('WS auto and explicit journal use the same shadow-only store as HTTP', async t => {
@@ -308,6 +399,7 @@ test('WS auto and explicit journal use the same shadow-only store as HTTP', asyn
   const journal = await ws.next();
   assert.equal(journal.type, 'journal');
   assert.equal(journal.auto, true);
+  assert.equal(journal.entry.asrMinutes, 20 / 60000);
   const shadow = await ws.next();
   assert.equal(shadow.executed, false);
   assert.equal(shadow.shadow, true);
@@ -316,6 +408,7 @@ test('WS auto and explicit journal use the same shadow-only store as HTTP', asyn
   assert.equal((await ws.next()).executed, false);
   const list = await (await s.request('/journal')).json();
   assert.equal(list.count, 2);
+  assert.equal(list.asrMinutes, 20 / 60000);
   for (const row of list.entries) {
     assert.equal(row.mode, 'shadow');
     assert.equal(row.executed, false);
@@ -323,6 +416,495 @@ test('WS auto and explicit journal use the same shadow-only store as HTTP', asyn
     assert.equal(row.symbol, 'XAUUSD');
     assert.equal(row.rr, 2);
   }
+});
+
+async function deepgramServer(t) {
+  const server = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(server, 'listening');
+  t.after(() => {
+    for (const socket of server.clients) socket.terminate();
+    return new Promise(resolve => server.close(resolve));
+  });
+  return { server, Socket: class extends WebSocket {
+    constructor(url, options) {
+      const upstream = new URL(url);
+      assert.equal(upstream.origin, 'wss://api.deepgram.com');
+      super('ws://127.0.0.1:' + server.address().port + upstream.pathname + upstream.search, options);
+    }
+  } };
+}
+
+test('Deepgram streams before stop, keeps finals in order and changes language per direction', async t => {
+  const { server, Socket } = await deepgramServer(t);
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'test-deepgram' }, deepgramSocket: Socket
+  });
+  const ws = await open(s);
+  const transcript = (socket, text, is_final) =>
+    socket.send(JSON.stringify({ type: 'Results', is_final, start: text === 'phrase' ? 0.02 : 0,
+      duration: 0.02, channel: { alternatives: [{ transcript: text }] } }));
+  for (const [source, target] of [['vi', 'ko'], ['ko', 'vi']]) {
+    const connection = once(server, 'connection');
+    ws.send({ ...start, source, target }, pcm);
+    const [socket, req] = await connection;
+    const url = new URL(req.url, 'http://localhost');
+    assert.equal(url.pathname, '/v1/listen');
+    assert.deepEqual(Object.fromEntries(url.searchParams), {
+      model: 'nova-3', language: source, encoding: 'linear16', sample_rate: '16000', channels: '1',
+      endpointing: 'false', interim_results: 'false'
+    });
+    assert.equal(req.headers.authorization, 'Token test-deepgram');
+    assert.deepEqual(await once(socket, 'message'), [pcm, true]);
+    transcript(socket, 'discard interim', false);
+    transcript(socket, 'unknown', true);
+    const flush = new Promise(resolve => {
+      const received = [];
+      socket.on('message', (data, binary) => {
+        received.push([data, binary]);
+        if (!binary) resolve(received);
+      });
+    });
+    ws.send(pcm, stop);
+    assert.deepEqual(await flush, [[pcm, true], [Buffer.from('{"type":"CloseStream"}'), false]]);
+    transcript(socket, 'phrase', true);
+    socket.send(JSON.stringify({ type: 'Metadata', duration: 0.04 }));
+    const stt = await ws.next();
+    assert.equal(stt.source, source);
+    assert.equal(stt.text, 'unknown phrase');
+    assert.equal((await ws.next()).type, 'translation');
+    assert.equal((await ws.next()).state, 'skipped');
+  }
+  await s.restart();
+  const list = await (await s.request('/journal')).json();
+  assert.equal(list.count, 0);
+  assert.equal(list.asrMinutes, 80 / 60000);
+});
+
+test('Deepgram failure falls back to Groq with the entire turn as a language-specific WAV', async t => {
+  const pcm = loud;
+  const { server, Socket } = await deepgramServer(t);
+  server.on('connection', socket => socket.close(1011));
+  let calls = 0;
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'test-deepgram', GROQ_API_KEY: 'test-groq' },
+    deepgramSocket: Socket,
+    fetchImpl: async (url, { headers, body }) => {
+      assert.equal(url, 'https://api.groq.com/openai/v1/audio/transcriptions');
+      assert.equal(headers.Authorization, 'Bearer test-groq');
+      assert.equal(body.get('model'), 'whisper-large-v3-turbo');
+      assert.equal(body.get('language'), 'zh');
+      assert.deepEqual(Buffer.from(await body.get('file').arrayBuffer()), pcm16ToWav(Buffer.concat([pcm, pcm])));
+      calls++;
+      return Response.json({ text: 'unknown phrase' });
+    }
+  });
+  const ws = await open(s);
+  ws.send({ ...start, source: 'zh', target: 'vi' }, pcm, pcm, stop);
+  assert.equal((await ws.next()).text, 'unknown phrase');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
+test('Real WebSocket reconnect replays the whole recording and discards old finals', { timeout: 5000 }, async t => {
+  const { server, Socket } = await deepgramServer(t);
+  const s = await service(t, { env: deepgramEnv, deepgramSocket: Socket });
+  const ws = await open(s);
+  const first = once(server, 'connection');
+  ws.send(start, loud);
+  const [old] = await first;
+  assert.deepEqual(await once(old, 'message'), [loud, true]);
+  const final = (text, duration) => JSON.stringify({
+    type: 'Results', is_final: true, start: 0, duration, channel: { alternatives: [{ transcript: text }] }
+  });
+  old.send(final('stale', 0.02));
+  const second = once(server, 'connection');
+  old.close(1011);
+  const [fresh] = await second;
+  assert.deepEqual(await once(fresh, 'message'), [loud, true]);
+  const frames = [];
+  fresh.on('message', (data, binary) => {
+    if (binary) return frames.push(data);
+    assert.equal(JSON.parse(data).type, 'CloseStream');
+    fresh.send(final('xin chào', 0.04));
+    fresh.send(JSON.stringify({ type: 'Metadata', duration: 0.04 }));
+  });
+  ws.send(pcm, stop);
+  assert.equal((await ws.next()).text, 'xin chào');
+  assert.deepEqual(frames, [pcm]);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
+test('Aborted Deepgram turn closes upstream, records streamed minutes and never falls back', async t => {
+  const { server, Socket } = await deepgramServer(t);
+  let calls = 0;
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'test-deepgram', GROQ_API_KEY: 'test-groq' },
+    deepgramSocket: Socket, fetchImpl: async () => { calls++; throw new Error('unexpected fallback'); }
+  });
+  const ws = await open(s);
+  const connection = once(server, 'connection');
+  ws.send(start, pcm);
+  const [socket] = await connection;
+  await once(socket, 'message');
+  const closed = once(socket, 'close');
+  ws.send({ type: 'abort' });
+  assert.equal((await ws.next()).state, 'stop');
+  await closed;
+  assert.equal(calls, 0);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 20 / 60000);
+});
+
+test('Edge selects all five voices, resamples PCM, and caches repeated text per voice', async () => {
+  const calls = [];
+  const speech = createSpeech({
+    env: { TTS_PROVIDER: 'edge' },
+    edgeRender: (text, voice) => { calls.push([text, voice]); return Buffer.alloc(960, 17); }
+  });
+  assert.equal(speech.status.ttsConfigured, true);
+  const signal = new AbortController().signal;
+  for (const lang of ['vi', 'ko', 'en', 'zh', 'ru']) {
+    const out = await speech.synthesize('repeat', lang, signal);
+    assert.deepEqual(out, Buffer.alloc(640, 17));
+    assert.strictEqual(await speech.synthesize('repeat', lang, signal), out);
+  }
+  assert.deepEqual(calls.map(([, voice]) => voice), [
+    'vi-VN-HoaiMyNeural', 'ko-KR-SunHiNeural', 'en-US-JennyNeural', 'zh-CN-XiaoxiaoNeural', 'ru-RU-SvetlanaNeural'
+  ]);
+});
+
+const deepgramEnv = { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'fixture', GROQ_API_KEY: 'backup' };
+
+test('Missing, blank, malformed and throwing Deepgram configurations isolate connections', async t => {
+  for (const key of [undefined, '', '  ', 'bad\nkey', 'wrong']) {
+    let attempts = 0;
+    const s = await service(t, {
+      env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: key },
+      deepgramSocket: class { constructor() { attempts++; throw new Error('constructor'); } }
+    });
+    const ws = await open(s);
+    const other = await open(s);
+    ws.send(start, loud);
+    if (key !== 'wrong') ws.send(stop);
+    assert.equal((await ws.next()).code, key === 'wrong' ? 'asr_failed' : 'asr_not_configured');
+    assert.equal(attempts, key === 'wrong' ? 1 : 0);
+    other.send({ type: 'ping' });
+    assert.equal((await other.next()).type, 'pong');
+  }
+});
+
+for (const failure of ['missing metadata', 'wrong duration', 'missing final', 'deepgram timeout', 'bad frames']) {
+  test('Deepgram ' + failure + ' with local upstream', async t => {
+    const { server, Socket } = await deepgramServer(t);
+    let calls = 0;
+    const s = await service(t, {
+      env: { ...deepgramEnv, DEEPGRAM_TIMEOUT_MS: 300 },
+      deepgramSocket: Socket,
+      fetchImpl: async (_, { body }) => {
+        calls++;
+        const wav = Buffer.from(await body.get('file').arrayBuffer());
+        assert.deepEqual(wav, pcm16ToWav(Buffer.concat([loud, pcm])));
+        return Response.json({ text: 'backup' });
+      }
+    });
+    const ws = await open(s);
+    const connection = once(server, 'connection');
+    ws.send(start, loud);
+    const [socket] = await connection;
+    await once(socket, 'message');
+    const closed = once(socket, 'close');
+    socket.on('message', (_, binary) => {
+      if (binary) return;
+      socket.send('{');
+      socket.send('null');
+      socket.send('{"type":"Results","is_final":true}');
+      socket.send(JSON.stringify({ type: 'Results', is_final: true, start: 0,
+        duration: failure === 'missing final' ? 0.02 : 0.04,
+        channel: { alternatives: [{ transcript: 'primary' }] } }));
+      if (failure === 'missing metadata') socket.close(1000);
+      else if (failure !== 'deepgram timeout') {
+        socket.send(JSON.stringify({ type: 'Metadata', duration: failure === 'wrong duration' ? 1 : 0.04 }));
+      }
+    });
+    ws.send(pcm, stop);
+    const primary = failure === 'bad frames';
+    assert.equal((await ws.next()).text, primary ? 'primary' : 'backup');
+    await closed;
+    assert.equal(calls, primary ? 0 : 1);
+    assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+  });
+}
+
+test('Deepgram HTTP 401 during upgrade leaves Gateway responsive', async t => {
+  const api = http.createServer();
+  api.on('upgrade', (_, socket) => socket.end('HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n'));
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(() => api.close());
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'incorrect' },
+    deepgramSocket: class extends WebSocket {
+      constructor(_, options) { super('ws://127.0.0.1:' + api.address().port, options); }
+    }
+  });
+  const ws = await open(s);
+  ws.send(start, loud, stop);
+  assert.equal((await ws.next()).code, 'asr_failed');
+  ws.send({ type: 'ping' });
+  assert.equal((await ws.next()).type, 'pong');
+});
+
+test('Abort closes a real pending translation HTTP request', { timeout: 5000 }, async t => {
+  const api = http.createServer();
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(() => api.close());
+  const s = await service(t, {
+    env: { TRANSLATE_PROVIDER: 'libre', TRANSLATE_API_URL: 'http://127.0.0.1:' + api.address().port },
+    fetchImpl: fetch, asr: () => 'xin chào'
+  });
+  const ws = await open(s);
+  const pending = once(api, 'request');
+  ws.send(start, loud, stop);
+  assert.equal((await ws.next()).type, 'stt');
+  const [request, response] = await pending;
+  request.resume();
+  const closed = once(response, 'close');
+  ws.send({ type: 'abort' });
+  assert.equal((await ws.next()).state, 'stop');
+  await closed;
+  assert.equal(response.writableEnded, false);
+});
+
+test('Silent turns skip Groq even on failed Deepgram startup', async t => {
+  let requests = 0;
+  const s = await service(t, {
+    env: deepgramEnv, deepgramSocket: class { constructor() { throw new Error(); } },
+    fetchImpl: async () => { requests++; }
+  });
+  const ws = await open(s);
+  ws.send(start, pcm, Buffer.alloc(640, 1), stop);
+  assert.equal((await ws.next()).text, '');
+  assert.equal((await ws.next()).reason, 'empty_transcript');
+  assert.equal(requests, 0);
+});
+
+test('Groq timeout closes the HTTP socket during a partial response, then accepts a new turn', { timeout: 5000 }, async t => {
+  const api = http.createServer();
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(() => api.close());
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'groq', GROQ_API_KEY: 'fixture', ASR_TIMEOUT_MS: 400 },
+    fetchImpl: (_, init) => fetch('http://127.0.0.1:' + api.address().port, init)
+  });
+  const ws = await open(s);
+  const pending = once(api, 'request');
+  ws.send({ ...start, turn_id: 'slow' }, loud, stop);
+  const [req, res] = await pending;
+  req.resume();
+  const closed = once(res, 'close');
+  res.write('{"text":"incomplete');
+  assert.equal((await ws.next()).code, 'groq_timeout');
+  await closed;
+  assert.equal(res.writableEnded, false);
+  api.once('request', (request, response) => {
+    request.resume();
+    response.end('{"text":"xin chào"}');
+  });
+  ws.send({ ...start, turn_id: 'fresh' }, loud, stop);
+  const result = await ws.next();
+  assert.equal(result.turn_id, 'fresh');
+  assert.equal(result.text, 'xin chào');
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
+test('Streaming quota rejection records the received frame once before disconnect', async t => {
+  let attempts = 0;
+  const s = await service(t, {
+    env: { ...deepgramEnv, TRANSLATE_RATE_LIMIT_MAX: 1 },
+    deepgramSocket: class { constructor() { attempts++; throw new Error('unexpected'); } }
+  });
+  const ws = await open(s);
+  assert.equal((await s.request('/translate', { text: 'xin chào', source: 'vi', target: 'ko' })).status, 200);
+  ws.send({ ...start, turn_id: 'limited' }, loud);
+  assert.equal((await ws.next()).status, 429);
+  assert.equal(attempts, 0);
+  await s.restart();
+  const row = JSON.parse(await fs.readFile(s.file + '.asr.jsonl', 'utf8'));
+  assert.equal(row.turnId, 'limited');
+  assert.equal(row.durationMs, 20);
+});
+
+test('Groq HTTP 429 on local server is terminal and counted once', async t => {
+  let calls = 0;
+  const api = http.createServer((req, res) => {
+    calls++;
+    req.resume();
+    res.writeHead(429).end();
+  });
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(() => api.close());
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'groq', GROQ_API_KEY: 'test' },
+    fetchImpl: (_, init) => fetch('http://127.0.0.1:' + api.address().port, init)
+  });
+  const ws = await open(s);
+  ws.send(start, loud, stop);
+  assert.equal((await ws.next()).code, 'asr_failed');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 20 / 60000);
+});
+
+for (const stage of ['groq', 'translation', 'tts', 'turn']) {
+  test(stage + ' timeout aborts upstream and ignores a late result', async t => {
+    let signal, release;
+    const delayed = args => {
+      signal = args.signal;
+      return new Promise(resolve => { release = resolve; });
+    };
+    const env = {
+      groq: { ASR_PROVIDER: 'groq', GROQ_API_KEY: 'test', ASR_TIMEOUT_MS: 60 },
+      translation: { TRANSLATE_PROVIDER: 'libre', TRANSLATE_API_URL: 'https://fixture.invalid', WS_TRANSLATE_MS: 60 },
+      tts: { WS_TTS_MS: 60 },
+      turn: { WS_TURN_DEADLINE_MS: 150 }
+    }[stage];
+    const s = await service(t, {
+      env, asr: stage === 'groq' ? undefined : stage === 'turn' ? delayed : () => 'xin chào',
+      tts: delayed, fetchImpl: (_, init) => delayed(init)
+    });
+    const ws = await open(s);
+    ws.send({ ...start, turn_id: 'old' }, loud, stop);
+    if (stage === 'translation' || stage === 'tts') assert.equal((await ws.next()).type, 'stt');
+    if (stage === 'tts') assert.equal((await ws.next()).type, 'translation');
+    const last = await ws.next();
+    assert.equal(last.code || last.reason, stage + '_timeout');
+    assert.equal(signal.aborted, true);
+    ws.send({ ...start, turn_id: 'next' }, { type: 'ping' });
+    assert.equal((await ws.next()).turn_id, 'next');
+    release(stage === 'turn' ? 'late' : stage === 'tts' ? loud : Response.json({ text: 'late' }));
+    await new Promise(resolve => setImmediate(resolve));
+    ws.send({ type: 'abort', turn_id: 'old' }, { type: 'ping' });
+    assert.equal((await ws.next()).code, 'stale_turn');
+    assert.equal((await ws.next()).type, 'pong');
+  });
+}
+
+test('Edge retries (Anti 3 attempts) and leaves translated text available on failure', async t => {
+  let attempts = 0;
+  const s = await service(t, {
+    env: { TTS_PROVIDER: 'edge' }, asr: () => 'xin chào',
+    edgeRender: async () => { attempts++; throw new Error('offline'); }
+  });
+  const ws = await open(s);
+  ws.send(start, loud, stop);
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).translatedText, '안녕하세요');
+  const last = await ws.next();
+  assert.equal(last.state, 'skipped');
+  assert.equal(last.reason, 'tts_failed');
+  assert.equal(attempts, 3);
+});
+
+test('Shutdown drains recording, disconnected firmware and active ASR exactly once', async t => {
+  let signal, ready;
+  const entered = new Promise(resolve => { ready = resolve; });
+  const s = await service(t, { asr: args => {
+    signal = args.signal;
+    ready();
+    return new Promise(() => {});
+  } });
+  const ws = await open(s);
+  const active = await open(s);
+  const dropped = await open(s);
+  dropped.send(start, loud);
+  dropped.raw(frame(Buffer.from([3, 232]), 8));
+  assert.equal((await dropped.next()).op, 8);
+  ws.send(start, loud, loud, { type: 'ping' });
+  assert.equal((await ws.next()).type, 'pong');
+  active.send(start, loud, stop);
+  await entered;
+  await s.restart();
+  assert.equal(signal.aborted, true);
+  const rows = (await fs.readFile(s.file + '.asr.jsonl', 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(rows.map(row => row.durationMs).sort(), [20, 20, 40]);
+  assert.equal(new Set(rows.map(row => row.turnId)).size, 3);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 80 / 60000);
+});
+
+test('ASR storage failure is visible in health and the active turn', async t => {
+  const s = await service(t, { asr: () => 'xin chào' });
+  await fs.mkdir(s.file + '.asr.jsonl');
+  const ws = await open(s);
+  ws.send(start, loud, stop);
+  assert.equal((await ws.next()).code, 'journal_unavailable');
+  const health = await (await s.request('/healthz')).json();
+  assert.equal(health.journalStorageError, true);
+  assert.equal(health.asrJournalFailures, 1);
+});
+
+test('Firmware v6 requires IDs and rejects stale controls without ending the active recording', async t => {
+  const s = await service(t, { asr: () => '' });
+  const ws = await open(s, { ...hello, version: 6 });
+  ws.send(start, { ...start, turn_id: 'a' }, loud, stop, { type: 'abort' },
+    { type: 'abort', turn_id: 'previous' }, { ...stop, turn_id: 'a', frame_count: 1 });
+  for (const code of ['invalid_turn_id', 'stale_turn', 'stale_turn', 'stale_turn']) {
+    assert.equal((await ws.next()).code, code);
+  }
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send({ ...start, turn_id: 'a' }, { ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'b' });
+  assert.equal((await ws.next()).code, 'invalid_turn_id');
+  assert.equal((await ws.next()).code, 'frame_count_mismatch');
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
+test('PTT accepts exactly max_frames and detects missing device audio', async t => {
+  const s = await service(t, { env: { WS_MAX_AUDIO_SECONDS: 1 }, asr: () => '' });
+  const ws = await s.connect();
+  ws.send(hello);
+  const ack = await ws.next();
+  assert.equal(ack.max_frames, 50);
+  assert.equal(ack.turn_timeout_ms, 25000); // Anti 25s margin under firmware 30s
+  ws.send(start, ...Array(50).fill(loud), { ...stop, frame_count: 50 });
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send(start, loud, { ...stop, frame_count: 2 });
+  assert.equal((await ws.next()).code, 'frame_count_mismatch');
+});
+
+test('Deepgram backoff replays PCM, KeepAlive, breaker and bufferedAmount cutoff', { timeout: 3000 }, async () => {
+  const { createDeepgram } = require('../server/deepgram');
+  const { EventEmitter } = require('node:events');
+  const clients = [];
+  const events = new EventEmitter();
+  class Socket extends EventEmitter {
+    constructor() {
+      super();
+      clients.push(this);
+      this.readyState = WebSocket.OPEN;
+      this.bufferedAmount = 0;
+      setImmediate(() => this.emit('open'));
+    }
+    send(data) { events.emit('sent', data); }
+    terminate() { this.closed = true; }
+  }
+  const dg = createDeepgram(Socket, 25);
+  const stream = dg.open('test', 'vi', 1000);
+  await once(clients[0], 'open');
+  stream.send(loud);
+  assert.deepEqual(await once(events, 'sent'), ['{"type":"KeepAlive"}']);
+  for (let i = 0; i < 2; i++) {
+    const before = Date.now();
+    clients[i].emit('close');
+    assert.deepEqual(await once(events, 'sent'), [loud]);
+    assert.ok(Date.now() - before >= 90 * (i + 1));
+  }
+  clients[2].bufferedAmount = 131072;
+  stream.send(loud);
+  assert.ok(clients[2].closed);
+  assert.equal(await stream.finish(new AbortController().signal), null);
+  assert.throws(() => dg.open('test', 'ko', 1000), /unavailable/);
 });
 
 test('GET and POST journal require credentials, enforce device scope and validate JSON', async t => {

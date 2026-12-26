@@ -8,7 +8,8 @@
 namespace wsframe {
 enum Opcode : uint8_t { kContinuation = 0, kText = 1, kBinary = 2, kClose = 8, kPing = 9, kPong = 10 };
 
-constexpr size_t kMaxTextPayload = 4096;  // khop MAX_WS_TEXT_BYTES cua gateway
+// Translation includes both text and translatedText. Allow UTF-8 and JSON escaping.
+constexpr size_t kMaxTextPayload = 32768;
 
 std::string base64Encode(const uint8_t* data, size_t n);
 void sha1(const uint8_t* data, size_t len, uint8_t out[20]);

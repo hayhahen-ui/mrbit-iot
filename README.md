@@ -1,10 +1,11 @@
 # mrbit-iot-gateway (v6.0.0)
 
-Gateway dịch văn bản 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga) + hội thoại 2 chiều tự động + nghe lại từng bong bóng + tự chọn model mạnh nhất River/FreeModel + tự nhận diện thiết bị và cấp gói nạp WiFi/SIM/eSIM, không phụ thuộc gói ngoài (Node.js >= 18), phục vụ MRBIT IoT.
+Gateway dịch văn bản và giọng nói 5 ngôn ngữ (Việt, Hàn, Anh, Trung, Nga), hỗ trợ hội thoại 2 chiều, chọn model River/FreeModel và cấp gói nạp WiFi/SIM/eSIM cho MRBIT IoT. Hỗ trợ Node.js 22.x và 24.x. Test host cần g++ C++17.
 
 ## Chạy và kiểm thử
 
 ```bash
+npm ci
 npm start                 # node server/gateway.js, mặc định cổng 8080
 npm test                  # node --test, toàn bộ test trong test/
 npm run detect -- --ua "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
@@ -15,7 +16,7 @@ npm run claim -- --ua "MRBIT-IoT/1.0" --json
 
 ## ESP32, WSS và nhật ký shadow
 
-Dùng `npm start` để chạy `server/gateway.js`. Xem [firmware/README.md](firmware/README.md) để build, nạp bo và thiết lập NVS. Mã Node dùng các module có sẵn. Cấu hình trong `.env.example` là danh sách biến, cần đưa giá trị vào môi trường tiến trình khi chạy.
+Dùng `npm start` để chạy `server/gateway.js`. Xem [firmware/README.md](firmware/README.md) để build, nạp bo và thiết lập NVS. Đưa các giá trị trong `.env.example` vào môi trường tiến trình khi chạy.
 
 ### Kết nối thiết bị
 
@@ -30,16 +31,22 @@ Dùng `npm start` để chạy `server/gateway.js`. Xem [firmware/README.md](fir
 Gửi từng đối tượng dưới đây trong **một message text riêng**. Chờ phản hồi hello trước khi bắt đầu. Giữa start và stop, gửi từng message binary **640 byte** PCM16 signed little-endian mono, 16.000 Hz, 320 mẫu mỗi 20 ms, không có header WAV.
 
 ```json
-{"type":"hello","source":"vi","target":"ko","audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
-{"type":"listen","state":"start","source":"vi","target":"ko"}
-{"type":"listen","state":"stop"}
+{"type":"hello","version":6,"source":"vi","target":"ko","audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
+{"type":"listen","state":"start","turn_id":"1","source":"vi","target":"ko"}
+{"type":"listen","state":"stop","turn_id":"1","frame_count":50}
 ```
 
-- Hello trả `session_id`, `audio_params` và `max_frames`. Giữ một lượt tại một thời điểm. Đảo `source` và `target` ở start kế tiếp. Gửi `{"type":"abort"}` để hủy lượt, ngắt phát và bỏ kết quả trễ. Các mã `vi/ko/en/zh/ru` được chuẩn hóa ở `server/languages.js`.
+- Hello trả `session_id`, `audio_params`, `turn_timeout_ms` và `max_frames`. Giữ một lượt tại một thời điểm. Đảo `source` và `target` ở start kế tiếp. Gửi `{"type":"abort","turn_id":"1"}` để hủy. Mỗi lượt có ID chuỗi riêng trong phiên. Ví dụ trên gửi 50 khung. Firmware dùng đúng số khung đã gửi.
 - Thứ tự phản hồi là `stt`, `translation`, rồi `tts` state `start`, các khung binary, `tts` state `stop`. Khung cuối đệm 0. Nếu trượt từ điển, trả nguyên văn hoặc thiếu TTS, server gửi `tts` state `skipped` và không phát âm thanh. Khi lỗi đọc `error.code`. Khi thiếu ASR, mã là `asr_not_configured`.
-- Gateway gom PCM trong RAM cho API nhận dạng theo lượt. Mặc định 55 giây, `WS_MAX_AUDIO_SECONDS` 1–60, giới hạn bản chép lời 2.000 ký tự UTF-16. Vượt giới hạn khung hoặc sai kích thước sẽ bỏ cả lượt và báo lỗi. Điều này chỉ áp dụng cho kênh thiết bị, không đổi chế độ nghe liên tục trên web.
+- Gateway đặt `WS_MAX_AUDIO_SECONDS` từ 1 tới 15 giây, mặc định 15. Firmware tự gửi stop tại max_frames hoặc khi hết thời gian thu. Gateway chấp nhận đúng giới hạn, từ chối khung thừa hoặc sai kích thước và chờ tối đa thêm 1 giây cho stop. Giới hạn bản chép lời 2.000 ký tự UTF-16.
+- Hạn toàn lượt 29 giây tính từ start, gồm thu và phát. Deepgram chờ tối đa 2,5 giây sau stop, ASR dự phòng 5,5 giây, dịch 6,5 giây và tổng hợp 6,5 giây. Hạn toàn lượt luôn ưu tiên. Edge chạy trong worker, thử tối đa hai lần, mỗi lần 3 giây. Khi thất bại thiết bị giữ bản dịch và nhận tts.skipped.
+- Deepgram tắt endpointing, KeepAlive mỗi 4 giây, thử nối lại sau 100/200 ms trong lúc thu nếu có thể phát lại toàn bộ trong 128 KiB. Khi hàng đợi vượt mức này, chuyển sang WAV đầy đủ. Ba lỗi liên tiếp ngắt thử kết nối 15 giây. Chỉ dùng các đoạn final liên tục tới Metadata khớp thời lượng PCM (sai số 1 ms). Lọc im lặng trước Groq theo biên độ, có thể nhầm tiếng ồn với lời nói.
+- Journal tính thời lượng PCM hợp lệ nhận tại Gateway một lần mỗi lượt, gồm lượt hủy. Theo dõi `asrJournalFailures` và `journalStorageError` qua healthz. SIGTERM/SIGINT hủy lượt và đợi ghi đĩa.
 - Đặt `TRANSLATE_PROVIDER=auto` cùng cấu hình River và FreeModel của v5 để dùng chung model registry, cooldown, timeout và quota. Khi không bật cloud, từ điển Việt–Hàn vẫn có hiệu lực. `matched:false` luôn bỏ qua tổng hợp tiếng, trường bản dịch để trống.
-- ASR và TTS chọn riêng `none` (mặc định), `openai` hoặc `google`. OpenAI dùng `OPENAI_API_KEY` trong header Bearer, gửi WAV khi nhận dạng, đổi PCM 24 kHz về 16 kHz khi đọc. Google dùng `GOOGLE_SPEECH_API_KEY` và `GOOGLE_TTS_API_KEY` (mặc định dùng khóa Speech) trong X-Goog-Api-Key, yêu cầu LINEAR16, kiểm tra và bóc RIFF. Không chuyển tiếp redirect. Mặc định timeout 20 giây cho mỗi yêu cầu speech. Chỉ bật khi được phép gửi giọng nói hoặc văn bản tới nhà cung cấp. Giọng phát là giọng tổng hợp.
+- Đặt `ASR_PROVIDER=deepgram` và `DEEPGRAM_API_KEY` để stream PCM lên Nova-3 từ khung đầu tiên của lượt. Mỗi lượt dùng đúng một mã nguồn `vi/ko/en/zh/ru` theo `listen.start`. Đặt thêm `GROQ_API_KEY` để gửi WAV của lượt sang Groq Whisper Large V3 Turbo khi Deepgram lỗi hoặc trả transcript rỗng. Có thể chạy Groq trực tiếp với `ASR_PROVIDER=groq`.
+- Đặt `TTS_PROVIDER=edge` để dùng Edge TTS không cần khóa. Các giọng là HoaiMy (vi), SunHi (ko), Jenny (en), Xiaoxiao (zh) và Svetlana (ru). Gateway giải mã về PCM16 mono 16 kHz và lưu tối đa 128 cặp câu và giọng trong cache RAM 8 MiB.
+- `none` vẫn là mặc định khi không có cấu hình speech. Có thể chọn `openai` hoặc `google` cho ASR/TTS với các khóa tương ứng trong `.env.example`. `SPEECH_TIMEOUT_MS` mặc định 20 giây cho mỗi yêu cầu hoặc bước hoàn tất stream. Chỉ bật khi được phép gửi giọng nói hoặc văn bản tới nhà cung cấp.
+- Blueprint Render đặt sẵn hai provider. Với dịch vụ Render hiện có, kiểm tra build command `npm ci --omit=dev` và đặt các biến provider cùng khóa ASR trong Dashboard. `asrConfigured` và `ttsConfigured` báo trạng thái cấu hình.
 
 ### Nhật ký Trade/MT5
 
@@ -47,9 +54,10 @@ Gửi từng đối tượng dưới đây trong **một message text riêng**. 
 - Có thể gửi `{"type":"journal","text":"..."}` trong phiên đã hello. Kênh giọng nói tự ghi nếu lời gốc hoặc bản dịch có dấu hiệu giao dịch theo `server/trade.js`. Lượt khớp trả thêm `journal` và `shadow`. Không có đường gọi lệnh đặt giao dịch. Kết quả luôn có `executed:false`, kể cả khi NN trả kết quả trái ngược.
 - Đánh giá mặc định dùng heuristic và tóm tắt bằng mẫu. Tùy chọn `NN_SHADOW_URL` HTTPS nhận features, khóa ở header. `LLM_PROVIDER=openai` gửi nội dung nhật ký tới OpenAI để tóm tắt. Không bật khi chưa có phép xử lý dữ liệu đó.
 - `JOURNAL_FILE` mặc định `data/journal.jsonl`. Dùng một tiến trình ghi trên một volume có lưu bền. Trên Render cần gắn persistent disk và đặt đường dẫn trỏ vào đó. File hệ thống tạm có thể mất sau khi thay instance. Dữ liệu là JSONL rõ, giới hạn quyền đọc và sao lưu cả tệp chính lẫn thư mục `.archive/` cạnh tệp.
+- `<JOURNAL_FILE>.asr.jsonl` và kho lưu trữ bên cạnh ghi thời lượng PCM theo lượt, kể cả lượt không có giao dịch hoặc đã stream rồi hủy. Mỗi khung hợp lệ tính 20 ms, một lần cho cả lượt kể cả khi dùng Groq dự phòng. `GET /journal` trả tổng `asrMinutes` của cửa sổ `JOURNAL_MAX` bản ghi ASR gần nhất, lọc cùng phạm vi thiết bị như nhật ký giao dịch. Bản ghi giao dịch tự động cũng có `asrMinutes` của lượt đó. Đây là thời lượng PCM gateway ghi nhận, có thể khác số phút tính phí của nhà cung cấp.
 - Mỗi đoạn đầy `JOURNAL_MAX` bản ghi sẽ chuyển vào `<JOURNAL_FILE>.archive/000000000001.jsonl` và tăng số dần, không tự xóa. GET chỉ đọc cửa sổ gần nhất của toàn bộ dịch vụ, rồi lọc theo thiết bị. Ghi tuần tự, đồng bộ dữ liệu trước xác nhận. Lỗi lưu hoặc xoay tệp trả 503 hoặc `journal_unavailable` qua WS. Kiểm tra dung lượng, quyền ghi và nội dung trước khi thử lại. Giám sát đĩa để chủ động chuyển các bản lưu cũ ra kho sao lưu.
 
-Chạy `node --test test/audio.test.js` cho handshake TCP, frame, adapter mô phỏng và lưu journal, hoặc `npm test` cho toàn bộ dự án.
+Chạy `node --test test/audio.test.js` cho handshake TCP, frame, adapter mô phỏng và lưu journal, hoặc `npm test` cho toàn bộ dự án. Chạy `TEST_EDGE_LIVE=1 node --test --test-name-pattern Firmware test/audio.test.js` để thử hai chiều Việt–Hàn từ codec C++ tới Gateway cục bộ và nhận lại PCM của Edge thật. Test dùng ASR giả lập và ring trên máy host.
 
 ## Ngôn ngữ hỗ trợ
 

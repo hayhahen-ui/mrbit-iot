@@ -1,5 +1,6 @@
 #include "harness.h"
 #include "app_protocol.h"
+#include "config.h"
 
 #include <string.h>
 
@@ -76,51 +77,67 @@ int main(void) {
   CHECK(g.sent_count == 0);
   CHECK(a.state == APP_STATE_IDLE);
 
-  /* Mở WS -> hello với đúng ngôn ngữ và audio_params PCM16 16k. */
+  /* Mở WS -> hello với đúng ngôn ngữ và audio_params khớp server/audio.js (format/frame_duration). */
   app_on_ws_open(&a, 0);
   CHECK(g.sent_count == 1);
   CHECK(strstr(g.sent[0], "\"type\":\"hello\"") != NULL);
   CHECK(strstr(g.sent[0], "\"source\":\"vi\"") != NULL);
   CHECK(strstr(g.sent[0], "\"target\":\"en\"") != NULL);
-  CHECK(strstr(g.sent[0], "\"codec\":\"pcm_s16le\"") != NULL);
+  CHECK(strstr(g.sent[0], "\"format\":\"pcm16\"") != NULL);
   CHECK(strstr(g.sent[0], "\"sample_rate\":16000") != NULL);
   CHECK(strstr(g.sent[0], "\"channels\":1") != NULL);
-  CHECK(strstr(g.sent[0], "\"frame_ms\":20") != NULL);
+  CHECK(strstr(g.sent[0], "\"frame_duration\":20") != NULL);
+  CHECK(strstr(g.sent[0], "pcm_s16le") == NULL);
+  CHECK(strstr(g.sent[0], "frame_ms") == NULL);
 
   /* Chưa hello từ server thì PTT vẫn bị bỏ qua. */
   app_ptt(&a, 1, 50);
   CHECK(g.sent_count == 1);
   CHECK(app_can_stream_audio(&a) == 0);
 
-  app_on_text(&a, "{\"type\":\"hello\",\"version\":2}", 60);
+  app_on_text(&a, "{\"type\":\"hello\",\"version\":5,\"max_frames\":2750}", 60);
   CHECK(a.connected == 1);
   CHECK(a.state == APP_STATE_IDLE);
+  CHECK(a.max_turn_ms == AUDIO_MAX_TURN_MS);
   CHECK(app_can_stream_audio(&a) == 0);
 
-  /* PTT nhấn -> listen start, cho phép stream; nhả -> listen stop, chờ. */
+  /* PTT nhấn -> listen start kèm source/target/turn_id/audio_params; nhả -> listen stop kèm turn_id. */
   app_ptt(&a, 1, 1000);
   CHECK(g.sent_count == 2);
-  CHECK_STR(g.sent[1], "{\"type\":\"listen\",\"state\":\"start\"}");
+  CHECK(strstr(g.sent[1], "\"type\":\"listen\"") != NULL);
+  CHECK(strstr(g.sent[1], "\"state\":\"start\"") != NULL);
+  CHECK(strstr(g.sent[1], "\"source\":\"vi\"") != NULL);
+  CHECK(strstr(g.sent[1], "\"target\":\"en\"") != NULL);
+  CHECK(strstr(g.sent[1], "\"turn_id\":\"t1\"") != NULL);
+  CHECK(strstr(g.sent[1], "\"format\":\"pcm16\"") != NULL);
+  CHECK(strstr(g.sent[1], "\"frame_duration\":20") != NULL);
   CHECK(a.state == APP_STATE_LISTENING);
   CHECK(app_can_stream_audio(&a) == 1);
   CHECK(g.replay_resets == 1);
   app_ptt(&a, 0, 2500);
   CHECK(g.sent_count == 3);
-  CHECK_STR(g.sent[2], "{\"type\":\"listen\",\"state\":\"stop\"}");
+  CHECK_STR(g.sent[2], "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"t1\"}");
   CHECK(a.state == APP_STATE_AWAITING);
   CHECK(app_can_stream_audio(&a) == 0);
 
-  /* Server trả stt -> translation -> tts start -> binary -> stop */
-  app_on_text(&a, "{\"type\":\"stt\",\"text\":\"Xin chào\"}", 2600);
+  /* Kết quả lượt cũ (turn_id khác t1) đến muộn bị bỏ qua hoàn toàn. */
+  app_on_text(&a, "{\"type\":\"stt\",\"text\":\"Cũ\",\"turn_id\":\"t_old\"}", 2550);
+  CHECK_STR(a.last_source_text, "");
+  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"start\",\"turn_id\":\"t_old\"}", 2560);
+  CHECK(a.state == APP_STATE_AWAITING);
+  CHECK(g.play_starts == 0);
+
+  /* Server trả stt -> translation -> tts start -> binary -> stop (turn_id t1) */
+  app_on_text(&a, "{\"type\":\"stt\",\"text\":\"Xin chào\",\"turn_id\":\"t1\"}", 2600);
   CHECK_STR(a.last_source_text, "Xin chào");
-  app_on_text(&a, "{\"type\":\"translation\",\"text\":\"Xin chào\",\"translatedText\":\"Hello\",\"matched\":true,"
-                  "\"provider\":\"river\",\"model\":\"river-max\"}",
+  app_on_text(&a, "{\"type\":\"translation\",\"text\":\"Hello\",\"translatedText\":\"Hello\",\"matched\":true,"
+                  "\"provider\":\"river\",\"model\":\"river-max\",\"turn_id\":\"t1\"}",
               2700);
   CHECK_STR(a.last_translation, "Hello");
   CHECK_STR(a.last_provider, "river");
   CHECK_STR(a.last_model, "river-max");
   CHECK(a.last_matched == 1);
-  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"start\"}", 2800);
+  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"start\",\"turn_id\":\"t1\"}", 2800);
   CHECK(a.state == APP_STATE_SPEAKING);
   CHECK(g.play_starts == 1);
   uint8_t chunk[640];
@@ -128,47 +145,51 @@ int main(void) {
   app_on_binary(&a, chunk, sizeof(chunk), 2810);
   app_on_binary(&a, chunk, sizeof(chunk), 2830);
   CHECK(g.played_bytes == 1280);
-  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"stop\"}", 3000);
+  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"stop\",\"turn_id\":\"t1\"}", 3000);
   CHECK(a.state == APP_STATE_IDLE);
   CHECK(g.play_ends == 1 && g.play_aborted == 0);
   CHECK(a.turn_count == 1);
 
-  /* Binary ngoài phiên SPEAKING bị bỏ qua. */
+  /* Binary rơi rớt ngoài phiên SPEAKING bị bỏ qua. */
   app_on_binary(&a, chunk, sizeof(chunk), 3010);
   CHECK(g.played_bytes == 1280);
 
-  /* Barge-in: đang SPEAKING mà nhấn PTT -> abort + dừng phát + listen start. */
+  /* Barge-in: đang SPEAKING (t2) mà nhấn PTT -> abort t2 + dừng phát + listen start t3. */
   app_ptt(&a, 1, 4000);
   app_ptt(&a, 0, 4500);
-  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"start\"}", 4600);
+  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"start\",\"turn_id\":\"t2\"}", 4600);
   CHECK(a.state == APP_STATE_SPEAKING);
   g.sent_count = 0;
   app_ptt(&a, 1, 5000);
   CHECK(g.sent_count == 2);
-  CHECK_STR(g.sent[0], "{\"type\":\"abort\"}");
-  CHECK_STR(g.sent[1], "{\"type\":\"listen\",\"state\":\"start\"}");
+  CHECK_STR(g.sent[0], "{\"type\":\"abort\",\"turn_id\":\"t2\"}");
+  CHECK(strstr(g.sent[1], "\"turn_id\":\"t3\"") != NULL);
   CHECK(g.play_aborted == 1);
   CHECK(a.state == APP_STATE_LISTENING);
-  /* Ack stop aborted:true đến muộn KHÔNG được đổi trạng thái/đếm lượt. */
-  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"stop\",\"aborted\":true}", 5050);
+  /* Ack stop aborted:true của t2 đến muộn KHÔNG được đổi trạng thái/đếm lượt của t3. */
+  app_on_text(&a, "{\"type\":\"tts\",\"state\":\"stop\",\"aborted\":true,\"turn_id\":\"t2\"}", 5050);
   CHECK(a.state == APP_STATE_LISTENING);
   CHECK(a.turn_count == 1);
 
-  /* Giới hạn 30 s: tick tự gửi listen stop. */
+  /* Giới hạn 30 s: tick tự gửi listen stop cho t3. */
   g.sent_count = 0;
-  app_tick(&a, 5000 + 29999);
+  app_tick(&a, 5000 + AUDIO_MAX_TURN_MS - 1);
   CHECK(g.sent_count == 0);
   CHECK(a.state == APP_STATE_LISTENING);
-  app_tick(&a, 5000 + 30000);
+  app_tick(&a, 5000 + AUDIO_MAX_TURN_MS);
   CHECK(g.sent_count == 1);
-  CHECK_STR(g.sent[0], "{\"type\":\"listen\",\"state\":\"stop\"}");
+  CHECK_STR(g.sent[0], "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"t3\"}");
   CHECK(a.state == APP_STATE_AWAITING);
 
-  /* Hết hạn chờ 45 s -> về IDLE. */
-  app_tick(&a, 35000 + 44999);
+  /* Hết hạn chờ APP_AWAIT_TIMEOUT_MS (28 s < 30 s) -> gửi abort rồi về IDLE. */
+  g.sent_count = 0;
+  app_tick(&a, 5000 + AUDIO_MAX_TURN_MS + APP_AWAIT_TIMEOUT_MS - 1);
   CHECK(a.state == APP_STATE_AWAITING);
-  app_tick(&a, 35000 + 45000);
+  CHECK(g.sent_count == 0);
+  app_tick(&a, 5000 + AUDIO_MAX_TURN_MS + APP_AWAIT_TIMEOUT_MS);
   CHECK(a.state == APP_STATE_IDLE);
+  CHECK(g.sent_count == 1);
+  CHECK_STR(g.sent[0], "{\"type\":\"abort\",\"turn_id\":\"t3\"}");
 
   /* matched:false -> server gửi tts skipped unmatched; không phát, về IDLE. */
   app_ptt(&a, 1, 90000);
@@ -201,14 +222,22 @@ int main(void) {
   CHECK(a.connected == 0);
   CHECK(a.state == APP_STATE_IDLE);
 
-  /* Đổi ngôn ngữ: ngoài 5 mã bị từ chối; mã hợp lệ dùng ở hello kế tiếp. */
+  /* Đổi ngôn ngữ: ngoài 5 mã hoặc trùng nhau bị từ chối; mã hợp lệ dùng ở hello & listen.start. */
   app_set_languages(&a, "xx", "fr");
   CHECK_STR(a.source, "vi");
   CHECK_STR(a.target, "en");
-  app_set_languages(&a, "vi", "ko");
+  app_set_languages(&a, "vi", "vi");
+  CHECK_STR(a.source, "vi");
+  CHECK_STR(a.target, "en");
+  app_set_languages(&a, "ko", "vi");
   g.sent_count = 0;
   app_on_ws_open(&a, 121000);
-  CHECK(strstr(g.sent[0], "\"target\":\"ko\"") != NULL);
+  CHECK(strstr(g.sent[0], "\"source\":\"ko\"") != NULL);
+  CHECK(strstr(g.sent[0], "\"target\":\"vi\"") != NULL);
+
+  /* Server hello trả max_frames nhỏ (500 frame = 10s) -> tự hạ max_turn_ms = 10000. */
+  app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":500}", 121100);
+  CHECK(a.max_turn_ms == 10000U);
 
   /* app_init với ngôn ngữ sai -> mặc định vi -> en. */
   reset();

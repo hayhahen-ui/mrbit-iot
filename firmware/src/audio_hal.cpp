@@ -12,7 +12,8 @@
 // Ban song cong o tang ung dung: thu thi mute loa cung (GPIO1 HIGH + DAC mute),
 // phat thi dong cong mic (bo mau thu). Clock I2S chay lien tuc cho codec.
 namespace {
-constexpr size_t kStageFrames = 256;
+constexpr size_t kStageFrames = 240;
+constexpr size_t kDmaDescriptors = 6;
 int16_t gRxStorage[cfg::kMicRingSamples];
 int16_t gTxStorage[cfg::kAmpRingSamples];
 pcm::Ring gRxRing(gRxStorage, cfg::kMicRingSamples);
@@ -48,8 +49,8 @@ bool AudioHal::begin(cfg::MicType mic) {
   ampOn_ = false;
   initAmpPin_();  // fail-safe truoc khi lam gi khac
   i2s_chan_config_t ch = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
-  ch.dma_desc_num = 6;
-  ch.dma_frame_num = 240;
+  ch.dma_desc_num = kDmaDescriptors;
+  ch.dma_frame_num = kStageFrames;
   ch.auto_clear = true;
   if (i2s_new_channel(&ch, &gTx, &gRx) != ESP_OK) {
     Serial.println("[audio] I2S0 full-duplex init FAILED");
@@ -99,6 +100,10 @@ void AudioHal::micEnable(bool on) {
   if (!ready_) return;
   if (on) {
     ampEnable(false);  // ban song cong: mute loa cung truoc khi thu
+    // RX clocks continue during playback. Discard queued DMA before opening PTT.
+    for (size_t i = 0; i < kDmaDescriptors; ++i) {
+      if (!readDmaPcm16_(gMono, kStageFrames)) break;
+    }
     gRxRing.reset();
     micOn_ = true;
   } else {
@@ -169,7 +174,7 @@ size_t AudioHal::ampPump() {
   if (!ampOn_) return 0;
   size_t total = 0;
   for (int iter = 0; iter < 4; ++iter) {
-    const size_t n = gTxRing.read(gMono, kStageFrames);
+    const size_t n = gTxRing.peek(gMono, kStageFrames);
     if (n == 0) break;
     for (size_t i = 0; i < n; ++i) {
       gStereo[2 * i] = gMono[i];
@@ -178,9 +183,10 @@ size_t AudioHal::ampPump() {
     size_t written = 0;
     const esp_err_t e =
         i2s_channel_write(gTx, gStereo, n * 2 * sizeof(int16_t), &written, 20);
-    if (e != ESP_OK) break;
-    total += written / (2 * sizeof(int16_t));
-    if (written < n * 2 * sizeof(int16_t)) break;
+    const size_t accepted = written / (2 * sizeof(int16_t));
+    gTxRing.consume(accepted);
+    total += accepted;
+    if (e != ESP_OK || accepted < n) break;
   }
   return total;
 }
@@ -362,13 +368,14 @@ size_t AudioHal::ampPump() {
   int16_t chunk[pcm::kFrameSamples];
   size_t total = 0;
   for (int i = 0; i < 4; ++i) {
-    const size_t n = gTxRing.read(chunk, pcm::kFrameSamples);
+    const size_t n = gTxRing.peek(chunk, pcm::kFrameSamples);
     if (n == 0) break;
     size_t written = 0;
     const esp_err_t e = i2s_channel_write(gAmpTx, chunk, n * sizeof(int16_t), &written, 20);
-    if (e != ESP_OK) break;
-    total += written / sizeof(int16_t);
-    if (written < n * sizeof(int16_t)) break;  // DMA day, pump tiep vong sau
+    const size_t accepted = written / sizeof(int16_t);
+    gTxRing.consume(accepted);
+    total += accepted;
+    if (e != ESP_OK || accepted < n) break;
   }
   return total;
 }

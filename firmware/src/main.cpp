@@ -5,6 +5,7 @@
 #include <esp_task_wdt.h>
 #include <time.h>
 
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -21,9 +22,13 @@
 #include "gateway_ca_local.h"
 #endif
 
-// Luong: PTT -> start -> stream PCM16 16kHz mono 20ms (640B/frame) -> end -> result (JSON) + PCM (binary) -> loa.
-// Fail-safe: amp OFF khi boot/Idle/loi/timeout; mat mang -> Fault (im lang), khong phat lai luot cu.
-// Watchdog: task WDT 15s (treo -> reset -> boot mute); moi block TLS/IO deu ngan hon nguong.
+// Luong E2E /ws/audio:
+//   1. WSS 101 -> gui hello (audio_params format:"pcm16", frame_duration:20) -> nhan hello ack
+//   2. PTT -> listen.start (source, target, turn_id) -> stream PCM16 16kHz mono 20ms (640B/frame)
+//   3. Nha PTT -> giu tail ~180ms -> xa het DMA + ring + framer + pad frame cuoi -> micEnable(false) -> listen.stop
+//   4. Nhan stt -> translation -> tts.start + binary PCM + tts.stop (hoac tts.skipped) -> phat loa.
+// Fail-safe: amp OFF khi boot/Idle/loi/timeout; timeout cho ket qua -> gui abort; khong phat lai luot cu.
+// Watchdog: task WDT 15s; openConnection_ feed WDT va chia timeout tung chang 6s tranh reboot loop khi Render cold-start.
 namespace {
 
 AudioHal& audio = AudioHal::instance();
@@ -64,15 +69,39 @@ void loadProvisionedCfg() {
   }
 }
 
-// Provisioning qua serial vat ly: "prov_set <key>=<value>" roi "prov_reboot".
-// key: wifi_ssid|wifi_pass|gw_url|device_id|device_token. Chi dung khi cam USB truc tiep.
+// Provisioning qua serial vat ly: ho tro ca "prov_set <key>=<value>" + "prov_reboot"
+// va giao thuc JSON cua firmware/provision.py ("MRBIT?" -> {"op":"provision",...}).
 void pollSerialProvisioning() {
   static String line;
   while (Serial.available() > 0) {
     const char c = static_cast<char>(Serial.read());
     if (c == '\n' || c == '\r') {
       line.trim();
-      if (line.startsWith("prov_set ")) {
+      if (line == "MRBIT?") {
+        Serial.println("MRBIT ES3C28P READY");
+      } else if (line.startsWith("{")) {
+        const std::string raw(line.c_str(), line.length());
+        std::string op, dev, ssid, pass, tok;
+        if (proto::jsonGetString(raw, "op", &op) && op == "provision" &&
+            proto::jsonGetString(raw, "deviceId", &dev) && !dev.empty() &&
+            proto::jsonGetString(raw, "ssid", &ssid) && !ssid.empty() &&
+            proto::jsonGetString(raw, "password", &pass) &&
+            proto::jsonGetString(raw, "token", &tok) && tok.size() >= 8) {
+          Preferences prefs;
+          if (prefs.begin("mrbit", false)) {
+            prefs.putString("device_id", dev.c_str());
+            prefs.putString("wifi_ssid", ssid.c_str());
+            prefs.putString("wifi_pass", pass.c_str());
+            prefs.putString("device_token", tok.c_str());
+            prefs.end();
+            Serial.println("MRBIT SAVED");
+          } else {
+            Serial.println("MRBIT INVALID");
+          }
+        } else {
+          Serial.println("MRBIT INVALID");
+        }
+      } else if (line.startsWith("prov_set ")) {
         const String kv = line.substring(9);
         const int eq = kv.indexOf('=');
         if (eq > 0) {
@@ -92,7 +121,7 @@ void pollSerialProvisioning() {
         ESP.restart();
       }
       line = "";
-    } else if (line.length() < 256) {
+    } else if (line.length() < 1024) {
       line += c;
     }
   }
@@ -103,11 +132,19 @@ bool gCaOk = false;
 bool gAudioOk = false;
 bool gWifiBegun = false;
 bool gTimeConfigured = false;
+bool gWasWsConnected = false;
+bool gHelloSent = false;
+bool gHelloReady = false;
+bool gTtsStopReceived = false;
+uint32_t gWsOpenMs = 0;
 uint32_t gLastWifiAttemptMs = 0;
 uint32_t gTurnStartMs = 0;
 uint32_t gLastBinaryMs = 0;
 uint32_t gPlaybackStartMs = 0;
-uint32_t gFramesSent = 0;
+uint32_t gTurnSeq = 0;
+size_t gFramesSent = 0;
+size_t gServerMaxFrames = cfg::kDefaultMaxFrames;
+std::string gActiveTurnId;
 
 void initWatchdog() {
   esp_task_wdt_config_t c = {};
@@ -143,24 +180,81 @@ String loadGatewayCaPem() {
   return pem;
 }
 
-void enterFault(const char* reason, uint32_t now) {
+void enterTurnFault(const char* reason, uint32_t now, bool closeWs) {
   Serial.printf("[fault] %s\n", reason);
   audio.micEnable(false);
   audio.ampEnable(false);
-  wss.closeNow(reason);
   framer.reset();
+  gActiveTurnId.clear();
+  gTtsStopReceived = false;
+  if (closeWs) {
+    wss.closeNow(reason);
+    gWasWsConnected = false;
+    gHelloSent = false;
+    gHelloReady = false;
+  } else {
+    wss.discardBinary();
+  }
   fsm.fault(now);
 }
 
+void enterFault(const char* reason, uint32_t now) {
+  enterTurnFault(reason, now, true);
+}
+
+void sendAbortForActiveTurn() {
+  if (!wss.connected()) return;
+  const std::string ab = proto::buildAbort(gActiveTurnId.empty() ? nullptr : gActiveTurnId.c_str());
+  wss.sendText(ab.data(), ab.size());
+  wss.discardBinary();
+}
+
 void endPlayback(uint32_t now) {
+  (void)now;
   audio.ampEnable(false);  // mute ngay; giu WSS mo cho luot sau (ping giu song)
+  wss.discardBinary();
+  gActiveTurnId.clear();
+  gTtsStopReceived = false;
   fsm.toIdle();
   Serial.printf("[turn] done\n");
 }
 
+void maintainSessionHello(uint32_t now) {
+  if (!wss.connected()) {
+    if (gWasWsConnected) {
+      gWasWsConnected = false;
+      gHelloSent = false;
+      gHelloReady = false;
+      gActiveTurnId.clear();
+      gTtsStopReceived = false;
+    }
+    return;
+  }
+  if (!gWasWsConnected) {
+    gWasWsConnected = true;
+    gHelloSent = false;
+    gHelloReady = false;
+    gWsOpenMs = now;
+  }
+  if (!gHelloSent) {
+    const std::string hello = proto::buildHello(cfg::kSourceLang, cfg::kTargetLang);
+    if (!wss.sendText(hello.data(), hello.size())) {
+      wss.closeNow("hello_send");
+      return;
+    }
+    gHelloSent = true;
+    Serial.println("[wss] sent hello");
+    return;
+  }
+  if (!gHelloReady && (now - gWsOpenMs) > cfg::kHelloTimeoutMs) {
+    Serial.println("[wss] hello timeout");
+    wss.closeNow("hello_timeout");
+  }
+}
+
 void beginTurn(Direction dir, uint32_t now) {
   if (!gAudioOk || !gSecretsOk || !gCaOk) {
-    enterFault("config", now);
+    enterTurnFault("config", now, false);
     return;
   }
   if (WiFi.status() != WL_CONNECTED) {
@@ -168,26 +262,41 @@ void beginTurn(Direction dir, uint32_t now) {
     return;
   }
   if (!wss.connected()) {
-    enterFault("ws_down", now);
+    enterTurnFault("ws_down", now, false);
     return;
   }
-  const char* direction = (dir == Direction::ViToForeign) ? "vi_to_foreign" : "foreign_to_vi";
-  const std::string start = proto::buildStart(gCfg.deviceId.c_str(), direction, cfg::kTargetLang);
+  if (!gHelloReady) {
+    Serial.println("[turn] waiting hello ack");
+    return;
+  }
+
+  const char* src = (dir == Direction::ViToForeign) ? cfg::kSourceLang : cfg::kTargetLang;
+  const char* dst = (dir == Direction::ViToForeign) ? cfg::kTargetLang : cfg::kSourceLang;
+  char turnBuf[24];
+  std::snprintf(turnBuf, sizeof(turnBuf), "t%lu", static_cast<unsigned long>(++gTurnSeq));
+  gActiveTurnId = turnBuf;
+  gTtsStopReceived = false;
+  wss.discardBinary();
+
+  const std::string start = proto::buildListenStart(src, dst, gActiveTurnId.c_str());
   if (!wss.sendText(start.data(), start.size())) {
     enterFault("start_send", now);
     return;
   }
-  if (!fsm.startRecord(dir, now)) return;
+  if (!fsm.startRecord(dir, now)) {
+    gActiveTurnId.clear();
+    return;
+  }
   gTurnStartMs = now;
   gFramesSent = 0;
   audio.ampEnable(false);  // fail-safe: im loa suot luc thu
   audio.micEnable(true);
   framer.reset();
-  Serial.printf("[turn] start dir=%s\n", direction);
+  Serial.printf("[turn] start id=%s %s->%s\n", gActiveTurnId.c_str(), src, dst);
 }
 
 void streamFrames(uint32_t now) {
-  for (int i = 0; i < 3; ++i) {
+  for (int i = 0; i < 4 && gFramesSent < gServerMaxFrames; ++i) {
     if (audio.micQueued() < pcm::kFrameSamples) break;
     int16_t in[pcm::kFrameSamples];
     if (audio.micRead(in, pcm::kFrameSamples) != pcm::kFrameSamples) break;
@@ -203,14 +312,40 @@ void streamFrames(uint32_t now) {
 }
 
 void endTurn(uint32_t now) {
-  audio.micEnable(false);
-  const std::string end = proto::buildEnd(now - gTurnStartMs, gFramesSent);
-  if (!wss.sendText(end.data(), end.size())) {
+  // Xa het DMA -> ring buffer -> framer va pad 0 frame le cuoi cung TRUOC khi micEnable(false).
+  const bool drained = pcm::drainAndFlushTurn(
+      framer,
+      gServerMaxFrames,
+      gFramesSent,
+      []() { return audio.pumpMic(); },
+      [](int16_t* dst, size_t maxSamples) { return audio.micRead(dst, maxSamples); },
+      []() { return audio.micQueued(); },
+      [](const int16_t* frame) {
+        return wss.sendBinaryChunk(reinterpret_cast<const uint8_t*>(frame), pcm::kFrameBytes);
+      },
+      []() { audio.micEnable(false); });
+
+  if (!drained) {
+    enterFault("stream_send", now);
+    return;
+  }
+
+  if (gFramesSent == 0) {
+    sendAbortForActiveTurn();
+    gActiveTurnId.clear();
+    fsm.toIdle();
+    Serial.println("[turn] empty -> aborted");
+    return;
+  }
+
+  const std::string stop = proto::buildListenStop(gActiveTurnId.c_str());
+  if (!wss.sendText(stop.data(), stop.size())) {
     enterFault("end_send", now);
     return;
   }
   fsm.toWaiting(now);
-  Serial.printf("[turn] end frames=%lu\n", static_cast<unsigned long>(gFramesSent));
+  Serial.printf("[turn] stop id=%s frames=%lu\n", gActiveTurnId.c_str(),
+                static_cast<unsigned long>(gFramesSent));
 }
 
 void pumpResultToAmp(uint32_t now) {
@@ -223,37 +358,118 @@ void pumpResultToAmp(uint32_t now) {
     const size_t n = wss.popBinary(tmp, cap);
     if (n == 0) break;
     if (n & 1) {
-      enterFault("odd_pcm", now);
+      sendAbortForActiveTurn();
+      enterTurnFault("odd_pcm", now, false);
       return;
     }
     const size_t pushed = audio.ampPush(reinterpret_cast<const int16_t*>(tmp), n / 2);
     if (pushed != n / 2) {
-      enterFault("amp_overflow", now);
+      sendAbortForActiveTurn();
+      enterTurnFault("amp_overflow", now, false);
       return;
     }
     gLastBinaryMs = now;
   }
 }
 
-bool handleResultText(uint32_t now) {
+void pumpControlMessages(uint32_t now) {
   std::string text;
-  if (!wss.popText(text)) return false;
-  proto::Result r;
-  if (!proto::parseMessage(text, &r) || !r.ok) {
-    Serial.printf("[result] error=%s\n", r.error.c_str());
-    enterFault("gateway_error", now);
-    return true;
+  while (wss.popText(text)) {
+    proto::ServerMsg m;
+    if (!proto::parseServerMessage(text, &m)) {
+      Serial.printf("[proto] invalid msg err=%s\n", m.error.c_str());
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::Hello) {
+      gHelloReady = true;
+      wss.markHelloAcked(now);
+      if (m.maxFrames > 0) {
+        gServerMaxFrames = m.maxFrames < cfg::kDefaultMaxFrames
+                               ? static_cast<size_t>(m.maxFrames)
+                               : cfg::kDefaultMaxFrames;
+      } else {
+        gServerMaxFrames = cfg::kDefaultMaxFrames;
+      }
+      Serial.printf("[wss] hello ack max_frames=%u\n", static_cast<unsigned>(gServerMaxFrames));
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::Pong || m.kind == proto::MsgKind::Journal ||
+        m.kind == proto::MsgKind::Shadow) {
+      continue;
+    }
+
+    // Loc ket qua luot cu den muon theo turn_id:
+    if (!m.turnId.empty() && (gActiveTurnId.empty() || m.turnId != gActiveTurnId)) {
+      Serial.printf("[proto] drop stale turn_id=%s (active=%s)\n", m.turnId.c_str(),
+                    gActiveTurnId.c_str());
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::Error) {
+      Serial.printf("[gateway] error=%s\n", m.error.c_str());
+      const bool fatalAuth = (m.error == "unauthorized" || m.error == "auth_not_configured" ||
+                              m.error == "hello_required" || m.error == "server_draining");
+      enterTurnFault("gateway_error", now, fatalAuth);
+      return;
+    }
+
+    if (fsm.state != State::WaitingReply && fsm.state != State::Playing &&
+        fsm.state != State::Recording) {
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::Stt) {
+      Serial.printf("[stt] %s\n", m.transcript.c_str());
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::Translation) {
+      Serial.printf("[translation] %s -> %s matched=%d\n", m.sourceLang.c_str(),
+                    m.destLang.c_str(), m.matched ? 1 : 0);
+      if (m.matched && !m.translated.empty()) {
+        gLastTranslated = m.translated.c_str();
+      }
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::Tts) {
+      if (m.ttsState == "start") {
+        if (fsm.state == State::WaitingReply || fsm.state == State::Playing) {
+          gTtsStopReceived = false;
+          audio.ampEnable(true);
+          gPlaybackStartMs = now;
+          gLastBinaryMs = now;
+          fsm.toPlaying(now);
+        }
+      } else if (m.ttsState == "skipped") {
+        Serial.printf("[tts] skipped reason=%s\n", m.reason.c_str());
+        audio.ampEnable(false);
+        wss.discardBinary();
+        gActiveTurnId.clear();
+        gTtsStopReceived = false;
+        if (fsm.state == State::WaitingReply || fsm.state == State::Playing) {
+          fsm.toIdle();
+        }
+      } else if (m.ttsState == "stop") {
+        if (fsm.state == State::Playing) {
+          gTtsStopReceived = true;
+          gLastBinaryMs = now;
+        }
+      }
+      continue;
+    }
+
+    if (m.kind == proto::MsgKind::LegacyResult) {
+      if (!m.translated.empty()) gLastTranslated = m.translated.c_str();
+      gTtsStopReceived = true;
+      audio.ampEnable(true);
+      gPlaybackStartMs = now;
+      gLastBinaryMs = now;
+      fsm.toPlaying(now);
+    }
   }
-  Serial.printf("[result] %s -> %s\n", r.sourceLang.c_str(), r.destLang.c_str());
-  if (!r.translated.empty()) {
-    Serial.printf("[translated] %s\n", r.translated.c_str());
-    gLastTranslated = r.translated.c_str();
-  }
-  audio.ampEnable(true);
-  gPlaybackStartMs = now;
-  gLastBinaryMs = now;
-  fsm.toPlaying(now);
-  return true;
 }
 
 void runFsm(uint32_t now) {
@@ -265,6 +481,13 @@ void runFsm(uint32_t now) {
 #endif
   pttA.update(digitalRead(cfg::kPttViToForeign) == LOW || gTouchZone == 0, now);
   pttB.update(digitalRead(cfg::kPttForeignToVi) == LOW || gTouchZone == 1, now);
+
+  maintainSessionHello(now);
+  pumpControlMessages(now);
+  if (fsm.state != State::Playing) {
+    // Bo moi frame PCM roi rot ngoai phien Playing (sau khi abort/skip).
+    wss.discardBinary();
+  }
 
   switch (fsm.state) {
     case State::Idle: {
@@ -284,39 +507,55 @@ void runFsm(uint32_t now) {
         enterFault("ws_lost_recording", now);
         break;
       }
-      // Nut kia duoc nhan trong luc dang thu = mo ho -> huy luot, im lang.
+      // Nut kia duoc nhan trong luc dang thu = mo ho -> gui abort, huy luot, im lang.
       if (pttA.isPressed() && pttB.isPressed()) {
-        enterFault("ptt_conflict", now);
+        sendAbortForActiveTurn();
+        enterTurnFault("ptt_conflict", now, false);
         break;
       }
       const bool active = (fsm.dir == Direction::ViToForeign) ? pttA.isPressed() : pttB.isPressed();
-      if (!active || fsm.recordTimedOut(now, cfg::kMaxRecordMs)) endTurn(now);
+      if (!active) {
+        fsm.beginTail(now);  // giu tail ~180ms thu not am cuoi truoc khi xa DMA/framer
+      }
+      const unsigned long maxRecordMs =
+          static_cast<unsigned long>(gServerMaxFrames) * static_cast<unsigned long>(cfg::kFrameMs);
+      if (fsm.tailElapsed(now, cfg::kRecordTailMs) ||
+          fsm.recordTimedOut(now, maxRecordMs) ||
+          gFramesSent >= gServerMaxFrames) {
+        endTurn(now);
+      }
       break;
     }
     case State::WaitingReply: {
       audio.micEnable(false);
-      if (handleResultText(now)) break;
-      if (wss.binaryPending() > 0) {
-        enterFault("binary_before_result", now);
-        break;
-      }
       if (!wss.connected()) {
         enterFault("ws_lost_reply", now);
         break;
       }
-      if (fsm.waitTimedOut(now, cfg::kResultTimeoutMs)) enterFault("result_timeout", now);
+      if (fsm.waitTimedOut(now, cfg::kResultTimeoutMs)) {
+        // Het timeout cho ket qua -> gui abort len gateway de huy luot treo.
+        sendAbortForActiveTurn();
+        enterTurnFault("result_timeout", now, false);
+      }
       break;
     }
     case State::Playing: {
       pumpResultToAmp(now);
       if (fsm.state != State::Playing) break;
       audio.ampPump();
-      if (audio.ampQueued() == 0 && wss.binaryPending() == 0 &&
+      if (gTtsStopReceived && audio.ampQueued() == 0 && wss.binaryPending() == 0 &&
           (now - gLastBinaryMs) >= cfg::kPlaybackEofMs) {
         endPlayback(now);
         break;
       }
-      if (fsm.playTimedOut(now, cfg::kPlaybackTimeoutMs)) enterFault("playback_timeout", now);
+      if (!wss.connected() && audio.ampQueued() == 0 && wss.binaryPending() == 0) {
+        enterFault("ws_lost_playing", now);
+        break;
+      }
+      if (fsm.playTimedOut(now, cfg::kPlaybackTimeoutMs)) {
+        sendAbortForActiveTurn();
+        enterTurnFault("playback_timeout", now, false);
+      }
       break;
     }
     case State::Boot:
@@ -376,7 +615,7 @@ void updateDisplay() {
       display.showStatus("FAULT", "CHECK SERIAL", 0xF81F);
       break;
     default:
-      display.showStatus(gLastTranslated.isEmpty() ? "READY" : "READY",
+      display.showStatus(gHelloReady ? "READY" : "CONNECTING",
                          gLastTranslated.c_str(), 0x07FF);
       break;
   }
