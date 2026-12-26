@@ -57,4 +57,14 @@ size_t Framer::feed(const int16_t* in, size_t n, int16_t* out, size_t outFrames)
   return frames;
 }
 
+bool Framer::flushPadded(int16_t* outFrame) {
+  if (!outFrame || leftover_ == 0) return false;
+  std::memcpy(outFrame, carry_, leftover_ * sizeof(int16_t));
+  if (leftover_ < kFrameSamples) {
+    std::memset(outFrame + leftover_, 0, (kFrameSamples - leftover_) * sizeof(int16_t));
+  }
+  leftover_ = 0;
+  return true;
+}
+
 }  // namespace pcm

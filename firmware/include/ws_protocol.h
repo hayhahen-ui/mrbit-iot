@@ -23,6 +23,121 @@ struct FrameHeader {
   size_t headerBytes = 0;
 };
 
+// Quan ly backoff reconnect WSS (host-testable):
+// - Khong reset backoff ngay khi TCP/HTTP 101 mo (tranh loop 5s khi server vua mo da ngat).
+// - Chi reset backoff ve baseMs sau khi da nhan hello ack VA phien mo on dinh >= stableMs.
+struct ReconnectBackoff {
+  unsigned long baseMs = 5000;
+  unsigned long maxMs = 60000;
+  unsigned long stableMs = 30000;
+  unsigned long currentMs = 5000;
+  unsigned long lastAttemptMs = 0;
+  unsigned long connectedAtMs = 0;
+  bool hasAttempted = false;
+  bool isOpen = false;
+  bool helloAcked = false;
+  bool stabilized = false;
+
+  void init(unsigned long base, unsigned long maxVal, unsigned long stable) {
+    baseMs = base;
+    maxMs = maxVal;
+    stableMs = stable;
+    currentMs = base;
+    lastAttemptMs = 0;
+    connectedAtMs = 0;
+    hasAttempted = false;
+    isOpen = false;
+    helloAcked = false;
+    stabilized = false;
+  }
+
+  bool canAttempt(unsigned long nowMs) const {
+    if (isOpen) return false;
+    if (!hasAttempted) return true;
+    return (nowMs - lastAttemptMs) >= currentMs;
+  }
+
+  void onAttemptStart(unsigned long nowMs) {
+    hasAttempted = true;
+    lastAttemptMs = nowMs;
+  }
+
+  void advanceBackoff() {
+    if (currentMs >= maxMs) {
+      currentMs = maxMs;
+      return;
+    }
+    const unsigned long doubled = currentMs * 2UL;
+    currentMs = (doubled > maxMs || doubled < currentMs) ? maxMs : doubled;
+  }
+
+  void onConnectFail() {
+    isOpen = false;
+    helloAcked = false;
+    stabilized = false;
+    advanceBackoff();
+  }
+
+  void onConnected(unsigned long nowMs) {
+    isOpen = true;
+    connectedAtMs = nowMs;
+    helloAcked = false;
+    stabilized = false;
+    // Khong reset currentMs tai day!
+  }
+
+  void onHelloAck(unsigned long nowMs) {
+    if (!isOpen) return;
+    helloAcked = true;
+    tickOpen(nowMs);
+  }
+
+  void tickOpen(unsigned long nowMs) {
+    if (!isOpen || !helloAcked || stabilized) return;
+    if ((nowMs - connectedAtMs) >= stableMs) {
+      currentMs = baseMs;
+      stabilized = true;
+    }
+  }
+
+  void onDisconnect(unsigned long nowMs) {
+    if (!isOpen) return;
+    tickOpen(nowMs);
+    const bool wasStable = stabilized;
+    isOpen = false;
+    helloAcked = false;
+    stabilized = false;
+    lastAttemptMs = nowMs;
+    hasAttempted = true;
+    if (!wasStable) {
+      advanceBackoff();
+    }
+  }
+};
+
+// Kiem tra an toan WDT theo tung chang ket noi (TLS connect + HTTP 101 upgrade) khi Render cold-start.
+struct WatchdogGuardSim {
+  unsigned long timeoutMs = 15000;
+  unsigned long lastFeedMs = 0;
+  unsigned long maxElapsedMs = 0;
+  bool panicked = false;
+
+  void feed(unsigned long nowMs) {
+    const unsigned long elapsed = nowMs - lastFeedMs;
+    if (elapsed > maxElapsedMs) maxElapsedMs = elapsed;
+    if (elapsed >= timeoutMs) panicked = true;
+    lastFeedMs = nowMs;
+  }
+
+  void advanceStage(unsigned long& nowMs, unsigned long stageDurationMs) {
+    if ((nowMs + stageDurationMs) - lastFeedMs >= timeoutMs) {
+      panicked = true;
+    }
+    nowMs += stageDurationMs;
+    feed(nowMs);
+  }
+};
+
 inline bool isProvisionedValue(const char* val) {
   if (!val || val[0] == '\0') return false;
   return std::strcmp(val, "CHANGE_ME") != 0;
@@ -38,7 +153,7 @@ inline bool hasControlOrQuote(const char* s) {
   if (!s) return true;
   for (size_t i = 0; s[i] != '\0'; ++i) {
     const unsigned char c = static_cast<unsigned char>(s[i]);
-    if (c < 0x20 || c == '"' || c == '\\') return true;
+    if (c < 0x20 || c == 0x7F || c == '"' || c == '\\') return true;
   }
   return false;
 }
@@ -50,7 +165,7 @@ inline bool parseWssUrl(const char* url, WsUrl& out) {
   const char* p = url + 6;
   for (size_t i = 0; p[i] != '\0'; ++i) {
     const unsigned char c = static_cast<unsigned char>(p[i]);
-    if (c <= 0x20) return false;  // cam khoang trang / CRLF injection
+    if (c <= 0x20 || c == 0x7F) return false;  // cam khoang trang / CRLF injection
   }
   const char* slash = std::strchr(p, '/');
   const char* hostPortEnd = slash ? slash : (p + std::strlen(p));
@@ -255,28 +370,66 @@ inline int parseServerFrameHeader(const uint8_t* buf, size_t len, FrameHeader& o
   return 1;
 }
 
-// Khop schema server/src/index.js: {type:"start", deviceId, direction, targetLang, sampleRate, frameMs}
-inline size_t buildStartJson(char* out, size_t outSize, const char* deviceId,
-                             const char* direction, const char* targetLang,
-                             int sampleRate, int frameMs) {
+// Khop schema server/audio.js (/ws/audio): hello, listen.start, listen.stop, abort
+inline size_t buildHelloJson(char* out, size_t outSize, const char* source, const char* target,
+                             int sampleRate = 16000, int frameDurationMs = 20) {
   if (!out || outSize == 0) return 0;
-  if (hasControlOrQuote(deviceId) || hasControlOrQuote(direction) || hasControlOrQuote(targetLang)) return 0;
-  if (std::strcmp(direction, "vi_to_foreign") != 0 && std::strcmp(direction, "foreign_to_vi") != 0) return 0;
+  if (!source || !source[0] || !target || !target[0]) return 0;
+  if (hasControlOrQuote(source) || hasControlOrQuote(target)) return 0;
+  if (std::strcmp(source, target) == 0) return 0;
   const int n = std::snprintf(
       out, outSize,
-      "{\"type\":\"start\",\"deviceId\":\"%s\",\"direction\":\"%s\",\"targetLang\":\"%s\","
-      "\"sampleRate\":%d,\"frameMs\":%d}",
-      deviceId, direction, targetLang, sampleRate, frameMs);
+      "{\"type\":\"hello\",\"source\":\"%s\",\"target\":\"%s\","
+      "\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":%d,\"channels\":1,\"frame_duration\":%d}}",
+      source, target, sampleRate, frameDurationMs);
   if (n < 0 || static_cast<size_t>(n) >= outSize) return 0;
   return static_cast<size_t>(n);
 }
 
-inline size_t buildEndJson(char* out, size_t outSize) {
-  static constexpr const char* kEnd = "{\"type\":\"end\"}";
-  const size_t n = std::strlen(kEnd);
-  if (!out || outSize <= n) return 0;
-  std::memcpy(out, kEnd, n + 1);
-  return n;
+inline size_t buildListenStartJson(char* out, size_t outSize, const char* source, const char* target,
+                                   const char* turnId = nullptr,
+                                   int sampleRate = 16000, int frameDurationMs = 20) {
+  if (!out || outSize == 0) return 0;
+  if (!source || !source[0] || !target || !target[0]) return 0;
+  if (hasControlOrQuote(source) || hasControlOrQuote(target)) return 0;
+  if (std::strcmp(source, target) == 0) return 0;
+  if (turnId && turnId[0] && hasControlOrQuote(turnId)) return 0;
+  int n = 0;
+  if (turnId && turnId[0]) {
+    n = std::snprintf(
+        out, outSize,
+        "{\"type\":\"listen\",\"state\":\"start\",\"source\":\"%s\",\"target\":\"%s\",\"turn_id\":\"%s\","
+        "\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":%d,\"channels\":1,\"frame_duration\":%d}}",
+        source, target, turnId, sampleRate, frameDurationMs);
+  } else {
+    n = std::snprintf(
+        out, outSize,
+        "{\"type\":\"listen\",\"state\":\"start\",\"source\":\"%s\",\"target\":\"%s\","
+        "\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":%d,\"channels\":1,\"frame_duration\":%d}}",
+        source, target, sampleRate, frameDurationMs);
+  }
+  if (n < 0 || static_cast<size_t>(n) >= outSize) return 0;
+  return static_cast<size_t>(n);
+}
+
+inline size_t buildListenStopJson(char* out, size_t outSize, const char* turnId = nullptr) {
+  if (!out || outSize == 0) return 0;
+  if (turnId && turnId[0] && hasControlOrQuote(turnId)) return 0;
+  const int n = (turnId && turnId[0])
+      ? std::snprintf(out, outSize, "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"%s\"}", turnId)
+      : std::snprintf(out, outSize, "{\"type\":\"listen\",\"state\":\"stop\"}");
+  if (n < 0 || static_cast<size_t>(n) >= outSize) return 0;
+  return static_cast<size_t>(n);
+}
+
+inline size_t buildAbortJson(char* out, size_t outSize, const char* turnId = nullptr) {
+  if (!out || outSize == 0) return 0;
+  if (turnId && turnId[0] && hasControlOrQuote(turnId)) return 0;
+  const int n = (turnId && turnId[0])
+      ? std::snprintf(out, outSize, "{\"type\":\"abort\",\"turn_id\":\"%s\"}", turnId)
+      : std::snprintf(out, outSize, "{\"type\":\"abort\"}");
+  if (n < 0 || static_cast<size_t>(n) >= outSize) return 0;
+  return static_cast<size_t>(n);
 }
 
 }  // namespace wsproto

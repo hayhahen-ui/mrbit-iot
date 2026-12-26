@@ -169,17 +169,28 @@ static void test_ws_frame_encode_mask_and_decode_header() {
 
 static void test_ws_json_protocol_matches_server() {
   char buf[256] = {};
-  const size_t n = wsproto::buildStartJson(buf, sizeof(buf), "mrbit-iot-001", "vi_to_foreign", "ko", 16000, 20);
-  TEST_ASSERT_TRUE(n > 0);
+  const size_t hn = wsproto::buildHelloJson(buf, sizeof(buf), "vi", "ko");
+  TEST_ASSERT_TRUE(hn > 0);
   TEST_ASSERT_EQUAL_STRING(
-      "{\"type\":\"start\",\"deviceId\":\"mrbit-iot-001\",\"direction\":\"vi_to_foreign\","
-      "\"targetLang\":\"ko\",\"sampleRate\":16000,\"frameMs\":20}",
+      "{\"type\":\"hello\",\"source\":\"vi\",\"target\":\"ko\","
+      "\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}}",
       buf);
-  TEST_ASSERT_EQUAL_UINT32(0, wsproto::buildStartJson(buf, sizeof(buf), "mrbit-iot-001", "bad_dir", "ko", 16000, 20));
+  TEST_ASSERT_EQUAL_UINT32(0, wsproto::buildHelloJson(buf, sizeof(buf), "vi", "vi"));
 
-  const size_t en = wsproto::buildEndJson(buf, sizeof(buf));
+  const size_t sn = wsproto::buildListenStartJson(buf, sizeof(buf), "vi", "ko", "t1");
+  TEST_ASSERT_TRUE(sn > 0);
+  TEST_ASSERT_EQUAL_STRING(
+      "{\"type\":\"listen\",\"state\":\"start\",\"source\":\"vi\",\"target\":\"ko\",\"turn_id\":\"t1\","
+      "\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}}",
+      buf);
+
+  const size_t en = wsproto::buildListenStopJson(buf, sizeof(buf), "t1");
   TEST_ASSERT_TRUE(en > 0);
-  TEST_ASSERT_EQUAL_STRING("{\"type\":\"end\"}", buf);
+  TEST_ASSERT_EQUAL_STRING("{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"t1\"}", buf);
+
+  const size_t an = wsproto::buildAbortJson(buf, sizeof(buf), "t1");
+  TEST_ASSERT_TRUE(an > 0);
+  TEST_ASSERT_EQUAL_STRING("{\"type\":\"abort\",\"turn_id\":\"t1\"}", buf);
 }
 
 static void test_secrets_validation_rejects_placeholders() {

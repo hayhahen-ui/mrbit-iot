@@ -126,9 +126,11 @@ Không thêm thư viện ngoài cho profile này.
 [audio] ES8311 ready 16kHz MCLK 4.096MHz
 [boot] secrets.h chua cau hinh (CHANGE_ME)        <- nếu chưa provisioning
 [boot] thieu CA pin gateway (...)                  <- nếu chưa nạp CA
-[turn] start dir=vi_to_foreign
-[turn] end frames=...
-[result] vi -> ko
+[ws] hello ok session=...
+[turn] start id=t1 dir=vi_to_foreign
+[turn] end id=t1 frames=...
+[stt] ...
+[translation] vi -> ko matched=1
 [translated] ...
 [turn] done
 [fault] <ly_do>                                     <- khi lỗi, loa im
@@ -153,7 +155,7 @@ Nếu thấy `[es8311] chip ID .. != 83 11`: kiểm nguồn bo, địa chỉ I2C
 - [ ] WiFi provisioning NVS + CA pin + WSS `mrbit-iot.onrender.com/ws/audio`
       kết nối, ping giữ sống, mất mạng → Fault im lặng, tự nối lại.
 - [ ] Dịch hội thoại 2 chiều đủ 5 ngôn ngữ Việt/Anh/Hàn/Trung/Nga qua
-      gateway (cần gateway hợp nhất WSS `/ws/audio` + ASR/TTS phía server).
+      gateway `/ws/audio` trên bo thật.
 - [ ] Pin: BAT_ADC GPIO9 đọc đúng điện áp, sạc LiPo, dòng tiêu thụ
       (màn + loa + sạc có thể vượt 500mA USB).
 - [ ] Watchdog: treo thử → reset → boot im lặng, không tự phát.
@@ -165,6 +167,7 @@ Nếu thấy `[es8311] chip ID .. != 83 11`: kiểm nguồn bo, địa chỉ I2C
 - Chiều I2S DO/DI nếu lô Diymore khác tài liệu LCDWIKI.
 - Mức mic gain/volume tối ưu, độ nhạy cảm ứng, chất lượng loa/mic.
 - CA pin đúng chuỗi chứng chỉ của `mrbit-iot.onrender.com` tại thời điểm nạp.
-- Gateway phía server: WSS `/ws/audio` + journal chưa hợp nhất vào bản v5
-  đang live; firmware này nói giao thức PCM16 16kHz của repo
-  `iot-mrbit-2026`, chưa kiểm chứng đầu-cuối với gateway production.
+- Giao thức `/ws/audio` (`hello`, `listen.start`/`stop`, `abort`, `stt`,
+  `translation`, `tts`) đã kiểm thử E2E trên host giữa C/C++ firmware và Node
+  gateway, nhưng vẫn cần kiểm chứng trên bo ESP32-S3 thật với mạng WiFi và
+  Render cold-start thực tế.
