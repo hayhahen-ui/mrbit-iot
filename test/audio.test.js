@@ -122,13 +122,17 @@ test('Firmware C++ masked PTT, Vietnamese/Korean responses, playback and abort',
   const liveEdge = process.env.TEST_EDGE_LIVE === '1';
   const edge = createSpeech({ env: { TTS_PROVIDER: 'edge' } });
   let block = false;
+  let asrMode = 'speech';
   let cancelled;
   const aborted = new Promise(resolve => { cancelled = resolve; });
   const s = await service(t, {
+    env: { ASR_TIMEOUT_MS: 300 },
     asr: ({ lang, pcmBuffer }) => {
       const expected = Buffer.alloc(1280);
       expected.fill(lang === 'vi' ? 1 : 2, 0, 642);
       assert.deepEqual(pcmBuffer, expected);
+      if (asrMode === 'silent') return '';
+      if (asrMode === 'timeout') return new Promise(() => {});
       return lang === 'vi' ? 'xin chào' : '안녕하세요';
     },
     tts: ({ signal, text, lang }) => {
@@ -152,7 +156,7 @@ test('Firmware C++ masked PTT, Vietnamese/Korean responses, playback and abort',
     peer.stdin.write(message);
     const received = (await lines.next()).value;
     if (event) assert.equal(received, event);
-    return { received, payload: message.subarray(4) };
+    return { received, payload: message.subarray(message[1] === 126 ? 4 : 2) };
   }
   await forward();
   await check('hello');
@@ -180,6 +184,17 @@ test('Firmware C++ masked PTT, Vietnamese/Korean responses, playback and abort',
     }
     block = direction === 'reverse';
   }
+  asrMode = 'silent';
+  peer.stdin.write('forward\n');
+  for (let i = 0; i < 4; i++) await forward();
+  await check('stt');
+  await check('skip');
+  asrMode = 'timeout';
+  peer.stdin.write('reverse\n');
+  for (let i = 0; i < 4; i++) await forward();
+  const { payload } = await check('error');
+  assert.equal(JSON.parse(payload.toString()).code, 'asr_timeout');
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 200 / 60000);
 });
 
 test('Device endpoints fail closed even outside production, health and languages stay public', async t => {
@@ -490,6 +505,35 @@ test('Deepgram failure falls back to Groq with the entire turn as a language-spe
   assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
 });
 
+test('Real WebSocket reconnect replays the whole recording and discards old finals', { timeout: 5000 }, async t => {
+  const { server, Socket } = await deepgramServer(t);
+  const s = await service(t, { env: deepgramEnv, deepgramSocket: Socket });
+  const ws = await open(s);
+  const first = once(server, 'connection');
+  ws.send(start, loud);
+  const [old] = await first;
+  assert.deepEqual(await once(old, 'message'), [loud, true]);
+  const final = (text, duration) => JSON.stringify({
+    type: 'Results', is_final: true, start: 0, duration, channel: { alternatives: [{ transcript: text }] }
+  });
+  old.send(final('stale', 0.02));
+  const second = once(server, 'connection');
+  old.close(1011);
+  const [fresh] = await second;
+  assert.deepEqual(await once(fresh, 'message'), [loud, true]);
+  const frames = [];
+  fresh.on('message', (data, binary) => {
+    if (binary) return frames.push(data);
+    assert.equal(JSON.parse(data).type, 'CloseStream');
+    fresh.send(final('xin chào', 0.04));
+    fresh.send(JSON.stringify({ type: 'Metadata', duration: 0.04 }));
+  });
+  ws.send(pcm, stop);
+  assert.equal((await ws.next()).text, 'xin chào');
+  assert.deepEqual(frames, [pcm]);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
 test('Aborted Deepgram turn closes upstream, records streamed minutes and never falls back', async t => {
   const { server, Socket } = await deepgramServer(t);
   let calls = 0;
@@ -644,6 +688,53 @@ test('Silent turns skip Groq even on failed Deepgram startup', async t => {
   assert.equal(requests, 0);
 });
 
+test('Groq timeout closes the HTTP socket during a partial response, then accepts a new turn', { timeout: 5000 }, async t => {
+  const api = http.createServer();
+  api.listen(0, '127.0.0.1');
+  await once(api, 'listening');
+  t.after(() => api.close());
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'groq', GROQ_API_KEY: 'fixture', ASR_TIMEOUT_MS: 400 },
+    fetchImpl: (_, init) => fetch('http://127.0.0.1:' + api.address().port, init)
+  });
+  const ws = await open(s);
+  const pending = once(api, 'request');
+  ws.send({ ...start, turn_id: 'slow' }, loud, stop);
+  const [req, res] = await pending;
+  req.resume();
+  const closed = once(res, 'close');
+  res.write('{"text":"incomplete');
+  assert.equal((await ws.next()).code, 'groq_timeout');
+  await closed;
+  assert.equal(res.writableEnded, false);
+  api.once('request', (request, response) => {
+    request.resume();
+    response.end('{"text":"xin chào"}');
+  });
+  ws.send({ ...start, turn_id: 'fresh' }, loud, stop);
+  const result = await ws.next();
+  assert.equal(result.turn_id, 'fresh');
+  assert.equal(result.text, 'xin chào');
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
+test('Streaming quota rejection records the received frame once before disconnect', async t => {
+  let attempts = 0;
+  const s = await service(t, {
+    env: { ...deepgramEnv, TRANSLATE_RATE_LIMIT_MAX: 1 },
+    deepgramSocket: class { constructor() { attempts++; throw new Error('unexpected'); } }
+  });
+  const ws = await open(s);
+  assert.equal((await s.request('/translate', { text: 'xin chào', source: 'vi', target: 'ko' })).status, 200);
+  ws.send({ ...start, turn_id: 'limited' }, loud);
+  assert.equal((await ws.next()).status, 429);
+  assert.equal(attempts, 0);
+  await s.restart();
+  const row = JSON.parse(await fs.readFile(s.file + '.asr.jsonl', 'utf8'));
+  assert.equal(row.turnId, 'limited');
+  assert.equal(row.durationMs, 20);
+});
+
 test('Groq HTTP 429 on local server is terminal and counted once', async t => {
   let calls = 0;
   const api = http.createServer((req, res) => {
@@ -750,6 +841,22 @@ test('ASR storage failure is visible in health and the active turn', async t => 
   const health = await (await s.request('/healthz')).json();
   assert.equal(health.journalStorageError, true);
   assert.equal(health.asrJournalFailures, 1);
+});
+
+test('Firmware v6 requires IDs and rejects stale controls without ending the active recording', async t => {
+  const s = await service(t, { asr: () => '' });
+  const ws = await open(s, { ...hello, version: 6 });
+  ws.send(start, { ...start, turn_id: 'a' }, loud, stop, { type: 'abort' },
+    { type: 'abort', turn_id: 'previous' }, { ...stop, turn_id: 'a', frame_count: 1 });
+  for (const code of ['invalid_turn_id', 'stale_turn', 'stale_turn', 'stale_turn']) {
+    assert.equal((await ws.next()).code, code);
+  }
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send({ ...start, turn_id: 'a' }, { ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'b' });
+  assert.equal((await ws.next()).code, 'invalid_turn_id');
+  assert.equal((await ws.next()).code, 'frame_count_mismatch');
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
 });
 
 test('PTT accepts exactly max_frames and detects missing device audio', async t => {

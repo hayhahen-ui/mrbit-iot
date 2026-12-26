@@ -892,9 +892,11 @@ async function translateText(
             { role: 'user', content: reviseUser }
           ]
         });
+        signal?.throwIfAborted();
         reg.markSuccess(cand.provider, cand.model);
         return { translatedText: revised, provider: cand.provider, model: cand.model, revised: true };
       } catch (err) {
+        signal?.throwIfAborted();
         logProviderFailure(cand.provider, err, cand.model);
         reg.markFailure(cand.provider, cand.model, err && err.providerCode);
         if (!isRetryableProviderError(err)) break;
@@ -968,6 +970,7 @@ async function translateText(
                   { role: 'user', content: cleanText }
                 ]
               });
+              signal?.throwIfAborted();
               reg.markSuccess(item.provider, item.model);
               const revision = await runRevision({
                 provider: item.provider,
@@ -985,6 +988,7 @@ async function translateText(
                 usedGlossary: true
               });
             } catch (err) {
+              signal?.throwIfAborted();
               logProviderFailure(item.provider, err, item.model);
               reg.markFailure(item.provider, item.model, err && err.providerCode);
               if (!isRetryableProviderError(err)) {
@@ -998,6 +1002,7 @@ async function translateText(
           }
         }
       } catch (err) {
+        signal?.throwIfAborted();
         logProviderFailure('unknown', err);
         cloudFailed = true;
       }

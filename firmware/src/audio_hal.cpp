@@ -174,7 +174,7 @@ size_t AudioHal::ampPump() {
   if (!ampOn_) return 0;
   size_t total = 0;
   for (int iter = 0; iter < 4; ++iter) {
-    const size_t n = gTxRing.read(gMono, kStageFrames);
+    const size_t n = gTxRing.peek(gMono, kStageFrames);
     if (n == 0) break;
     for (size_t i = 0; i < n; ++i) {
       gStereo[2 * i] = gMono[i];
@@ -183,9 +183,10 @@ size_t AudioHal::ampPump() {
     size_t written = 0;
     const esp_err_t e =
         i2s_channel_write(gTx, gStereo, n * 2 * sizeof(int16_t), &written, 20);
-    if (e != ESP_OK) break;
-    total += written / (2 * sizeof(int16_t));
-    if (written < n * 2 * sizeof(int16_t)) break;
+    const size_t accepted = written / (2 * sizeof(int16_t));
+    gTxRing.consume(accepted);
+    total += accepted;
+    if (e != ESP_OK || accepted < n) break;
   }
   return total;
 }
@@ -367,13 +368,14 @@ size_t AudioHal::ampPump() {
   int16_t chunk[pcm::kFrameSamples];
   size_t total = 0;
   for (int i = 0; i < 4; ++i) {
-    const size_t n = gTxRing.read(chunk, pcm::kFrameSamples);
+    const size_t n = gTxRing.peek(chunk, pcm::kFrameSamples);
     if (n == 0) break;
     size_t written = 0;
     const esp_err_t e = i2s_channel_write(gAmpTx, chunk, n * sizeof(int16_t), &written, 20);
-    if (e != ESP_OK) break;
-    total += written / sizeof(int16_t);
-    if (written < n * sizeof(int16_t)) break;  // DMA day, pump tiep vong sau
+    const size_t accepted = written / sizeof(int16_t);
+    gTxRing.consume(accepted);
+    total += accepted;
+    if (e != ESP_OK || accepted < n) break;
   }
   return total;
 }

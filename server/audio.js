@@ -97,7 +97,7 @@ function createDeviceGateway(options) {
 
   function session(deviceId, ip) {
     const session_id = randomUUID();
-    let ready = false, frames = null, job = null, turns = 0;
+    let ready = false, strictTurns = false, frames = null, job = null, turns = 0;
     let stream = null, turnId, deadline, recordTimer;
     const usedIds = new Set();
     const lifetime = new AbortController();
@@ -222,21 +222,20 @@ function createDeviceGateway(options) {
           abort();
           return error(ws, payload.length !== FRAME_BYTES ? 'invalid_pcm_frame' : 'audio_too_long');
         }
-        // Reserve the turn before the first upstream byte, including for aborted streams.
-        if (!frames.length && speech.streaming) {
+        // Count every accepted PCM frame, even if admission to the upstream fails.
+        frames.push(payload);
+        if (frames.length === 1 && speech.streaming) {
           if (!reserveTurn(ws)) return;
           try {
             stream = speech.startStream(source);
           } catch {
             console.warn('[asr] deepgram_init_failed');
             if (!speech.canFallback) {
-              frames.push(payload);
               abort();
               return error(ws, 'asr_failed');
             }
           }
         }
-        frames.push(payload);
         stream?.send(payload);
         return;
       }
@@ -251,8 +250,8 @@ function createDeviceGateway(options) {
       if (typeof msg?.type !== 'string') return error(ws, 'invalid_message');
       if (msg.type === 'ping') return send(ws, { type: 'pong', ts: now() });
       if ((msg.type === 'abort' || (msg.type === 'listen' && msg.state === 'stop')) &&
-          msg.turn_id !== undefined && msg.turn_id !== turnId) {
-        return error(ws, 'stale_turn', { turn_id: msg.turn_id });
+          ((strictTurns && !validId(msg.turn_id)) || (msg.turn_id !== undefined && msg.turn_id !== turnId))) {
+        return error(ws, 'stale_turn', { turn_id: validId(msg.turn_id) ? msg.turn_id : undefined });
       }
       if (msg.type === 'abort') {
         abort();
@@ -270,16 +269,21 @@ function createDeviceGateway(options) {
             Object.keys(ap).some(k => !Object.hasOwn(AUDIO, k) || ap[k] !== AUDIO[k]))) {
           return error(ws, 'invalid_audio_params');
         }
-        source = from;
-        target = to;
         if (msg.type === 'hello') {
+          strictTurns ||= msg.version === 6;
+          source = from;
+          target = to;
           ready = true;
           return send(ws, { type: 'hello', version: 6, transport: 'websocket', source, target,
             audio_params: AUDIO, max_frames: maxFrames, turn_timeout_ms: turnMs, turn_id: undefined });
         }
-        const id = msg.turn_id ?? randomUUID();
-        if (!validId(id) || usedIds.has(id)) return error(ws, 'invalid_turn_id');
+        const id = strictTurns ? msg.turn_id : msg.turn_id ?? randomUUID();
+        if (!validId(id) || usedIds.has(id)) {
+          return error(ws, 'invalid_turn_id', { turn_id: validId(id) ? id : undefined });
+        }
         if (usedIds.size >= 1000) return error(ws, 'session_turn_limit', { status: 429, turn_id: id });
+        source = from;
+        target = to;
         turnId = id;
         usedIds.add(id);
         frames = [];
@@ -297,7 +301,7 @@ function createDeviceGateway(options) {
       if (msg.type === 'listen' && msg.state === 'stop') {
         const recording = finishRecording();
         if (!recording.chunks?.length) { abort(); return error(ws, 'empty_audio'); }
-        if (msg.frame_count !== undefined && msg.frame_count !== recording.chunks.length) {
+        if ((strictTurns || msg.frame_count !== undefined) && msg.frame_count !== recording.chunks.length) {
           abort();
           return error(ws, 'frame_count_mismatch');
         }

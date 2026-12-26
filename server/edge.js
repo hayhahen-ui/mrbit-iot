@@ -50,8 +50,16 @@ async function renderEdge({ text, voice, timeout }) {
   }
 }
 
+function edgeFailure(err) {
+  const known = ['edge_timeout', 'worker_exit', 'empty_audio', 'invalid_mp3', 'speech_size'];
+  return known.includes(err?.message) ? err.message : 'render_failed';
+}
+
 if (parentPort && workerData?.edgeVoice) {
-  renderEdge(workerData).then(pcm => parentPort.postMessage(pcm), () => parentPort.postMessage(null));
+  renderEdge(workerData).then(
+    pcm => parentPort.postMessage({ pcm }),
+    err => parentPort.postMessage({ reason: edgeFailure(err) })
+  );
 }
 
 async function renderInWorker(text, voice, signal, timeout) {
@@ -63,7 +71,7 @@ async function renderInWorker(text, voice, signal, timeout) {
       signal.addEventListener('abort', abort, { once: true });
       worker.once('error', reject);
       worker.once('exit', () => reject(new Error('worker_exit')));
-      worker.once('message', data => data ? resolve(Buffer.from(data)) : reject(new Error('edge_render')));
+      worker.once('message', ({ pcm, reason }) => pcm ? resolve(Buffer.from(pcm)) : reject(new Error(reason)));
     });
   } finally {
     signal.removeEventListener('abort', abort);
@@ -94,8 +102,7 @@ function createEdgeVoice(timeout, resample, render = renderInWorker) {
         break;
       } catch (err) {
         signal.throwIfAborted();
-        const reason = ['edge_timeout', 'worker_exit', 'empty_audio'].includes(err?.message) ? err.message : 'render_failed';
-        console.warn('[edge]', voice, attempt, reason, attempt === 1 ? 'retry' : 'text_only');
+        console.warn('[edge]', voice, attempt, edgeFailure(err), attempt === 1 ? 'retry' : 'text_only');
         if (attempt === 2) throw new Error('edge_failed');
       }
     }

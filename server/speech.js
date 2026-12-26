@@ -1,9 +1,8 @@
 'use strict';
 
 const { languageInfo } = require('./languages');
-const { createDeepgram } = require('./deepgram');
+const { createDeepgram, validSpeechKey: keyOK } = require('./deepgram');
 const { stage, budget } = require('./deadline');
-const keyOK = key => typeof key === 'string' && /^[a-zA-Z0-9_.-]+$/.test(key);
 const { createEdgeVoice } = require('./edge');
 
 const AUDIO = Object.freeze({ format: 'pcm16', sample_rate: 16000, channels: 1, frame_duration: 20 });

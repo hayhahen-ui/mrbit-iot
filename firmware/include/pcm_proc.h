@@ -24,6 +24,9 @@ class Ring {
   Ring(int16_t* storage, size_t capacitySamples);
   size_t write(const int16_t* src, size_t n);  // tra ve so mau ghi duoc (day -> bo phan du)
   size_t read(int16_t* dst, size_t n);         // tra ve so mau doc duoc
+  // DMA writes may be partial. Remove only the samples accepted by the driver.
+  size_t peek(int16_t* dst, size_t n) const;
+  void consume(size_t n);
   size_t available() const { return count_; }
   size_t space() const { return capacity_ - count_; }
   size_t capacity() const { return capacity_; }

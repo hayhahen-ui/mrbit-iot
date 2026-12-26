@@ -1,4 +1,5 @@
 #include "ws_client.h"
+#include "pcm_proc.h"
 
 #include <WiFi.h>
 #include <esp_random.h>
@@ -330,6 +331,8 @@ void WssClient::readSocket_(unsigned long now) {
     }
     if (parser_.headerReady()) {
       const uint8_t op = parser_.opcode();
+      // Deliver the preceding PCM to the amp ring before a trailing tts.stop.
+      if (op == wsframe::kText && binaryPending()) return;
       if (parser_.payloadRemaining() == 0) {
         if (!finishFrame_(now)) return;
         continue;
@@ -370,6 +373,10 @@ void WssClient::readSocket_(unsigned long now) {
       budget -= got;
       if (parser_.headerReady()) {
         curOpcode_ = parser_.opcode();
+        if (curOpcode_ == wsframe::kBinary && parser_.payloadRemaining() != pcm::kFrameBytes) {
+          closeNow("invalid_pcm_frame");
+          return;
+        }
         if (curOpcode_ == wsframe::kText) {
           if (parser_.payloadRemaining() > wsframe::kMaxTextPayload) {
             closeNow("text_too_large");

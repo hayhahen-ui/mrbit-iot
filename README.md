@@ -31,7 +31,7 @@ Dùng `npm start` để chạy `server/gateway.js`. Xem [firmware/README.md](fir
 Gửi từng đối tượng dưới đây trong **một message text riêng**. Chờ phản hồi hello trước khi bắt đầu. Giữa start và stop, gửi từng message binary **640 byte** PCM16 signed little-endian mono, 16.000 Hz, 320 mẫu mỗi 20 ms, không có header WAV.
 
 ```json
-{"type":"hello","source":"vi","target":"ko","audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
+{"type":"hello","version":6,"source":"vi","target":"ko","audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
 {"type":"listen","state":"start","turn_id":"1","source":"vi","target":"ko"}
 {"type":"listen","state":"stop","turn_id":"1","frame_count":50}
 ```

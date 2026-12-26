@@ -53,6 +53,17 @@ int main() {
   CHECK(ring.empty());
   CHECK(ring.read(out, 1) == 0);
 
+  // Partial DMA write across ring wrap, then discard the tail on abort.
+  CHECK(ring.write(in, 6) == 6);
+  CHECK(ring.peek(out, 6) == 6);
+  CHECK(ring.available() == 6 && out[0] == 1 && out[5] == 6);
+  ring.consume(2);
+  CHECK(ring.peek(out, 6) == 4 && out[0] == 3 && out[3] == 6);
+  ring.consume(0);
+  CHECK(ring.available() == 4);
+  ring.reset();
+  CHECK(ring.peek(out, 6) == 0);
+
   // Framer: 700 mau -> 2 frame (640) + 60 du; 260 mau nua -> 1 frame, con 0.
   int16_t big[700];
   for (int i = 0; i < 700; ++i) big[i] = static_cast<int16_t>(i);

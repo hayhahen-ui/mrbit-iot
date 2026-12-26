@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "pcm_proc.h"
 
 #include <cstdio>
 
@@ -162,11 +163,22 @@ static unsigned number(const std::string& json, const char* key) {
   return p < json.size() && (json[p] == ',' || json[p] == '}') ? value : 0;
 }
 
+static bool compatibleAudio(const std::string& json) {
+  size_t start;
+  if (!findField(json, "audio_params", &start) || json[start] != '{') return false;
+  const auto params = json.substr(start);
+  std::string format;
+  return jsonGetString(params, "format", &format) && format == "pcm16" &&
+         number(params, "sample_rate") == pcm::kSampleRate && number(params, "channels") == 1 &&
+         number(params, "frame_duration") == pcm::kFrameMs;
+}
+
 std::string VoiceTurn::hello(const char* partner) {
   phase = Phase::Hello;
   id.clear();
   maxFrames = 0;
-  return "{\"type\":\"hello\",\"source\":\"vi\",\"target\":\"" + jsonEscape(partner) +
+  target = partner;
+  return "{\"type\":\"hello\",\"version\":6,\"source\":\"vi\",\"target\":\"" + jsonEscape(partner) +
       "\",\"audio_params\":{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}}";
 }
 
@@ -196,9 +208,15 @@ Event VoiceTurn::receive(const std::string& json) {
   std::string type, state, turn, lang;
   if (!jsonGetString(json, "type", &type)) return Event::Ignore;
   if (type == "hello" && phase == Phase::Hello) {
+    if (number(json, "version") != 6 || !compatibleAudio(json) ||
+        !jsonGetString(json, "source", &lang) || lang != "vi" ||
+        !jsonGetString(json, "target", &lang) || lang != target) {
+      error = "incompatible_hello";
+      return Event::Error;
+    }
     maxFrames = number(json, "max_frames");
     deadlineMs = number(json, "turn_timeout_ms");
-    if (!maxFrames || !deadlineMs || deadlineMs >= 30000 || maxFrames > deadlineMs / 20) {
+    if (!maxFrames || !deadlineMs || deadlineMs >= 30000 || maxFrames > deadlineMs / pcm::kFrameMs) {
       maxFrames = 0;
       error = "invalid_limits";
       return Event::Error;
@@ -207,13 +225,14 @@ Event VoiceTurn::receive(const std::string& json) {
     return Event::Hello;
   }
   if (type == "journal" || type == "shadow" || type == "pong") return Event::Ignore;
-  if (jsonGetString(json, "turn_id", &turn) && turn != id) return Event::Ignore;
+  jsonGetString(json, "turn_id", &turn);
+  if (turn != id || phase == Phase::Ready) return Event::Ignore;
   if (type == "error") {
     if (!jsonGetString(json, "code", &error)) error = "gateway_error";
     phase = Phase::Ready;
     return Event::Error;
   }
-  if (turn.empty() || phase == Phase::Ready) return Event::Ignore;
+  if (turn.empty()) return Event::Ignore;
   if (type == "stt" && phase == Phase::Stt && jsonGetString(json, "source", &lang) &&
       lang == source && jsonGetString(json, "text", &text)) {
     phase = text.empty() ? Phase::Tts : Phase::Translation;
@@ -226,7 +245,7 @@ Event VoiceTurn::receive(const std::string& json) {
     return Event::Translation;
   }
   if (type == "tts" && jsonGetString(json, "state", &state)) {
-    if (state == "start" && phase == Phase::Tts && !text.empty() &&
+    if (state == "start" && phase == Phase::Tts && !text.empty() && compatibleAudio(json) &&
         jsonGetString(json, "target", &lang) && lang == target) {
       phase = Phase::Playing;
       return Event::Play;

@@ -87,6 +87,32 @@ int main() {
   // jsonGetString: doi tuong long nhau khong lam sai key ngoai cung.
   CHECK(proto::jsonGetString("{\"a\":{\"b\":\"nested\"},\"b\":\"outer\"}", "b", &v) && v == "outer");
 
+  {
+    proto::VoiceTurn turn;
+    using proto::Event;
+    const std::string ack = R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":50,"turn_timeout_ms":29000,"audio_params":)";
+    const std::string valid = R"({"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})";
+    const std::string invalid = R"({"format":"pcm16","sample_rate":24000,"channels":1,"frame_duration":20}})";
+    turn.hello("ko");
+    CHECK(turn.receive(ack + invalid) == Event::Error);
+    CHECK(turn.maxFrames == 0);
+    CHECK(turn.receive(ack + valid) == Event::Hello);
+    CHECK(turn.maxFrames == 50);
+    CHECK(!turn.start(false, "ko").empty());
+    CHECK(turn.stop(51).empty());
+    CHECK(!turn.stop(50).empty());
+    CHECK(turn.receive(R"({"type":"error","turn_id":"previous","code":"turn_timeout"})") == Event::Ignore);
+    CHECK(turn.receive(R"({"type":"stt","turn_id":"1","source":"vi","text":"xin chào"})") == Event::Stt);
+    CHECK(turn.receive(R"({"type":"translation","turn_id":"1","source":"vi","target":"ko","text":"안녕하세요"})") == Event::Translation);
+    const std::string play = R"({"type":"tts","state":"start","turn_id":"1","target":"ko","audio_params":)";
+    CHECK(turn.receive(play + invalid) == Event::Error);
+    turn.abort();
+    CHECK(turn.receive(play + valid) == Event::Ignore);
+    CHECK(!turn.start(true, "ko").empty());
+    CHECK(turn.receive(R"({"type":"error","turn_id":"2","code":"turn_timeout"})") == Event::Error);
+    CHECK(turn.error == "turn_timeout");
+  }
+
   if (gFail) {
     std::printf("test_protocol: %d failure(s)\n", gFail);
     return 1;

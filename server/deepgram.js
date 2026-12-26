@@ -4,13 +4,17 @@ const WebSocket = require('ws');
 const MAX_BUFFERED = 128 * 1024;
 const CLOSE = JSON.stringify({ type: 'CloseStream' });
 
+function validSpeechKey(key) {
+  return typeof key === 'string' && /^[a-zA-Z0-9_.-]+$/.test(key);
+}
+
 function createDeepgram(Socket = WebSocket, keepAliveMs = 4000) {
   let failures = 0, retryAt = 0;
   function failed() {
     if (++failures >= 3) retryAt = Date.now() + 15000;
   }
   function open(key, language, timeout) {
-    if (!/^[a-zA-Z0-9_.-]+$/.test(key) || Date.now() < retryAt) throw new Error('deepgram_unavailable');
+    if (!validSpeechKey(key) || Date.now() < retryAt) throw new Error('deepgram_unavailable');
     const query = new URLSearchParams({
       model: 'nova-3', language, encoding: 'linear16', sample_rate: '16000', channels: '1',
       endpointing: 'false', interim_results: 'false'
@@ -127,4 +131,4 @@ function createDeepgram(Socket = WebSocket, keepAliveMs = 4000) {
   return { open };
 }
 
-module.exports = { createDeepgram };
+module.exports = { createDeepgram, validSpeechKey };

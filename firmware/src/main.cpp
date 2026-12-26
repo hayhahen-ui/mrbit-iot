@@ -249,6 +249,8 @@ void handleGateway(uint32_t now) {
     return;
   }
   if (!voice.maxFrames && now - helloAt > cfg::kWsTimeoutMs) return enterFault("hello_timeout", now);
+  if (wss.binaryPending() && (fsm.state != State::Playing || receivedStop))
+    return enterFault("unexpected_pcm", now);
   std::string text;
   if (!wss.popText(text)) return;
   switch (voice.receive(text)) {
@@ -275,15 +277,15 @@ void runFsm(uint32_t now) {
   pttB.update(digitalRead(cfg::kPttForeignToVi) == LOW || gTouchZone == 1, now);
   if (fsm.state == State::Playing || fsm.state == State::WaitingReply) {
     if (pttA.consumePress() || pttB.consumePress()) return enterFault("ptt_abort", now);
-    if (!receivedStop && now - gTurnStartMs >= voice.deadlineMs) return enterFault("turn_timeout", now);
+    if (now - gTurnStartMs >= voice.deadlineMs) return enterFault("turn_timeout", now);
   }
 
   switch (fsm.state) {
     case State::Idle: {
       audio.micEnable(false);
-      if (!helloSent || !voice.maxFrames) break;
       const bool pressA = pttA.consumePress();
       const bool pressB = pttB.consumePress();
+      if (!helloSent || !voice.maxFrames) break;
       // Nhan ca 2 nut cung luc: bo qua (khong mo nham huong).
       if (pressA && !pressB) beginTurn(Direction::ViToForeign, now);
       else if (pressB && !pressA) beginTurn(Direction::ForeignToVi, now);
@@ -309,10 +311,6 @@ void runFsm(uint32_t now) {
     }
     case State::WaitingReply: {
       audio.micEnable(false);
-      if (wss.binaryPending() > 0) {
-        enterFault("binary_before_result", now);
-        break;
-      }
       if (!wss.connected()) {
         enterFault("ws_lost_reply", now);
         break;
