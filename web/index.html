@@ -2,7 +2,14 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="MRBIT IoT">
+  <link rel="apple-touch-icon" sizes="180x180" href="/icon-180.png">
+  <link rel="manifest" href="/manifest.webmanifest">
   <title>MRBIT IoT — Dịch giọng nói 5 ngôn ngữ</title>
   <style>
     :root {
@@ -27,6 +34,8 @@
       display: flex;
       justify-content: center;
       padding: 20px 14px;
+      padding: max(20px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+               max(20px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
     }
     .app {
       width: 100%;
@@ -1943,6 +1952,15 @@
       if (provisionTokenEl) provisionTokenEl.addEventListener('change', handleDetect);
       handleDetect();
     })();
+  </script>
+  <script>
+    if ('serviceWorker' in navigator && window.isSecureContext) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(function () {
+          console.warn('Không thể bật hỗ trợ ngoại tuyến.');
+        });
+      });
+    }
   </script>
 </body>
 </html>
