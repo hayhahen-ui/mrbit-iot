@@ -51,6 +51,24 @@ uint32_t gLastTouchPollMs = 0;
 int gTouchZone = -1;
 bool gCaOk = false;
 
+#ifdef MRBIT_WEB_IMAGE
+bool parseProvision(const std::string& raw, ProvisionedCfg& cfg) {
+  std::string op, dev, ssid, pass, tok;
+  if (!proto::jsonGetString(raw, "op", &op) || op != "provision" ||
+      !proto::jsonGetString(raw, "deviceId", &dev) || dev.empty() || dev.size() > 96 ||
+      !proto::jsonGetString(raw, "ssid", &ssid) || ssid.empty() || ssid.size() > 32 ||
+      !proto::jsonGetString(raw, "password", &pass) || (!pass.empty() && pass.size() < 8) || pass.size() > 63 ||
+      !proto::jsonGetString(raw, "token", &tok) || tok.size() < 8 || tok.size() > 256) {
+    return false;
+  }
+  cfg.deviceId = dev.c_str();
+  cfg.ssid = ssid.c_str();
+  cfg.pass = pass.c_str();
+  cfg.token = tok.c_str();
+  return true;
+}
+#endif
+
 void loadProvisionedCfg() {
   gCfg.ssid = WIFI_SSID;
   gCfg.pass = WIFI_PASSWORD;
@@ -61,6 +79,13 @@ void loadProvisionedCfg() {
   if (gCfg.url == "wss://iot.example.com/ws") gCfg.url = "wss://mrbit-iot.onrender.com/ws/audio";
 #endif
   Preferences prefs;
+#ifdef MRBIT_WEB_IMAGE
+  // Independent of old gw_url and credentials left on a previously used board.
+  if (prefs.begin("mrbit-web", true)) {
+    parseProvision(prefs.getString("profile").c_str(), gCfg);
+    prefs.end();
+  }
+#else
   if (prefs.begin("mrbit", true)) {
     if (prefs.isKey("wifi_ssid")) gCfg.ssid = prefs.getString("wifi_ssid", gCfg.ssid);
     if (prefs.isKey("wifi_pass")) gCfg.pass = prefs.getString("wifi_pass", gCfg.pass);
@@ -69,8 +94,10 @@ void loadProvisionedCfg() {
     if (prefs.isKey("device_token")) gCfg.token = prefs.getString("device_token", gCfg.token);
     prefs.end();
   }
+#endif
 }
 
+#ifndef MRBIT_WEB_IMAGE
 bool isAllowedProvKey(const String& key) {
   return key == "wifi_ssid" || key == "wifi_pass" || key == "gw_url" ||
          key == "device_id" || key == "device_token";
@@ -84,6 +111,7 @@ bool isValidProvValue(const String& key, const String& val) {
   if (key == "gw_url") return val.startsWith("wss://") && val.length() <= 192;
   return false;
 }
+#endif
 
 // Provisioning qua serial vat ly: ho tro ca "prov_set <key>=<value>" + "prov_status" + "prov_reboot"
 // va giao thuc JSON cua firmware/provision.py & Web Serial ("MRBIT?" -> {"op":"provision",...}).
@@ -95,9 +123,22 @@ void pollSerialProvisioning() {
     if (c == '\n' || c == '\r') {
       line.trim();
       if (line == "MRBIT?") {
-        Serial.println("MRBIT ES3C28P READY");
+        if (cfg::kBoardEs3c28p) Serial.println("MRBIT ES3C28P READY");
       } else if (line.startsWith("{")) {
         const std::string raw(line.c_str(), line.length());
+#ifdef MRBIT_WEB_IMAGE
+        ProvisionedCfg profile;
+        Preferences prefs;
+        bool saved = false;
+        if (parseProvision(raw, profile) && prefs.begin("mrbit-web", false)) {
+          // Keep the web profile atomic and independent of legacy gateway overrides.
+          saved = prefs.putString("profile", line) == line.length();
+          prefs.end();
+        }
+        Serial.println(saved ? "MRBIT SAVED" : "MRBIT INVALID");
+      } else if (line == "MRBIT WEB?") {
+        Serial.println("MRBIT ES3C28P WEB READY");
+#else
         std::string op, dev, ssid, pass, tok, gwUrl;
         const bool hasGwUrl = proto::jsonGetString(raw, "gwUrl", &gwUrl);
         const bool gwUrlOk = !hasGwUrl || gwUrl.empty() ||
@@ -160,6 +201,7 @@ void pollSerialProvisioning() {
             tokSet ? static_cast<unsigned>(gCfg.token.length()) : 0u,
             gCfg.url.c_str(),
             gCaOk ? 1 : 0);
+#endif
       } else if (line == "prov_reboot") {
         Serial.println("[prov] reboot");
         delay(50);
@@ -694,6 +736,9 @@ void maintainWifi(uint32_t now) {
 }  // namespace
 
 void setup() {
+#ifdef MRBIT_BOARD_ES3C28P
+  Serial.setRxBufferSize(2048);
+#endif
   Serial.begin(115200);
   delay(50);
   pinMode(cfg::kPttViToForeign, INPUT_PULLUP);

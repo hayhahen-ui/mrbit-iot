@@ -26,8 +26,8 @@
         {
           "path": "firmware.bin",
           "offset": 65536,
-          "sha256": "7e1cce98524d7cc2ee5499158be6c0bf56244f83f42245a2d59708d6f60e7cab",
-          "md5": "d1a8ead37ae5eb83bbc806209c7fec22"
+          "sha256": "0e02e08e030622f7a23b2fd87ef070cc5cbfe9a61a78f56e3a585a328e6dcf99",
+          "md5": "03d898b2b30af60254bfb3b970665998"
         }
       ]
     }
