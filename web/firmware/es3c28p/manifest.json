@@ -1,0 +1,78 @@
+{
+  "name": "MRBIT IoT — ES3C28P Voice Translator",
+  "version": "6.0.0",
+  "new_install_prompt_erase": true,
+  "new_install_improv_wait_time": 0,
+  "board": {
+    "model": "ES3C28P",
+    "displayVariantNote": "Chỉ dành cho LCDWIKI/QDtech ES3C28P 2.8\" cảm ứng FT6336G (ES3N28P không có cảm ứng)",
+    "mcu": "ESP32-S3R8 (ESP32-S3-N16R8)",
+    "flashSize": "16MB",
+    "flashSizeBytes": 16777216,
+    "memoryType": "qio_opi (Flash QIO 80MHz + Octal PSRAM 8MB)",
+    "partitions": "default_16MB.csv",
+    "usb": {
+      "connector": "USB-C Native (GPIO19 D- / GPIO20 D+)",
+      "vid": "0x303A",
+      "pid": "0x1001",
+      "mode": "Hardware USB Serial/JTAG (ARDUINO_USB_MODE=1, ARDUINO_USB_CDC_ON_BOOT=1)"
+    },
+    "peripherals": {
+      "codec": "ES8311 (I2C 0x18, MCLK=4, BCLK=5, DIN=6, WS=7, DOUT=8)",
+      "amp": "FM8002E PA_EN GPIO1 (Active LOW: LOW=bật, HIGH=tắt fail-safe)",
+      "display": "ILI9341V 240x320 IPS SPI (CS=10, MOSI=11, SCK=12, MISO=13, DC=46, BL=45)",
+      "touch": "FT6336G (I2C 0x38, SDA=16, SCL=15, INT=17, RST=18)",
+      "pttExternal": "GPIO14 (VI->Ngoại) / GPIO21 (Ngoại->VI), INPUT_PULLUP"
+    },
+    "forbiddenGpios": [
+      35,
+      36,
+      37
+    ],
+    "hardwareVerified": false,
+    "generatedAt": "2026-12-26T02:53:27.427Z"
+  },
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "name": "bootloader",
+          "path": "bootloader.bin",
+          "offset": 0,
+          "offsetHex": "0x0000",
+          "size": 20096,
+          "sha256": "57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84",
+          "role": "Second-stage bootloader ESP32-S3 (ROM nhảy vào 0x0000)"
+        },
+        {
+          "name": "partitions",
+          "path": "partitions.bin",
+          "offset": 32768,
+          "offsetHex": "0x8000",
+          "size": 3072,
+          "sha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+          "role": "Bảng phân vùng 16MB (default_16MB.csv: nvs, otadata, app0, app1, spiffs, coredump)"
+        },
+        {
+          "name": "boot_app0",
+          "path": "boot_app0.bin",
+          "offset": 57344,
+          "offsetHex": "0xE000",
+          "size": 8192,
+          "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+          "role": "Khởi tạo phân vùng otadata trỏ vào app0 (ota_0 @ 0x10000)"
+        },
+        {
+          "name": "app",
+          "path": "firmware.bin",
+          "offset": 65536,
+          "offsetHex": "0x10000",
+          "size": 1182448,
+          "sha256": "cde94d7f56ce3e15adcdb6ce9d4be525622ad6845c6953fdcbce601968ed1fd3",
+          "role": "Ứng dụng MRBIT ES3C28P (ES8311 + ILI9341V + FT6336G + WSS TLS CA)"
+        }
+      ]
+    }
+  ]
+}
