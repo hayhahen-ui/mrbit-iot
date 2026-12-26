@@ -38,6 +38,9 @@
     header {
       text-align: center;
     }
+    header nav { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
+    header a { color: #bfdbfe; border: 1px solid #475e80; border-radius: 9px; padding: 9px 13px; text-decoration: none; font-weight: 600; }
+    header a:hover { background: #243857; }
     header h1 {
       margin: 0 0 6px;
       font-size: 1.5rem;
@@ -46,6 +49,29 @@
       margin: 0;
       color: var(--muted);
       font-size: 0.92rem;
+    }
+    .top-nav {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .top-nav a {
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 10px;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .top-nav a:hover,
+    .top-nav a[aria-current="page"] {
+      background: #26354d;
+      color: #f8fafc;
     }
     .card {
       background: var(--card);
@@ -326,6 +352,12 @@
     <header>
       <h1>MRBIT IoT — Dịch giọng nói 5 ngôn ngữ</h1>
       <p>Chọn ngôn ngữ nguồn/đích, nhấn giữ nút để nói, nhả nút để dịch và phát âm thanh</p>
+      <nav class="top-nav" aria-label="Điều hướng MRBIT IoT">
+        <a href="/" aria-current="page">Dịch giọng nói</a>
+        <a href="/flash">Nạp Firmware ES3C28P</a>
+        <a href="/mindmap-es3c28p">Mindmap Vận hành</a>
+      </nav>
+      <nav><a href="/firmware">Nạp firmware ES3C28P</a><a href="/guide">Sơ đồ vận hành</a></nav>
     </header>
 
     <section class="card">

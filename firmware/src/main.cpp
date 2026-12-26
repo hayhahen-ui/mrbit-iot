@@ -11,6 +11,7 @@
 
 #include "audio_hal.h"
 #include "config.h"
+#include "default_gateway_ca.h"
 #include "display_es3.h"
 #include "fsm.h"
 #include "pcm_proc.h"
@@ -48,6 +49,7 @@ ProvisionedCfg gCfg;
 String gLastTranslated;
 uint32_t gLastTouchPollMs = 0;
 int gTouchZone = -1;
+bool gCaOk = false;
 
 void loadProvisionedCfg() {
   gCfg.ssid = WIFI_SSID;
@@ -69,8 +71,23 @@ void loadProvisionedCfg() {
   }
 }
 
-// Provisioning qua serial vat ly: ho tro ca "prov_set <key>=<value>" + "prov_reboot"
-// va giao thuc JSON cua firmware/provision.py ("MRBIT?" -> {"op":"provision",...}).
+bool isAllowedProvKey(const String& key) {
+  return key == "wifi_ssid" || key == "wifi_pass" || key == "gw_url" ||
+         key == "device_id" || key == "device_token";
+}
+
+bool isValidProvValue(const String& key, const String& val) {
+  if (key == "wifi_ssid") return val.length() >= 1 && val.length() <= 32;
+  if (key == "wifi_pass") return val.length() == 0 || (val.length() >= 8 && val.length() <= 63);
+  if (key == "device_id") return val.length() >= 1 && val.length() <= 96;
+  if (key == "device_token") return val.length() >= 8 && val.length() <= 256;
+  if (key == "gw_url") return val.startsWith("wss://") && val.length() <= 192;
+  return false;
+}
+
+// Provisioning qua serial vat ly: ho tro ca "prov_set <key>=<value>" + "prov_status" + "prov_reboot"
+// va giao thuc JSON cua firmware/provision.py & Web Serial ("MRBIT?" -> {"op":"provision",...}).
+// Tuyet doi KHONG in wifi_pass / device_token ra serial log.
 void pollSerialProvisioning() {
   static String line;
   while (Serial.available() > 0) {
@@ -81,18 +98,26 @@ void pollSerialProvisioning() {
         Serial.println("MRBIT ES3C28P READY");
       } else if (line.startsWith("{")) {
         const std::string raw(line.c_str(), line.length());
-        std::string op, dev, ssid, pass, tok;
+        std::string op, dev, ssid, pass, tok, gwUrl;
+        const bool hasGwUrl = proto::jsonGetString(raw, "gwUrl", &gwUrl);
+        const bool gwUrlOk = !hasGwUrl || gwUrl.empty() ||
+                             (gwUrl.rfind("wss://", 0) == 0 && gwUrl.size() <= 192);
         if (proto::jsonGetString(raw, "op", &op) && op == "provision" &&
-            proto::jsonGetString(raw, "deviceId", &dev) && !dev.empty() &&
-            proto::jsonGetString(raw, "ssid", &ssid) && !ssid.empty() &&
+            proto::jsonGetString(raw, "deviceId", &dev) && !dev.empty() && dev.size() <= 96 &&
+            proto::jsonGetString(raw, "ssid", &ssid) && !ssid.empty() && ssid.size() <= 32 &&
             proto::jsonGetString(raw, "password", &pass) &&
-            proto::jsonGetString(raw, "token", &tok) && tok.size() >= 8) {
+            (pass.empty() || (pass.size() >= 8 && pass.size() <= 63)) &&
+            proto::jsonGetString(raw, "token", &tok) && tok.size() >= 8 && tok.size() <= 256 &&
+            gwUrlOk) {
           Preferences prefs;
           if (prefs.begin("mrbit", false)) {
             prefs.putString("device_id", dev.c_str());
             prefs.putString("wifi_ssid", ssid.c_str());
             prefs.putString("wifi_pass", pass.c_str());
             prefs.putString("device_token", tok.c_str());
+            if (hasGwUrl && !gwUrl.empty()) {
+              prefs.putString("gw_url", gwUrl.c_str());
+            }
             prefs.end();
             Serial.println("MRBIT SAVED");
           } else {
@@ -107,14 +132,34 @@ void pollSerialProvisioning() {
         if (eq > 0) {
           const String key = kv.substring(0, eq);
           const String val = kv.substring(eq + 1);
-          Preferences prefs;
-          if (prefs.begin("mrbit", false)) {
-            prefs.putString(key.c_str(), val);
-            prefs.end();
-            Serial.printf("[prov] saved %s (len=%u)\n", key.c_str(),
-                          static_cast<unsigned>(val.length()));
+          if (!isAllowedProvKey(key) || !isValidProvValue(key, val)) {
+            Serial.printf("[prov] invalid %s\n", isAllowedProvKey(key) ? key.c_str() : "key");
+          } else {
+            Preferences prefs;
+            if (prefs.begin("mrbit", false)) {
+              prefs.putString(key.c_str(), val.c_str());
+              prefs.end();
+              Serial.printf("[prov] saved %s (len=%u)\n", key.c_str(),
+                            static_cast<unsigned>(val.length()));
+            }
           }
         }
+      } else if (line == "prov_status") {
+        loadProvisionedCfg();
+        const bool ssidSet = !gCfg.ssid.isEmpty() && gCfg.ssid != "CHANGE_ME";
+        const bool passSet = !gCfg.pass.isEmpty() && gCfg.pass != "CHANGE_ME";
+        const bool tokSet = gCfg.token.length() >= 8 && gCfg.token != "CHANGE_ME";
+        Serial.printf(
+            "[prov] status board=%s device_id=%s ssid_set=%d ssid_len=%u pass_set=%d token_set=%d token_len=%u gw_url=%s ca_ok=%d\n",
+            cfg::kBoardEs3c28p ? "ES3C28P" : "N16R8-DEV",
+            gCfg.deviceId.c_str(),
+            ssidSet ? 1 : 0,
+            ssidSet ? static_cast<unsigned>(gCfg.ssid.length()) : 0u,
+            passSet ? 1 : 0,
+            tokSet ? 1 : 0,
+            tokSet ? static_cast<unsigned>(gCfg.token.length()) : 0u,
+            gCfg.url.c_str(),
+            gCaOk ? 1 : 0);
       } else if (line == "prov_reboot") {
         Serial.println("[prov] reboot");
         delay(50);
@@ -128,7 +173,6 @@ void pollSerialProvisioning() {
 }
 
 bool gSecretsOk = false;
-bool gCaOk = false;
 bool gAudioOk = false;
 bool gWifiBegun = false;
 bool gTimeConfigured = false;
@@ -172,12 +216,19 @@ String loadGatewayCaPem() {
 #if defined(GATEWAY_CA_PEM)
   if (strlen(GATEWAY_CA_PEM) > 0) return String(GATEWAY_CA_PEM);
 #endif
-  if (!LittleFS.begin(false)) return String();
-  File f = LittleFS.open("/certs/gateway_ca.pem", "r");
-  if (!f) return String();
-  String pem = f.readString();
-  f.close();
-  return pem;
+  if (LittleFS.begin(false)) {
+    File f = LittleFS.open("/certs/gateway_ca.pem", "r");
+    if (f) {
+      String pem = f.readString();
+      f.close();
+      if (pem.indexOf("BEGIN CERTIFICATE") >= 0) return pem;
+    }
+  }
+#ifdef MRBIT_BOARD_ES3C28P
+  return String(cfg::kDefaultPublicRootCaPem);
+#else
+  return String();
+#endif
 }
 
 void enterTurnFault(const char* reason, uint32_t now, bool closeWs) {

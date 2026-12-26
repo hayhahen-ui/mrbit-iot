@@ -12,12 +12,15 @@
     "detect": "node tools/device-provision.js detect",
     "wifi-qr": "node tools/device-provision.js wifi-qr",
     "sim-profile": "node tools/device-provision.js sim-profile",
-    "claim": "node tools/device-provision.js claim"
+    "claim": "node tools/device-provision.js claim",
+    "package:es3c28p": "node tools/package-es3c28p-firmware.js"
   },
   "engines": {
     "node": "22.x || 24.x"
   },
   "dependencies": {
+    "esp-web-tools": "10.5.2",
+    "esptool-js": "0.5.7",
     "mpg123-decoder": "1.0.3",
     "msedge-tts": "2.1.1",
     "ws": "8.23.4"
