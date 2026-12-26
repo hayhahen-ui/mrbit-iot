@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "MRBIT IoT — Dịch giọng nói",
+  "short_name": "MRBIT Dịch",
+  "lang": "vi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "theme_color": "#0f172a",
+  "background_color": "#0f172a",
+  "icons": [
+    { "src": "/icons/translate-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/translate-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

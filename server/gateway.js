@@ -89,6 +89,13 @@ const DEVICE_FILES = new Map([
   ...['bootloader', 'partitions', 'boot_app0', 'firmware'].map(name =>
     [`/es3c28p/${name}.bin`, [`es3c28p/${name}.bin`, 'application/octet-stream']])
 ]);
+const PWA_FILES = new Map([
+  ['/manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  ['/sw.js', 'text/javascript; charset=utf-8'],
+  ['/icons/apple-touch-icon.png', 'image/png'],
+  ['/icons/translate-192.png', 'image/png'],
+  ['/icons/translate-512.png', 'image/png']
+]);
 
 // Từ điển song ngữ Việt <-> Hàn tối thiểu 40 cụm thông dụng
 const PHRASE_PAIRS = [
@@ -1625,18 +1632,37 @@ function createServer({
     const pathname = url.pathname;
     const method = (req.method || 'GET').toUpperCase();
 
+    const pwaType = PWA_FILES.get(pathname);
+    if (pwaType) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(res, 405, { code: 'method_not_allowed' }, { Allow: 'GET, HEAD' });
+      }
+      try {
+        const data = await fs.promises.readFile(path.join(__dirname, '..', 'web', pathname));
+        res.writeHead(200, {
+          'Content-Type': pwaType,
+          'Content-Length': data.length,
+          'Cache-Control': 'no-cache',
+          'X-Content-Type-Options': 'nosniff'
+        });
+        return res.end(method === 'HEAD' ? undefined : data);
+      } catch {
+        return sendJson(res, 404, { code: 'file_unavailable' });
+      }
+    }
+
     if (DEVICE_FILES.has(pathname)) {
       if (method !== 'GET') return sendJson(res, 405, { code: 'method_not_allowed' }, { Allow: 'GET' });
-      const [file, type] = DEVICE_FILES.get(pathname);
+      const [file, type, cacheControl = 'no-store'] = DEVICE_FILES.get(pathname);
       try {
         const data = await fs.promises.readFile(path.join(__dirname, '..', 'web', file));
         res.writeHead(200, {
           'Content-Type': type,
-          'Cache-Control': 'no-store',
+          'Cache-Control': cacheControl,
           'X-Content-Type-Options': 'nosniff',
           'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
         });
-        return res.end(data);
+        return res.end(file.endsWith('.b64') ? Buffer.from(data.toString('ascii'), 'base64') : data);
       } catch {
         return sendJson(res, 404, { code: 'file_unavailable' });
       }
@@ -1690,7 +1716,10 @@ function createServer({
       try {
         const html = fs.readFileSync(webIndexPath, 'utf8');
         setSecurityHeaders(res);
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-cache'
+        });
         return res.end(html);
       } catch (_) {
         return sendJson(res, 404, { error: 'Không tìm thấy giao diện web' });
