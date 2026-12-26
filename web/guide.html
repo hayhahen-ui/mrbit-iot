@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sơ đồ vận hành · MRBIT IoT</title>
+  <link rel="stylesheet" href="/device.css">
+</head>
+<body>
+<main>
+  <nav><a href="/">← MRBIT IoT</a><a href="/firmware">Nạp firmware →</a></nav>
+  <h1>Sơ đồ vận hành</h1>
+  <p>Chọn một nhánh để mở hướng dẫn. Bạn có thể mở nhiều nhánh cùng lúc.</p>
+  <div class="map">
+    <h2>MRBIT IoT</h2>
+    <div class="branches">
+      <details open>
+        <summary>Dịch giọng nói trên web</summary>
+        <p>Vào <a href="/">trang dịch</a>, chọn hai ngôn ngữ khác nhau trong tiếng Việt, Hàn, Anh, Trung và Nga. Cho phép dùng mic, giữ nút nói, đọc một câu rồi thả. Đối chiếu bản nhận dạng và bản dịch, bấm “Nghe bản dịch”.</p>
+        <p>Trong “Hội thoại 2 chiều”, chọn tiếng đối phương. Bật mic, chọn lượt “Tôi nói” hoặc “Đối phương nói” rồi bấm “Xong (gửi câu)”.</p>
+      </details>
+      <details>
+        <summary>Nạp firmware ES3C28P</summary>
+        <p>Đọc nhãn ES3C28P N16R8, rút các bo khác. Sao lưu toàn bộ flash 16 MB bằng esptool và giữ bản sao ở nơi an toàn vì có thể chứa khóa.</p>
+        <p>Mở <a href="/firmware">trang nạp</a> bằng Chrome hoặc Edge trên máy tính, xác nhận đúng bo, chọn COM của USB Serial/JTAG rồi chờ xác minh xong. Giữ nguồn và cáp ổn định suốt quá trình.</p>
+      </details>
+      <details>
+        <summary>Provision WiFi và DEVICE_TOKEN</summary>
+        <p>Chờ bo khởi động, bấm “Chọn COM để kết nối”. Khi bo báo sẵn sàng, nhập mã thiết bị, SSID 2,4 GHz, mật khẩu và DEVICE_TOKEN do quản trị viên cấp cho bo.</p>
+        <p>Bấm lưu một lần. Đợi xác nhận ghi NVS và khởi động lại. Kết nối lại COM nếu USB đổi cổng. Kiểm tra tín hiệu hello ack trong nhật ký. Không chia sẻ token hoặc bản sao flash.</p>
+      </details>
+      <details>
+        <summary>Kiểm tra màn hình, cảm ứng, mic và loa</summary>
+        <p>Kiểm tra đèn nền và chữ sau khi reset. Khi đã kết nối, chạm giữ lần lượt nửa trên và nửa dưới màn hình. Quan sát trạng thái thu và chiều dịch thay đổi khi bắt đầu từng lượt.</p>
+        <p>Nói một câu ngắn, thả tay. Kiểm tra log bắt đầu và kết thúc thu, đối chiếu bản dịch trên màn hình. Nghe loa phát hết câu và kiểm tra loa im khi chờ. Nếu báo lỗi audio, kiểm tra nguồn và codec ES8311.</p>
+      </details>
+      <details>
+        <summary>Xử lý sự cố</summary>
+        <details><summary>Không thấy COM hoặc nạp bị ngắt</summary>
+          <p>Dùng HTTPS, kiểm tra quyền cổng nối tiếp, đổi cáp dữ liệu, đóng ứng dụng đang giữ COM. Giữ BOOT, nhấn rồi thả RESET và thả BOOT. Chọn lại COM để nạp. Sau nạp nhấn RESET nếu bo còn ở chế độ tải.</p>
+        </details>
+        <details><summary>WebSocket sau deploy</summary>
+          <p>Chờ dịch vụ thức dậy, xem <a href="/healthz">healthz</a> và phiên bản đang chạy. Kiểm tra deploy đã cài gói ws, đường dẫn wss://mrbit-iot.onrender.com/ws/audio và phản hồi nâng cấp 101. Nếu bị từ chối, đối chiếu mã bo và cấp lại token qua USB. Lỗi TLS cần kiểm tra giờ và CA.</p>
+        </details>
+        <details><summary>ASR hoặc TTS báo false</summary>
+          <p>Kiểm tra asrConfigured và ttsConfigured ở <a href="/healthz">healthz</a>. Nếu false, nhờ quản trị viên kiểm tra nhà cung cấp và cấu hình dịch vụ tương ứng. Có thể nhập văn bản dự phòng khi thiếu ASR hoặc đọc bản dịch khi thiếu TTS.</p>
+        </details>
+        <details><summary>Mất mạng</summary>
+          <p>Kiểm tra nguồn router, Internet và tín hiệu WiFi 2,4 GHz. Chờ bo tự kết nối lại. Nếu đổi SSID hoặc mật khẩu, cấu hình lại qua USB. Khi thấy hello ack, thử một câu mới.</p>
+        </details>
+      </details>
+    </div>
+  </div>
+</main>
+</body>
+</html>

@@ -38,6 +38,9 @@
     header {
       text-align: center;
     }
+    header nav { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 14px; }
+    header a { color: #bfdbfe; border: 1px solid #475e80; border-radius: 9px; padding: 9px 13px; text-decoration: none; font-weight: 600; }
+    header a:hover { background: #243857; }
     header h1 {
       margin: 0 0 6px;
       font-size: 1.5rem;
@@ -326,6 +329,7 @@
     <header>
       <h1>MRBIT IoT — Dịch giọng nói 5 ngôn ngữ</h1>
       <p>Chọn ngôn ngữ nguồn/đích, nhấn giữ nút để nói, nhả nút để dịch và phát âm thanh</p>
+      <nav><a href="/firmware">Nạp firmware ES3C28P</a><a href="/guide">Sơ đồ vận hành</a></nav>
     </header>
 
     <section class="card">

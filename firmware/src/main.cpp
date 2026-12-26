@@ -49,6 +49,22 @@ String gLastTranslated;
 uint32_t gLastTouchPollMs = 0;
 int gTouchZone = -1;
 
+bool parseProvision(const std::string& raw, ProvisionedCfg& cfg) {
+  std::string op, dev, ssid, pass, tok;
+  if (!proto::jsonGetString(raw, "op", &op) || op != "provision" ||
+      !proto::jsonGetString(raw, "deviceId", &dev) || dev.empty() || dev.size() > 96 ||
+      !proto::jsonGetString(raw, "ssid", &ssid) || ssid.empty() || ssid.size() > 32 ||
+      !proto::jsonGetString(raw, "password", &pass) || pass.size() > 63 ||
+      !proto::jsonGetString(raw, "token", &tok) || tok.size() < 8 || tok.size() > 256) {
+    return false;
+  }
+  cfg.deviceId = dev.c_str();
+  cfg.ssid = ssid.c_str();
+  cfg.pass = pass.c_str();
+  cfg.token = tok.c_str();
+  return true;
+}
+
 void loadProvisionedCfg() {
   gCfg.ssid = WIFI_SSID;
   gCfg.pass = WIFI_PASSWORD;
@@ -59,6 +75,13 @@ void loadProvisionedCfg() {
   if (gCfg.url == "wss://iot.example.com/ws") gCfg.url = "wss://mrbit-iot.onrender.com/ws/audio";
 #endif
   Preferences prefs;
+#ifdef MRBIT_WEB_IMAGE
+  // Independent of old gw_url and credentials left on a previously used board.
+  if (prefs.begin("mrbit-web", true)) {
+    parseProvision(prefs.getString("profile").c_str(), gCfg);
+    prefs.end();
+  }
+#else
   if (prefs.begin("mrbit", true)) {
     if (prefs.isKey("wifi_ssid")) gCfg.ssid = prefs.getString("wifi_ssid", gCfg.ssid);
     if (prefs.isKey("wifi_pass")) gCfg.pass = prefs.getString("wifi_pass", gCfg.pass);
@@ -67,6 +90,7 @@ void loadProvisionedCfg() {
     if (prefs.isKey("device_token")) gCfg.token = prefs.getString("device_token", gCfg.token);
     prefs.end();
   }
+#endif
 }
 
 // Provisioning qua serial vat ly: ho tro ca "prov_set <key>=<value>" + "prov_reboot"
@@ -78,29 +102,38 @@ void pollSerialProvisioning() {
     if (c == '\n' || c == '\r') {
       line.trim();
       if (line == "MRBIT?") {
-        Serial.println("MRBIT ES3C28P READY");
+        if (cfg::kBoardEs3c28p) Serial.println("MRBIT ES3C28P READY");
       } else if (line.startsWith("{")) {
         const std::string raw(line.c_str(), line.length());
-        std::string op, dev, ssid, pass, tok;
-        if (proto::jsonGetString(raw, "op", &op) && op == "provision" &&
-            proto::jsonGetString(raw, "deviceId", &dev) && !dev.empty() &&
-            proto::jsonGetString(raw, "ssid", &ssid) && !ssid.empty() &&
-            proto::jsonGetString(raw, "password", &pass) &&
-            proto::jsonGetString(raw, "token", &tok) && tok.size() >= 8) {
-          Preferences prefs;
-          if (prefs.begin("mrbit", false)) {
-            prefs.putString("device_id", dev.c_str());
-            prefs.putString("wifi_ssid", ssid.c_str());
-            prefs.putString("wifi_pass", pass.c_str());
-            prefs.putString("device_token", tok.c_str());
+        ProvisionedCfg profile;
+        Preferences prefs;
+        bool saved = false;
+        if (parseProvision(raw, profile)) {
+#ifdef MRBIT_WEB_IMAGE
+          // Commit the entire profile in one NVS write, including open WiFi.
+          if (prefs.begin("mrbit-web", false)) {
+            saved = prefs.putString("profile", line) == line.length();
             prefs.end();
-            Serial.println("MRBIT SAVED");
-          } else {
-            Serial.println("MRBIT INVALID");
           }
-        } else {
-          Serial.println("MRBIT INVALID");
+#else
+          if (prefs.begin("mrbit", false)) {
+            prefs.putString("device_id", profile.deviceId);
+            prefs.putString("wifi_ssid", profile.ssid);
+            prefs.putString("wifi_pass", profile.pass);
+            prefs.putString("device_token", profile.token);
+            saved = prefs.getString("device_id") == profile.deviceId &&
+                    prefs.getString("wifi_ssid") == profile.ssid &&
+                    prefs.getString("wifi_pass") == profile.pass &&
+                    prefs.getString("device_token") == profile.token;
+            prefs.end();
+          }
+#endif
         }
+        Serial.println(saved ? "MRBIT SAVED" : "MRBIT INVALID");
+#ifdef MRBIT_WEB_IMAGE
+      } else if (line == "MRBIT WEB?") {
+        Serial.println("MRBIT ES3C28P WEB READY");
+#else
       } else if (line.startsWith("prov_set ")) {
         const String kv = line.substring(9);
         const int eq = kv.indexOf('=');
@@ -115,6 +148,7 @@ void pollSerialProvisioning() {
                           static_cast<unsigned>(val.length()));
           }
         }
+#endif
       } else if (line == "prov_reboot") {
         Serial.println("[prov] reboot");
         delay(50);
@@ -643,6 +677,9 @@ void maintainWifi(uint32_t now) {
 }  // namespace
 
 void setup() {
+#ifdef MRBIT_BOARD_ES3C28P
+  Serial.setRxBufferSize(2048);
+#endif
   Serial.begin(115200);
   delay(50);
   pinMode(cfg::kPttViToForeign, INPUT_PULLUP);

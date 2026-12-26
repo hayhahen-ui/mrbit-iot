@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Nạp firmware ES3C28P · MRBIT IoT</title>
+  <link rel="stylesheet" href="/device.css">
+  <script type="module" src="/firmware.js"></script>
+</head>
+<body>
+<main>
+  <nav><a href="/">← MRBIT IoT</a><a href="/guide">Sơ đồ vận hành →</a></nav>
+  <h1>Nạp firmware ES3C28P</h1>
+  <p>Dùng Chrome hoặc Edge trên máy tính qua HTTPS. Cắm một bo bằng cáp USB-C truyền dữ liệu và đóng Serial Monitor.</p>
+  <div class="columns">
+    <section>
+      <h2>1 · Ghi firmware</h2>
+      <p class="warning">Nạp sai có thể khiến bo ngừng khởi động. Hãy sao lưu firmware và dữ liệu trước. Chỉ dùng ES3C28P N16R8. Cổng USB và chip không xác định được chính xác mẫu bo.</p>
+      <label class="check"><input id="confirm" type="checkbox"> Tôi đã sao lưu và kiểm tra nhãn ES3C28P, flash 16 MB.</label>
+      <button id="flash" disabled>Chọn COM và nạp</button>
+      <progress aria-label="Tiến trình nạp" max="100" value="0"></progress>
+      <p id="status" role="status">Đang kiểm tra Web Serial…</p>
+    </section>
+    <section>
+      <h2>2 · Cấu hình qua USB</h2>
+      <p>Sau khi bo khởi động, chọn lại COM. Thông tin được ghi vào NVS trên bo. Chỉ dùng máy và cáp tin cậy.</p>
+      <button id="connect" disabled>Chọn COM để kết nối</button>
+      <fieldset disabled>
+        <label>Mã thiết bị<input id="deviceId" autocomplete="off" placeholder="Device ID" required></label>
+        <label>WiFi 2,4 GHz<input id="ssid" autocomplete="off" placeholder="SSID" required></label>
+        <label>Mật khẩu WiFi<input id="password" type="password" autocomplete="off" placeholder="Để trống nếu mạng mở"></label>
+        <label>DEVICE_TOKEN<input id="token" type="password" autocomplete="off" required></label>
+        <button id="save">Lưu vào bo và khởi động lại</button>
+      </fieldset>
+    </section>
+  </div>
+  <section>
+    <h2>Nhật ký serial · 115200 baud</h2>
+    <pre id="log" aria-label="Nhật ký serial" tabindex="0">Chỉ hiển thị sự kiện hệ thống đã lọc.</pre>
+  </section>
+</main>
+</body>
+</html>

@@ -62,6 +62,16 @@ try {
 }
 
 const WEB_INDEX_PATH = path.join(__dirname, '..', 'web', 'index.html');
+const DEVICE_FILES = new Map([
+  ['/firmware', ['firmware.html', 'text/html; charset=utf-8']],
+  ['/guide', ['guide.html', 'text/html; charset=utf-8']],
+  ['/device.css', ['device.css', 'text/css']],
+  ['/firmware.js', ['firmware.js', 'text/javascript']],
+  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']],
+  ['/es3c28p/manifest.json', ['es3c28p/manifest.json', 'application/json']],
+  ...['bootloader', 'partitions', 'boot_app0', 'firmware'].map(name =>
+    [`/es3c28p/${name}.bin`, [`es3c28p/${name}.bin`, 'application/octet-stream']])
+]);
 
 // Từ điển song ngữ Việt <-> Hàn tối thiểu 40 cụm thông dụng
 const PHRASE_PAIRS = [
@@ -1593,6 +1603,23 @@ function createServer({
     const url = new URL(req.url || '/', 'http://localhost');
     const pathname = url.pathname;
     const method = (req.method || 'GET').toUpperCase();
+
+    if (DEVICE_FILES.has(pathname)) {
+      if (method !== 'GET') return sendJson(res, 405, { code: 'method_not_allowed' }, { Allow: 'GET' });
+      const [file, type] = DEVICE_FILES.get(pathname);
+      try {
+        const data = await fs.promises.readFile(path.join(__dirname, '..', 'web', file));
+        res.writeHead(200, {
+          'Content-Type': type,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+        });
+        return res.end(data);
+      } catch {
+        return sendJson(res, 404, { code: 'file_unavailable' });
+      }
+    }
 
     if (pathname === '/healthz') {
       if (method !== 'GET') {

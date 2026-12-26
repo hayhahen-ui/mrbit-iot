@@ -107,6 +107,24 @@ Platform/framework ghim như env cũ: `espressif32@9.0.0`,
 Arduino-ESP32 4.0.0 (xem `docs/references/VERSIONS.lock.md`).
 Không thêm thư viện ngoài cho profile này.
 
+## Bản nạp trên web
+
+Từ trang chính chọn **Nạp firmware ES3C28P** (`/firmware`). Xem các bước
+vận hành và kiểm tra tại `/guide`. Dùng cổng USB Serial/JTAG tích hợp
+(303a:1001). Xác nhận nhãn bo trước khi nạp vì nhiều mẫu dùng cùng chip.
+
+Để đóng gói lại từ thư mục gốc trên Ubuntu có PlatformIO Core 6.1.18 và
+`ca-certificates`, chạy `python3 firmware/package_web.py`. Kiểm tra và commit
+cả manifest và bốn tệp bin trong `web/es3c28p` khi cập nhật firmware.
+Script dựng env `es3c28p` trong thư mục tạm, bỏ qua hai header cấu hình
+cục bộ và ghim GTS Root R4 cho gateway. Kiểm tra lại CA khi chứng chỉ đổi.
+
+Bản web dùng USB CDC 115200, xác nhận `MRBIT WEB?` rồi nhận JSON như
+`provision.py`. Cả hồ sơ được ghi một lần vào NVS `mrbit-web/profile`.
+Sau khi chuyển từ bản thủ công, nhập lại cấu hình. Nạp lại bản web giữ
+phân vùng NVS. Cần bảo vệ bo và bản sao flash vì NVS mặc định chưa mã hóa.
+Các lệnh `prov_set` và cấu hình CA thủ công áp dụng cho bản tự build bên dưới.
+
 ## Nạp qua USB-C (khi có bo)
 
 1. Sao lưu firmware gốc nếu cần: `esptool.py --chip esp32s3 read_flash 0 0x1000000 backup.bin`

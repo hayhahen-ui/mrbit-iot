@@ -1,0 +1,35 @@
+{
+  "name": "ES3C28P",
+  "flashSize": "16MB",
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "bootloader.bin",
+          "offset": 0,
+          "sha256": "57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84",
+          "md5": "8d772f0abec267d7c05e3504396be45a"
+        },
+        {
+          "path": "partitions.bin",
+          "offset": 32768,
+          "sha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+          "md5": "118cbdbfce82eb12bbdeb7c59af2fce8"
+        },
+        {
+          "path": "boot_app0.bin",
+          "offset": 57344,
+          "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+          "md5": "e6327541e2dc394ca2c3b3280ac0f39f"
+        },
+        {
+          "path": "firmware.bin",
+          "offset": 65536,
+          "sha256": "7e1cce98524d7cc2ee5499158be6c0bf56244f83f42245a2d59708d6f60e7cab",
+          "md5": "d1a8ead37ae5eb83bbc806209c7fec22"
+        }
+      ]
+    }
+  ]
+}
