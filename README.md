@@ -432,6 +432,13 @@ Adapter gọi `POST <base_url>/chat/completions` với `model`, `messages`, `tem
 - Panel "Hội thoại 2 chiều — Tôi (Tiếng Việt) ⇄ Đối phương": xem mục Hội thoại 2 chiều phía trên.
 - Panel "Thiết bị & WiFi/SIM": tự gọi `POST /api/device/detect` khi mở trang (hiển thị loại/OS/browser/model/capabilities), ô nhập token (không lưu), nút "Nhận diện lại", nút "Nhận mã claim" (claim rồi tải profile), hiển thị trạng thái `not_configured` + biến còn thiếu rõ ràng, payload QR WiFi/eSIM dạng text sao chép được và nút tải `.mobileconfig`/XML/JSON theo nền tảng. Không hiển thị mật khẩu WiFi/APN trước khi claim hợp lệ.
 
+### PWA trên iPhone
+
+- Mở trang gốc qua HTTPS trong Safari, dùng **Chia sẻ → Thêm vào MH chính**. Chờ tải trang trực tuyến một lần để trình duyệt cài service worker và lưu giao diện. Có thể kiểm tra service worker trên máy phát triển qua `http://localhost:8080`.
+- Khi có mạng, trang gốc ưu tiên tải giao diện mới từ máy chủ. Khi mất mạng, service worker dùng giao diện đã lưu. Dịch và hội thoại cần kết nối tới gateway. Cache PWA chỉ chứa giao diện tĩnh, manifest và icon.
+- Tăng phiên bản cache trong `web/sw.js` khi đổi `web/index.html`, manifest hoặc icon để cập nhật bản ngoại tuyến. Đóng các tab và cửa sổ PWA đang dùng phiên bản cũ để trình duyệt kích hoạt bản mới.
+- Ba ảnh PNG trong `web/icons/` là icon tạm. Thay bằng bộ nhận diện chính thức ở các kích thước 180×180, 192×192 và 512×512.
+
 ## Áp dụng patch V5 (tích lũy từ `c672684`)
 
 `mrbit-iot-v5.patch` là diff tích lũy gồm cả v1.1, v2, v3, v4 và v5 (kể cả file mới `server/models.js`, `test/models.test.js`, `test/quality.test.js`), áp sạch từ commit gốc `c672684`. Zip `mrbit-iot-v5-diff.zip` gồm patch, README này và toàn bộ file thay đổi/thêm mới.
