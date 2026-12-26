@@ -17,12 +17,20 @@
 #define MRBIT_DEFAULT_SOURCE "vi"
 #define MRBIT_DEFAULT_TARGET "en"
 
-/* Kích thước khung audio: 20 ms PCM16 LE mono 16 kHz = 640 byte (server/ws-audio.js WS_AUDIO_FRAME_BYTES). */
+/* Kích thước khung audio: 20 ms PCM16 LE mono 16 kHz = 640 byte (server/speech.js FRAME_BYTES). */
 #define AUDIO_SAMPLE_RATE      16000
 #define AUDIO_FRAME_MS         20
 #define AUDIO_FRAME_BYTES      640
-/* Gateway giới hạn 30 s audio mỗi lượt (WS_MAX_AUDIO_SECONDS mặc định). */
-#define AUDIO_MAX_TURN_MS      30000
+/* Đồng bộ với firmware/include/config.h và gateway /ws/audio:
+ * - Giới hạn PTT mỗi lượt 30 s (<= gateway WS_MAX_AUDIO_SECONDS = 55 s), tự hạ theo hello.max_frames.
+ * - Giữ tail 180 ms (150..200 ms) khi nhả PTT để xả nốt âm cuối.
+ * - Chờ kết quả tối đa 28 s (< 30 s, trên deadline 25 s của gateway), hết hạn gửi abort. */
+#define AUDIO_MAX_TURN_MS      30000U
+#define AUDIO_TAIL_MS          180U
+#define APP_AWAIT_TIMEOUT_MS   28000U
+#define WS_HEARTBEAT_MS        30000U
+#define WS_PING_INTERVAL_MS    15000U
+#define WS_STABLE_SESSION_MS   30000U
 
 /* Bộ đệm phát lại TTS gần nhất (PSRAM): 16 kHz * 2 byte = 32 KB/s -> 512 KB ≈ 16 s. */
 #define REPLAY_BUFFER_BYTES    (512 * 1024)

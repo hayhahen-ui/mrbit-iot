@@ -65,28 +65,52 @@ constexpr int kAmpBck = 17, kAmpWs = 18, kAmpDout = 8;  // I2S1 MAX98357A
 constexpr int kSampleRate = 16000;
 constexpr int kFrameMs = 20;
 constexpr int kFrameSamples = kSampleRate * kFrameMs / 1000;  // 320 mau = 640 byte PCM16
+constexpr size_t kFrameBytes = static_cast<size_t>(kFrameSamples) * sizeof(int16_t);  // 640 byte
 constexpr size_t kMicRingSamples = 4096;  // 256 ms dem mic -> WSS
 constexpr size_t kAmpRingSamples = 4096;  // 256 ms dem result -> loa
 
-constexpr unsigned long kMaxRecordMs = 15000;     // fail-safe: tu dung thu sau 15s
-constexpr unsigned long kResultTimeoutMs = 30000; // cho result sau khi gui end
+// Dong bo hang so timeout / keepalive / gioi han ghi am voi Gateway /ws/audio:
+// - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), firmware gioi han PTT 30s (1500 frame)
+//   va tu cap theo max_frames trong goi hello cua server.
+// - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (<30s), firmware cho toi da 28s (<30s) roi gui abort.
+// - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 45s.
+constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 55s)
+constexpr size_t kDefaultMaxFrames = kMaxRecordMs / kFrameMs;  // 1500 frame
+constexpr unsigned long kRecordTailMs = 180;          // giu tail ~150-200ms sau khi nha PTT truoc khi xa DMA/framer
+constexpr unsigned long kHelloTimeoutMs = 8000;       // cho phan hoi hello sau HTTP 101
+constexpr unsigned long kResultTimeoutMs = 28000;     // <30s (gateway turn deadline 25s); het han -> gui abort
 constexpr unsigned long kPlaybackTimeoutMs = 60000;
-constexpr unsigned long kPlaybackEofMs = 300;     // het audio khi lang + ring rong
-constexpr unsigned long kWsTimeoutMs = 10000;
-constexpr unsigned long kWatchdogTimeoutMs = 15000;  // task WDT; treo -> reset (boot im lang)
-constexpr unsigned long kPingIntervalMs = 15000;     // WS ping < server idle 30s
-constexpr unsigned long kFaultHoldMs = 2000;      // giu trang thai Fault (LED) roi ve Idle
+constexpr unsigned long kPlaybackEofMs = 120;         // xa het TX ring + DMA sau khi nhan tts.stop
+
+// Watchdog & timeout tung chang trong openConnection_ de khong reboot loop khi Render cold-start:
+constexpr unsigned long kWatchdogTimeoutMs = 15000;   // task WDT 15s; treo -> reset -> boot mute
+constexpr unsigned long kWsConnectTimeoutMs = 6000;   // chang 1: TCP + TLS connect (6s < 15s WDT)
+constexpr unsigned long kWsHandshakeTimeoutSec = 6;   // NetworkClientSecure::setHandshakeTimeout tinh bang GIAY
+constexpr unsigned long kWsUpgradeTimeoutMs = 6000;   // chang 2: doc HTTP 101 header (6s < 15s WDT, co feed WDT)
+constexpr unsigned long kWsIoTimeoutMs = 3000;        // socket read/write stream timeout
+
+constexpr unsigned long kWsTimeoutMs = 30000;         // khop WS_HEARTBEAT_MS = 30s cua gateway
+constexpr unsigned long kPingIntervalMs = 15000;      // WS ping 15s < server heartbeat 30s
+constexpr unsigned long kWsStableSessionMs = 30000;   // chi reset backoff sau phien on dinh >= 30s + da hello
+constexpr unsigned long kFaultHoldMs = 2000;          // giu trang thai Fault (LED) roi ve Idle
 constexpr unsigned long kWifiRetryMs = 5000;
 constexpr unsigned long kWsRetryBaseMs = 5000;
 constexpr unsigned long kWsRetryMaxMs = 60000;
 constexpr int kLedBlinkFastMs = 120;
 constexpr int kLedBlinkSlowMs = 250;
 constexpr uint32_t kPttDebounceMs = 25;
+constexpr const char* kSourceLang = "vi";
 constexpr const char* kTargetLang = "ko";  // MVP Viet <-> Han; server chap nhan en/ko/zh/ru
 
 static_assert(kFrameSamples == 320, "PCM16 20ms @16kHz = 320 mau");
+static_assert(kFrameBytes == 640, "PCM16 20ms @16kHz = 640 byte");
 static_assert((kMicRingSamples & (kMicRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert((kAmpRingSamples & (kAmpRingSamples - 1)) == 0, "ring phai power-of-two");
+static_assert(kRecordTailMs >= 150 && kRecordTailMs <= 200, "tail giu sau nha PTT phai 150..200ms");
+static_assert(kResultTimeoutMs < 30000, "timeout cho ket qua phai < 30s");
+static_assert(kWsConnectTimeoutMs < kWatchdogTimeoutMs && kWsUpgradeTimeoutMs < kWatchdogTimeoutMs,
+              "timeout tung chang WSS phai < WDT de tranh reboot loop khi Render cold-start");
+static_assert(kPingIntervalMs < kWsTimeoutMs, "WS ping interval phai nho hon heartbeat gateway");
 
 constexpr bool isForbiddenPin(int p) {
   return p == 35 || p == 36 || p == 37 ||  // Octal PSRAM (N16R8)

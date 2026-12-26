@@ -600,7 +600,12 @@ async function summarizeJournal(
   }
 
   const provider = String(env.LLM_PROVIDER || 'none').trim().toLowerCase();
-  const apiKey = String(env.OPENAI_API_KEY || '').trim();
+  const rawApiKey = env.OPENAI_API_KEY;
+  const apiKey =
+    typeof rawApiKey === 'string' && !/[\r\n\t\0-\x1F\x7F]/.test(rawApiKey) &&
+    /^[A-Za-z0-9._~+/=:-]{1,512}$/.test(rawApiKey.trim())
+      ? rawApiKey.trim()
+      : '';
 
   if (provider === 'openai' && apiKey && typeof fetchImpl === 'function') {
     const model = String(env.LLM_MODEL || 'gpt-4o-mini').trim() || 'gpt-4o-mini';
@@ -685,14 +690,23 @@ async function summarizeJournal(
 
 function getTradeConfigStatus(env = process.env, { llm, nnShadow } = {}) {
   const llmProvider = String(env.LLM_PROVIDER || 'none').trim().toLowerCase();
+  const rawKey = env.OPENAI_API_KEY;
+  const validOpenAi =
+    typeof rawKey === 'string' && !/[\r\n\t\0-\x1F\x7F]/.test(rawKey) &&
+    /^[A-Za-z0-9._~+/=:-]{1,512}$/.test(rawKey.trim());
   const llmConfigured =
     typeof llm === 'function' ||
-    (llmProvider === 'openai' && Boolean(String(env.OPENAI_API_KEY || '').trim()));
+    (llmProvider === 'openai' && validOpenAi);
 
   const nnShadowConfigured =
     typeof nnShadow === 'function' || Boolean(String(env.NN_SHADOW_URL || '').trim());
 
   return { llmConfigured, nnShadowConfigured };
+}
+
+function parseQuotaMinutes(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
 function createTradeService({
@@ -709,10 +723,77 @@ function createTradeService({
   const store = journalStore(file, maxEntries);
   const usage = journalStore(file + '.asr.jsonl', maxEntries);
 
+  const globalQuotaMin = parseQuotaMinutes(env.ASR_MAX_MINUTES ?? env.ASR_QUOTA_MINUTES);
+  const deviceQuotaMin = parseQuotaMinutes(env.ASR_DEVICE_MAX_MINUTES);
+  const rawWindowMs = Number(env.ASR_QUOTA_WINDOW_MS);
+  const quotaWindowMs = Number.isFinite(rawWindowMs) && rawWindowMs > 0 ? Math.floor(rawWindowMs) : 0;
+
+  let quotaHydrated = false;
+  let cachedTotalMs = 0;
+  const cachedDeviceMs = new Map();
+
+  function windowSince() {
+    return quotaWindowMs > 0 ? Math.max(1, now() - quotaWindowMs) : 0;
+  }
+
+  function evaluateQuota(totalDurationMs, deviceDurationMs) {
+    const asrMinutes = totalDurationMs / 60000;
+    const deviceAsrMinutes = deviceDurationMs / 60000;
+    if (globalQuotaMin > 0 && asrMinutes >= globalQuotaMin) {
+      return {
+        allowed: false,
+        scope: 'global',
+        asrMinutes,
+        deviceAsrMinutes,
+        quotaMinutes: globalQuotaMin
+      };
+    }
+    if (deviceQuotaMin > 0 && deviceAsrMinutes >= deviceQuotaMin) {
+      return {
+        allowed: false,
+        scope: 'device',
+        asrMinutes,
+        deviceAsrMinutes,
+        quotaMinutes: deviceQuotaMin
+      };
+    }
+    return {
+      allowed: true,
+      scope: null,
+      asrMinutes,
+      deviceAsrMinutes,
+      quotaMinutes: globalQuotaMin || deviceQuotaMin || 0
+    };
+  }
+
+  async function checkAsrQuota(deviceId) {
+    if (globalQuotaMin <= 0 && deviceQuotaMin <= 0) {
+      return { allowed: true, scope: null, asrMinutes: cachedTotalMs / 60000, deviceAsrMinutes: 0, quotaMinutes: 0 };
+    }
+    const { totalDurationMs, deviceDurationMs } = await usage.sumDuration(deviceId, windowSince());
+    cachedTotalMs = totalDurationMs;
+    if (deviceId) cachedDeviceMs.set(deviceId, deviceDurationMs);
+    quotaHydrated = true;
+    return evaluateQuota(totalDurationMs, deviceDurationMs);
+  }
+
+  function checkAsrQuotaCached(deviceId) {
+    if (globalQuotaMin <= 0 && deviceQuotaMin <= 0) {
+      return { ready: true, allowed: true, scope: null, asrMinutes: cachedTotalMs / 60000, quotaMinutes: 0 };
+    }
+    if (!quotaHydrated || quotaWindowMs > 0) {
+      return { ready: false, allowed: true };
+    }
+    return { ready: true, ...evaluateQuota(cachedTotalMs, cachedDeviceMs.get(deviceId) || 0) };
+  }
+
   function recordAsr(deviceId, durationMs) {
+    const safeMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+    cachedTotalMs += safeMs;
+    if (deviceId) cachedDeviceMs.set(deviceId, (cachedDeviceMs.get(deviceId) || 0) + safeMs);
     return usage.append({
-      id: crypto.randomUUID(), deviceId, timestamp: now(), durationMs,
-      asrMinutes: durationMs / 60000, executed: false, shadow: { executed: false }
+      id: crypto.randomUUID(), deviceId, timestamp: now(), durationMs: safeMs,
+      asrMinutes: safeMs / 60000, executed: false, shadow: { executed: false }
     });
   }
 
@@ -757,20 +838,51 @@ function createTradeService({
   async function listJournal(limit = 50, deviceId) {
     const safeLimit = Math.max(1, Math.min(maxEntries, Math.floor(Number(limit) || 50)));
     const journal = await store.list(safeLimit, deviceId);
-    const { entries } = await usage.list(maxEntries, deviceId);
-    const durationMs = entries.reduce((sum, row) => sum + row.durationMs, 0);
-    return { ...journal, asrMinutes: durationMs / 60000 };
+    const { totalDurationMs, deviceDurationMs } = await usage.sumDuration(deviceId, 0);
+    cachedTotalMs = totalDurationMs;
+    if (deviceId) cachedDeviceMs.set(deviceId, deviceDurationMs);
+    quotaHydrated = true;
+    const scopedMs = deviceId ? deviceDurationMs : totalDurationMs;
+    const quota = evaluateQuota(totalDurationMs, deviceDurationMs);
+    return {
+      ...journal,
+      asrMinutes: scopedMs / 60000,
+      ...(globalQuotaMin > 0 || deviceQuotaMin > 0
+        ? { asrQuotaMinutes: quota.quotaMinutes, asrQuotaExceeded: !quota.allowed }
+        : {})
+    };
+  }
+
+  async function flush() {
+    await Promise.all([store.flush(), usage.flush()]);
+  }
+
+  // Eagerly hydrate quota counters in background when a quota threshold is configured
+  if (globalQuotaMin > 0 || deviceQuotaMin > 0) {
+    usage.sumDuration(undefined, windowSince()).then(({ totalDurationMs }) => {
+      cachedTotalMs = totalDurationMs;
+      quotaHydrated = true;
+    }).catch(() => {});
   }
 
   return {
     recordJournal,
     recordAsr,
+    checkAsrQuota,
+    checkAsrQuotaCached,
     listJournal,
+    flush,
     parseJournal: (text, deviceId) => parseTradeJournal(text, { deviceId, env, now }),
     hasTradeIntent: (text) => hasTradeIntent(text, env),
     getStatus: () => ({
       ...getTradeConfigStatus(env, { llm, nnShadow }), ...store.status(),
-      journalStorageError: store.status().journalStorageError || usage.status().journalStorageError
+      journalStorageError: store.status().journalStorageError || usage.status().journalStorageError,
+      ...(globalQuotaMin > 0 || deviceQuotaMin > 0
+        ? {
+            asrQuotaMinutes: globalQuotaMin || deviceQuotaMin,
+            asrQuotaExceeded: quotaHydrated ? !evaluateQuota(cachedTotalMs, 0).allowed : false
+          }
+        : {})
     })
   };
 }

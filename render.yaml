@@ -5,7 +5,7 @@ services:
     name: mrbit-iot-gateway
     env: node
     plan: free
-    buildCommand: npm ci --omit=dev
+    buildCommand: npm ci --omit=dev --ignore-scripts
     startCommand: node server/gateway.js
     healthCheckPath: /healthz
     envVars:
@@ -17,6 +17,14 @@ services:
         sync: false
       - key: TTS_PROVIDER
         value: edge
+      - key: WS_TURN_TIMEOUT_MS
+        value: "25000"
+      - key: WS_DRAIN_TIMEOUT_MS
+        value: "5000"
+      - key: DEEPGRAM_COOLDOWN_MS
+        value: "30000"
+      - key: ASR_MAX_MINUTES
+        sync: false
       - key: TRANSLATE_PROVIDER
         value: none
       - key: TRANSLATE_TIMEOUT_MS

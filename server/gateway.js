@@ -279,7 +279,7 @@ function logProviderFailure(provider, err, model) {
   console.warn(`[translate] provider=${safeProvider}${suffix} fallback reason=${reason}`);
 }
 
-async function callLibreTranslate({ text, source, target, env, fetchImpl, timeoutMs }) {
+async function callLibreTranslate({ text, source, target, env, fetchImpl, timeoutMs, signal }) {
   const apiUrl = String(env.TRANSLATE_API_URL || '').trim();
   if (!apiUrl) {
     throw new Error('TRANSLATE_API_URL chưa được cấu hình');
@@ -297,6 +297,9 @@ async function callLibreTranslate({ text, source, target, env, fetchImpl, timeou
   }
 
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener?.('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(apiUrl, {
@@ -325,11 +328,13 @@ async function callLibreTranslate({ text, source, target, env, fetchImpl, timeou
     throw createProviderError(controller.signal.aborted ? 'timeout' : 'network_error');
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
   }
 }
 
-async function callGoogleTranslate({ text, source, target, env, fetchImpl, timeoutMs }) {
-  const apiKey = String(env.GOOGLE_TRANSLATE_API_KEY || '').trim();
+async function callGoogleTranslate({ text, source, target, env, fetchImpl, timeoutMs, signal }) {
+  const rawKey = env.GOOGLE_TRANSLATE_API_KEY;
+  const apiKey = typeof rawKey === 'string' && !/[\r\n\0]/.test(rawKey) ? rawKey.trim() : '';
   if (!apiKey) {
     throw new Error('GOOGLE_TRANSLATE_API_KEY chưa được cấu hình');
   }
@@ -337,6 +342,9 @@ async function callGoogleTranslate({ text, source, target, env, fetchImpl, timeo
   const url = 'https://translation.googleapis.com/language/translate/v2';
 
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener?.('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, {
@@ -379,6 +387,7 @@ async function callGoogleTranslate({ text, source, target, env, fetchImpl, timeo
     throw createProviderError(controller.signal.aborted ? 'timeout' : 'network_error');
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
   }
 }
 
@@ -640,7 +649,8 @@ async function callOpenAICompatibleChat({
   fetchImpl,
   timeoutMs,
   transport,
-  freeModelLimiter
+  freeModelLimiter,
+  signal
 }) {
   const details = { provider, model };
   const base = transport || getProviderBaseTransport(provider, env);
@@ -670,6 +680,9 @@ async function callOpenAICompatibleChat({
 
   const url = `${base.baseUrl}/chat/completions`;
   const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (signal?.aborted) controller.abort();
+  else signal?.addEventListener?.('abort', onAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(url, {
@@ -732,6 +745,7 @@ async function callOpenAICompatibleChat({
     throw createProviderError(controller.signal.aborted ? 'timeout' : 'network_error', undefined, details);
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener?.('abort', onAbort);
     if (slot) slot.release();
   }
 }
@@ -745,7 +759,8 @@ async function callOpenAICompatibleTranslate({
   fetchImpl,
   timeoutMs,
   promptOptions,
-  freeModelLimiter
+  freeModelLimiter,
+  signal
 }) {
   const config = getOpenAICompatibleConfig(provider, env);
   if (!config.ok) {
@@ -759,6 +774,7 @@ async function callOpenAICompatibleTranslate({
     fetchImpl,
     timeoutMs,
     freeModelLimiter,
+    signal,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: text }
@@ -773,7 +789,7 @@ function buildReviseUserContent(text, draft, source, target) {
 }
 
 async function translateText(
-  { text, source, target, context, glossary, tone, domain, quality } = {},
+  { text, source, target, context, glossary, tone, domain, quality, signal, totalTimeoutMs: totalOverride } = {},
   {
     env = process.env,
     fetchImpl = globalThis.fetch,
@@ -782,6 +798,7 @@ async function translateText(
     now = null
   } = {}
 ) {
+  signal?.throwIfAborted?.();
   const cleanText = String(text || '').trim();
   const normSource = normalizeLang(source);
   const normTarget = normalizeLang(target);
@@ -817,10 +834,14 @@ async function translateText(
   const timeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_TIMEOUT_MS;
   const rawTotalTimeout = Number(env.TRANSLATE_TOTAL_TIMEOUT_MS);
-  const totalTimeoutMs =
+  const envTotalTimeoutMs =
     Number.isFinite(rawTotalTimeout) && rawTotalTimeout > 0
       ? rawTotalTimeout
       : Math.min(30000, Math.max(timeoutMs * 2, 15000));
+  const totalTimeoutMs =
+    Number.isFinite(totalOverride) && totalOverride > 0
+      ? Math.min(envTotalTimeoutMs, Math.floor(totalOverride))
+      : envTotalTimeoutMs;
   const rawReviseTimeout = Number(env.TRANSLATE_REVISE_TIMEOUT_MS);
   const reviseTimeoutMs =
     Number.isFinite(rawReviseTimeout) && rawReviseTimeout > 0
@@ -875,6 +896,7 @@ async function translateText(
     const reviseSystem = buildRevisionSystemPrompt(normSource, normTarget, options);
     const reviseUser = buildReviseUserContent(cleanText, draft, normSource, normTarget);
     for (const cand of candidates) {
+      if (signal?.aborted) break;
       const rem = remainingMs();
       if (rem <= 200) break;
       try {
@@ -886,6 +908,7 @@ async function translateText(
           fetchImpl,
           timeoutMs: Math.min(reviseTimeoutMs, rem),
           freeModelLimiter: fmLimiter,
+          signal,
           messages: [
             { role: 'system', content: reviseSystem },
             { role: 'user', content: reviseUser }
@@ -905,10 +928,11 @@ async function translateText(
   if (cloud.provider !== 'none' && cloud.configured && typeof fetchImpl === 'function') {
     if (cloud.provider === 'libre' || cloud.provider === 'google') {
       try {
+        const stepMs = Math.max(25, Math.min(timeoutMs, remainingMs()));
         const translatedText =
           cloud.provider === 'libre'
-            ? await callLibreTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs })
-            : await callGoogleTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs });
+            ? await callLibreTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs: stepMs, signal })
+            : await callGoogleTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs: stepMs, signal });
         return {
           translatedText,
           source: normSource,
@@ -923,6 +947,7 @@ async function translateText(
           glossaryUsed: 0
         };
       } catch (err) {
+        if (signal?.aborted) throw signal.reason || err;
         logProviderFailure(cloud.provider, err);
         cloudFailed = true;
       }
@@ -947,6 +972,7 @@ async function translateText(
           cloudFailed = true;
         } else {
           for (const item of autoPlan.plan) {
+            if (signal?.aborted) throw signal.reason || new Error('aborted');
             const rem = remainingMs();
             if (rem <= 250) break;
             if (reg.isCoolingDown(item.provider, item.model)) continue;
@@ -962,6 +988,7 @@ async function translateText(
                 fetchImpl,
                 timeoutMs: Math.min(timeoutMs, rem),
                 freeModelLimiter: fmLimiter,
+                signal,
                 messages: [
                   { role: 'system', content: systemPrompt },
                   { role: 'user', content: cleanText }
@@ -984,6 +1011,7 @@ async function translateText(
                 usedGlossary: true
               });
             } catch (err) {
+              if (signal?.aborted) throw signal.reason || err;
               logProviderFailure(item.provider, err, item.model);
               reg.markFailure(item.provider, item.model, err && err.providerCode);
               if (!isRetryableProviderError(err)) {
@@ -997,6 +1025,7 @@ async function translateText(
           }
         }
       } catch (err) {
+        if (signal?.aborted) throw signal.reason || err;
         logProviderFailure('unknown', err);
         cloudFailed = true;
       }
@@ -1025,7 +1054,8 @@ async function translateText(
           fetchImpl,
           timeoutMs: Math.min(timeoutMs, remDraft),
           promptOptions: options,
-          freeModelLimiter: fmLimiter
+          freeModelLimiter: fmLimiter,
+          signal
         });
         const revision = await runRevision({
           provider: cloud.provider,
@@ -1509,7 +1539,7 @@ function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
   webIndexPath = WEB_INDEX_PATH,
-  asr, tts, deepgramSocket, nnShadow, llm, deviceTokens,
+  asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens,
   now = () => Date.now()
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
@@ -1549,14 +1579,14 @@ function createServer({
   const freeModelLimiter = createFreeModelLimiter({ env, now });
 
   const devices = createDeviceGateway({
-    env, fetchImpl, asr, tts, deepgramSocket, nnShadow, llm, deviceTokens, now,
+    env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, now,
     authorize: isAuthorizedWithTokens,
     clientKey: req => getClientKey(req, trustProxyHops),
     makeLimiter: max => createRateLimiter({
       windowMs: 60000, maxPerIp: positiveInt(max, 30), maxGlobal: rateMaxGlobal, maxKeys: rateMaxKeys
     }),
     takeTranslation: key => rateLimiter.take(key),
-    translate: request => translateText(request, { env, fetchImpl, registry: modelRegistry, freeModelLimiter })
+    translate: request => translateText(request, { env, fetchImpl, registry: modelRegistry, freeModelLimiter, now })
   });
 
   const server = http.createServer(async (req, res) => {
@@ -2186,6 +2216,19 @@ if (require.main === module) {
   server.listen(port, '0.0.0.0', () => {
     console.log(`${SERVICE_NAME} v${APP_VERSION} listening on http://0.0.0.0:${port}`);
   });
+  let shuttingDown = false;
+  const shutdown = (sig) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[shutdown] signal=${sig} draining active turns...`);
+    Promise.resolve(server.drain?.())
+      .catch(() => {})
+      .finally(() => {
+        process.exitCode = 0;
+      });
+  };
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
 module.exports = {

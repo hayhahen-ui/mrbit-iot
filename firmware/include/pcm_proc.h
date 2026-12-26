@@ -42,15 +42,83 @@ class Ring {
   volatile size_t count_ = 0;
 };
 
-// Gom mau le thanh dung frame kFrameSamples (20 ms), giu phan du cho lan sau.
+// Gom mau le thanh dung frame kFrameSamples (20 ms), giu phan du cho lan sau,
+// va cho phep pad 0 frame cuoi cung khi ket thuc luot thu (endTurn).
 class Framer {
  public:
   // `in` co `n` mau; ghi toi da `outFrames` frame day du vao `out`; tra ve so frame.
   size_t feed(const int16_t* in, size_t n, int16_t* out, size_t outFrames);
+  // Neu con mau le (1..kFrameSamples), chep ra `outFrame` va dem 0 cho du kFrameSamples mau.
+  bool flushPadded(int16_t* outFrame);
   size_t pending() const { return leftover_; }
   void reset() { leftover_ = 0; }
  private:
   size_t leftover_ = 0;
   int16_t carry_[kFrameSamples] = {0};
 };
+
+// Xa het DMA -> ring buffer -> framer, pad frame cuoi bang 0 va gui len WSS
+// TRUOC khi goi disableMic() (micEnable(false)). Tra ve false neu sendFrame loi.
+template <typename PumpDmaFn, typename ReadRingFn, typename QueuedFn,
+          typename SendFrameFn, typename DisableMicFn>
+bool drainAndFlushTurn(Framer& framer,
+                       size_t maxTotalFrames,
+                       size_t& framesSent,
+                       PumpDmaFn&& pumpDma,
+                       ReadRingFn&& readRing,
+                       QueuedFn&& ringQueued,
+                       SendFrameFn&& sendFrame,
+                       DisableMicFn&& disableMic,
+                       int maxDmaPumps = 16) {
+  int16_t stage[kFrameSamples];
+  int16_t out[kFrameSamples];
+
+  for (int pass = 0; pass < maxDmaPumps && framesSent < maxTotalFrames; ++pass) {
+    const size_t pumped = pumpDma();
+    while (ringQueued() > 0 && framesSent < maxTotalFrames) {
+      const size_t avail = ringQueued();
+      const size_t want = avail < kFrameSamples ? avail : kFrameSamples;
+      const size_t got = readRing(stage, want);
+      if (got == 0) break;
+      const size_t produced = framer.feed(stage, got, out, 1);
+      if (produced > 0) {
+        if (!sendFrame(out)) {
+          disableMic();
+          framer.reset();
+          return false;
+        }
+        ++framesSent;
+      }
+    }
+    if (pumped == 0) break;
+  }
+
+  while (ringQueued() > 0 && framesSent < maxTotalFrames) {
+    const size_t got = readRing(stage, kFrameSamples);
+    if (got == 0) break;
+    const size_t produced = framer.feed(stage, got, out, 1);
+    if (produced > 0) {
+      if (!sendFrame(out)) {
+        disableMic();
+        framer.reset();
+        return false;
+      }
+      ++framesSent;
+    }
+  }
+
+  if (framesSent < maxTotalFrames && framer.flushPadded(out)) {
+    if (!sendFrame(out)) {
+      disableMic();
+      framer.reset();
+      return false;
+    }
+    ++framesSent;
+  }
+
+  disableMic();
+  framer.reset();
+  return true;
+}
+
 }  // namespace pcm

@@ -2,6 +2,7 @@
 
 #include <WiFi.h>
 #include <esp_random.h>
+#include <esp_task_wdt.h>
 
 #include <cstring>
 
@@ -14,7 +15,16 @@ namespace {
 bool hasCtrlOrSpace(const String& s) {
   for (size_t i = 0; i < s.length(); ++i) {
     const uint8_t c = static_cast<uint8_t>(s[i]);
-    if (c <= 0x20 || c == 0x7F) return true;
+    if (c <= 0x20 || c >= 0x7F) return true;
+  }
+  return false;
+}
+
+bool hasNonPrintableAscii(const char* s) {
+  if (!s) return true;
+  for (size_t i = 0; s[i] != '\0'; ++i) {
+    const uint8_t c = static_cast<uint8_t>(s[i]);
+    if (c <= 0x20 || c >= 0x7F) return true;
   }
   return false;
 }
@@ -62,8 +72,13 @@ size_t WssClient::binPop_(uint8_t* dst, size_t n) {
   return w;
 }
 
+void WssClient::discardBinary() {
+  binHead_ = binTail_ = binCount_ = 0;
+}
+
 void WssClient::resetQueues_() {
-  textCount_ = 0;
+  for (size_t i = 0; i < kTextQueueCap; ++i) textQ_[i].clear();
+  textHead_ = textTail_ = textCount_ = 0;
   binHead_ = binTail_ = binCount_ = 0;
 }
 
@@ -116,13 +131,14 @@ bool WssClient::configure(const char* url, const char* caPem, const char* device
     Serial.println("[wss] cfg: DEVICE_TOKEN chua cau hinh");
     return false;
   }
-  if (strpbrk(deviceId, "\r\n") || strpbrk(token, "\r\n")) {
-    Serial.println("[wss] cfg: ky tu dieu khien trong header");
+  if (hasNonPrintableAscii(deviceId) || hasNonPrintableAscii(token)) {
+    Serial.println("[wss] cfg: ky tu dieu khien/la trong header");
     return false;
   }
   caPem_ = caPem;
   deviceId_ = deviceId;
   token_ = token;
+  backoff_.init(cfg::kWsRetryBaseMs, cfg::kWsRetryMaxMs, cfg::kWsStableSessionMs);
   configured_ = true;
   return true;
 }
@@ -158,17 +174,20 @@ bool WssClient::sendBinaryChunk(const uint8_t* data, size_t len) {
 }
 
 void WssClient::pushText_(const std::string& s) {
-  if (textCount_ >= 2) {
-    textQ_[0] = textQ_[1];
-    textCount_ = 1;
+  if (textCount_ >= kTextQueueCap) {
+    textTail_ = (textTail_ + 1) % kTextQueueCap;
+    --textCount_;
   }
-  textQ_[textCount_++] = s;
+  textQ_[textHead_] = s;
+  textHead_ = (textHead_ + 1) % kTextQueueCap;
+  ++textCount_;
 }
 
 bool WssClient::popText(std::string& out) {
-  if (textCount_ <= 0) return false;
-  out = textQ_[0];
-  if (textCount_ == 2) textQ_[0] = textQ_[1];
+  if (textCount_ == 0) return false;
+  out = textQ_[textTail_];
+  textQ_[textTail_].clear();
+  textTail_ = (textTail_ + 1) % kTextQueueCap;
   --textCount_;
   return true;
 }
@@ -176,15 +195,26 @@ bool WssClient::popText(std::string& out) {
 size_t WssClient::popBinary(uint8_t* dst, size_t cap) { return binPop_(dst, cap); }
 
 bool WssClient::openConnection_(unsigned long now) {
+  esp_task_wdt_reset();
   tls_.stop();
   tls_.setCACert(caPem_.c_str());
-  tls_.setHandshakeTimeout(cfg::kWsTimeoutMs);
-  tls_.setTimeout(cfg::kWsTimeoutMs);
-  if (tls_.connect(host_.c_str(), port_, static_cast<int32_t>(cfg::kWsTimeoutMs)) != 1) {
-    Serial.printf("[wss] TLS connect fail host=%s port=%u\n", host_.c_str(), port_);
+  // Luu y: NetworkClientSecure::setHandshakeTimeout nhan GIAY (seconds),
+  // trong khi connect() va setTimeout() nhan mili-giay (ms).
+  // Moi chang < 6s va reset WDT giua cac chang de khong reboot loop khi Render cold-start.
+  tls_.setHandshakeTimeout(cfg::kWsHandshakeTimeoutSec);
+  tls_.setTimeout(cfg::kWsIoTimeoutMs);
+  const int connected =
+      tls_.connect(host_.c_str(), port_, static_cast<int32_t>(cfg::kWsConnectTimeoutMs));
+  esp_task_wdt_reset();
+  if (connected != 1) {
+    Serial.printf("[wss] TLS connect fail host=%s port=%u (next backoff=%lums)\n",
+                  host_.c_str(), port_, backoff_.currentMs * 2 > cfg::kWsRetryMaxMs
+                                            ? cfg::kWsRetryMaxMs
+                                            : backoff_.currentMs * 2);
     tls_.stop();
     return false;
   }
+
   uint8_t rawKey[16];
   esp_fill_random(rawKey, sizeof(rawKey));
   const std::string key = wsframe::base64Encode(rawKey, sizeof(rawKey));
@@ -197,7 +227,8 @@ bool WssClient::openConnection_(unsigned long now) {
   req += "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n";
   req += "Sec-WebSocket-Key: " + String(key.c_str()) + "\r\n";
   req += "Sec-WebSocket-Version: 13\r\n";
-  req += "User-Agent: mrbit-firmware/1.0\r\n";
+  req += "User-Agent: mrbit-firmware/6.0\r\n";
+  req += "Device-Id: " + deviceId_ + "\r\n";
   req += "X-Device-Id: " + deviceId_ + "\r\n";
   req += "Authorization: Bearer " + token_ + "\r\n";
   if (cookie_.length()) req += "Cookie: " + cookie_ + "\r\n";
@@ -205,14 +236,17 @@ bool WssClient::openConnection_(unsigned long now) {
 
   const std::string reqStr(req.c_str(), req.length());
   if (!writeAll_(reqStr)) {
+    esp_task_wdt_reset();
     tls_.stop();
     return false;
   }
+  esp_task_wdt_reset();
 
-  const unsigned long deadline = millis() + cfg::kWsTimeoutMs;
+  const unsigned long deadline = millis() + cfg::kWsUpgradeTimeoutMs;
   String resp;
   resp.reserve(1024);
   while (millis() < deadline && resp.length() < 2048) {
+    esp_task_wdt_reset();
     if (tls_.available() > 0) {
       const int c = tls_.read();
       if (c < 0) break;
@@ -224,8 +258,10 @@ bool WssClient::openConnection_(unsigned long now) {
       delay(2);
     }
   }
+  esp_task_wdt_reset();
+
   if (!resp.endsWith("\r\n\r\n")) {
-    Serial.println("[wss] handshake: khong nhan du header");
+    Serial.println("[wss] handshake: khong nhan du header (Render cold-start?)");
     tls_.stop();
     return false;
   }
@@ -271,7 +307,9 @@ bool WssClient::openConnection_(unsigned long now) {
   state_ = kOpen;
   lastServerMs_ = now;
   lastPingMs_ = now;
-  backoffMs_ = cfg::kWsRetryBaseMs;
+  // Chi danh dau da mo TCP/WS; backoff_ chi reset sau khi hello ok + on dinh >= kWsStableSessionMs.
+  backoff_.onConnected(now);
+  esp_task_wdt_reset();
   Serial.printf("[wss] connected %s:%u%s (TLS CA pin)\n", host_.c_str(), port_, path_.c_str());
   return true;
 }
@@ -389,6 +427,7 @@ void WssClient::tick(unsigned long now, bool allowConnect) {
     }
     readSocket_(now);
     if (state_ != kOpen) return;
+    backoff_.tickOpen(now);
     if (now - lastPingMs_ >= cfg::kPingIntervalMs) {
       lastPingMs_ = now;
       if (!sendFrame_(wsframe::kPing, nullptr, 0)) return;
@@ -400,20 +439,25 @@ void WssClient::tick(unsigned long now, bool allowConnect) {
     return;
   }
   if (!configured_ || !allowConnect) return;
-  if (now - lastAttemptMs_ < backoffMs_) return;
-  lastAttemptMs_ = now;
+  if (!backoff_.canAttempt(now)) return;
+  backoff_.onAttemptStart(now);
   if (!openConnection_(now)) {
-    backoffMs_ *= 2;
-    if (backoffMs_ > cfg::kWsRetryMaxMs) backoffMs_ = cfg::kWsRetryMaxMs;
+    backoff_.onConnectFail();
   }
 }
 
 void WssClient::closeNow(const char* reason) {
   const bool wasOpen = (state_ == kOpen);
-  if (wasOpen && tls_.connected()) sendFrame_(wsframe::kClose, nullptr, 0);
-  tls_.stop();
-  if (wasOpen) Serial.printf("[wss] closed: %s\n", reason ? reason : "");
   state_ = kIdle;
+  if (wasOpen && tls_.connected()) {
+    const std::string closeFrame = wsframe::encodeClientFrame(wsframe::kClose, nullptr, 0, esp_random());
+    writeAll_(closeFrame);
+  }
+  tls_.stop();
+  if (wasOpen) {
+    backoff_.onDisconnect(millis());
+    Serial.printf("[wss] closed: %s (backoff=%lums)\n", reason ? reason : "", backoff_.currentMs);
+  }
   parser_.reset();
   textBuf_.clear();
   pingLen_ = 0;

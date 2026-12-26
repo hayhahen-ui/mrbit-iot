@@ -34,7 +34,10 @@ typedef struct {
   int connected;       /* đã nhận hello từ server */
   uint32_t listen_started_ms;
   uint32_t stop_ms;
+  uint32_t max_turn_ms;
   uint32_t turn_count;
+  uint32_t turn_seq;
+  char active_turn_id[24];
   char last_source_text[APP_TEXT_MAX];
   char last_translation[APP_TEXT_MAX];
   char last_provider[24];
@@ -56,7 +59,7 @@ void app_on_text(app_t *a, const char *json, uint32_t now_ms);
 void app_on_binary(app_t *a, const uint8_t *data, size_t len, uint32_t now_ms);
 /* Nút PTT (bán song công): pressed=1 khi nhấn, 0 khi nhả. */
 void app_ptt(app_t *a, int pressed, uint32_t now_ms);
-/* Gọi định kỳ: tự dừng lượt nghe ở 30 s (giới hạn gateway) và hết hạn chờ. */
+/* Gọi định kỳ: tự dừng lượt nghe ở giới hạn lượt và gửi abort khi hết hạn chờ. */
 void app_tick(app_t *a, uint32_t now_ms);
 /* 1 nếu được phép đẩy khung PCM 640 byte lên WS. */
 int app_can_stream_audio(const app_t *a);
