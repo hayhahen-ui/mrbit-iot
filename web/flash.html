@@ -1,0 +1,1782 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MRBIT IoT — Nạp Firmware &amp; Provision ES3C28P (ESP32-S3 16MB)</title>
+  <meta name="description" content="Công cụ nạp trực tiếp firmware ESP32-S3 16MB cho bo LCDWIKI ES3C28P qua ESP Web Tools, theo dõi serial log và nạp WiFi / DEVICE_TOKEN qua Web Serial không lộ bí mật.">
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #131d31;
+      --surface-elevated: #192640;
+      --surface-inset: #090f1c;
+      --border: #283959;
+      --border-strong: #39517a;
+      --text: #f1f5f9;
+      --text-soft: #cbd5e1;
+      --muted: #8da2c0;
+      --accent: #0ea5e9;
+      --accent-strong: #0284c7;
+      --ok: #22c55e;
+      --ok-bg: rgba(34, 197, 94, 0.12);
+      --warn: #f59e0b;
+      --warn-bg: rgba(245, 158, 11, 0.13);
+      --err: #f87171;
+      --err-bg: rgba(248, 113, 113, 0.13);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #15233d 0%, var(--bg) 58%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+      padding: 24px 16px 48px;
+    }
+
+    .shell {
+      max-width: 1120px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .site-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-group h1 {
+      margin: 0 0 6px;
+      font-size: 1.65rem;
+      letter-spacing: -0.02em;
+      color: var(--text);
+    }
+
+    .title-group p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.94rem;
+      max-width: 680px;
+    }
+
+    .top-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .top-nav a {
+      color: var(--text-soft);
+      text-decoration: none;
+      font-size: 0.86rem;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .top-nav a:hover,
+    .top-nav a[aria-current="page"] {
+      background: var(--surface-elevated);
+      border-color: var(--border-strong);
+      color: #fff;
+    }
+
+    .board-guard {
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.12), rgba(19, 29, 49, 0.96));
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      border-radius: 16px;
+      padding: 18px 20px;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    .board-guard-head {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .board-guard-title {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #fcd34d;
+      margin: 0;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      font-family: var(--mono);
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+    }
+
+    .badge.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.45); background: var(--ok-bg); }
+    .badge.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.45); background: var(--warn-bg); }
+    .badge.err { color: #fca5a5; border-color: rgba(248, 113, 113, 0.45); background: var(--err-bg); }
+
+    .guard-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 12px;
+      margin: 12px 0;
+      font-size: 0.89rem;
+      color: var(--text-soft);
+    }
+
+    .guard-item {
+      background: rgba(9, 15, 28, 0.6);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+
+    .guard-item strong {
+      display: block;
+      color: #fff;
+      margin-bottom: 4px;
+      font-size: 0.9rem;
+    }
+
+    .confirm-gate {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(9, 15, 28, 0.82);
+      border: 1px solid var(--border-strong);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .confirm-gate input[type="checkbox"] {
+      width: 19px;
+      height: 19px;
+      margin-top: 2px;
+      accent-color: var(--accent);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .confirm-gate span {
+      font-size: 0.92rem;
+      font-weight: 600;
+      color: #f8fafc;
+    }
+
+    .workbench-grid {
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 20px;
+      align-items: start;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.22);
+    }
+
+    .panel h2 {
+      margin: 0 0 6px;
+      font-size: 1.15rem;
+      letter-spacing: -0.01em;
+    }
+
+    .panel-sub {
+      margin: 0 0 16px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .flash-map {
+      display: grid;
+      grid-template-columns: 1fr 1fr 1.1fr 1fr 2.4fr 1.8fr;
+      gap: 4px;
+      margin: 14px 0 16px;
+      padding: 8px;
+      border-radius: 12px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+    }
+
+    .map-seg {
+      padding: 7px 8px;
+      border-radius: 8px;
+      background: var(--surface-elevated);
+      font-size: 0.74rem;
+      line-height: 1.3;
+    }
+
+    .map-seg code {
+      display: block;
+      font-family: var(--mono);
+      color: #7dd3fc;
+      font-weight: 700;
+    }
+
+    .map-seg span {
+      color: var(--muted);
+    }
+
+    .parts-table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface-inset);
+    }
+
+    table.parts-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+
+    .parts-table th,
+    .parts-table td {
+      padding: 9px 11px;
+      text-align: left;
+      border-bottom: 1px solid rgba(40, 57, 89, 0.65);
+    }
+
+    .parts-table th {
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: rgba(25, 38, 64, 0.6);
+    }
+
+    .parts-table tr:last-child td { border-bottom: none; }
+
+    .mono {
+      font-family: var(--mono);
+      font-size: 0.81rem;
+    }
+
+    .sha-cell {
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--muted);
+      max-width: 170px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-top: 16px;
+    }
+
+    button,
+    .btn-link {
+      font-family: inherit;
+      font-size: 0.92rem;
+      font-weight: 600;
+      border-radius: 11px;
+      padding: 11px 16px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: background 0.15s ease, transform 0.08s ease, opacity 0.15s ease, border-color 0.15s ease;
+    }
+
+    button:active:not(:disabled) {
+      transform: scale(0.985);
+    }
+
+    button:disabled {
+      opacity: 0.46;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent-strong);
+      color: #fff;
+      box-shadow: 0 6px 18px rgba(2, 132, 199, 0.28);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      background: var(--accent);
+    }
+
+    .btn-secondary {
+      background: var(--surface-elevated);
+      color: var(--text);
+      border-color: var(--border-strong);
+    }
+
+    .btn-secondary:hover:not(:disabled) {
+      background: #223456;
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.14);
+      color: #fca5a5;
+      border-color: rgba(248, 113, 113, 0.4);
+    }
+
+    .btn-danger:hover:not(:disabled) {
+      background: rgba(239, 68, 68, 0.24);
+    }
+
+    .progress-box {
+      margin-top: 16px;
+      padding: 14px;
+      border-radius: 12px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.86rem;
+      margin-bottom: 8px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      border-radius: 999px;
+      background: #1a2740;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #0284c7, #22c55e);
+      transition: width 0.2s ease;
+    }
+
+    .status-banner {
+      margin-top: 12px;
+      padding: 10px 13px;
+      border-radius: 10px;
+      font-size: 0.88rem;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+    }
+
+    .status-banner.ok { color: #86efac; border-color: rgba(34, 197, 94, 0.4); background: var(--ok-bg); }
+    .status-banner.warn { color: #fde68a; border-color: rgba(245, 158, 11, 0.4); background: var(--warn-bg); }
+    .status-banner.err { color: #fca5a5; border-color: rgba(248, 113, 113, 0.4); background: var(--err-bg); }
+
+    .compat-warning {
+      padding: 12px 14px;
+      border-radius: 11px;
+      font-size: 0.88rem;
+      background: var(--warn-bg);
+      border: 1px solid rgba(245, 158, 11, 0.45);
+      color: #fde68a;
+    }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .field.full {
+      grid-column: 1 / -1;
+    }
+
+    .field label {
+      font-size: 0.79rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .field input,
+    .field select {
+      width: 100%;
+      background: var(--surface-inset);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.94rem;
+      font-family: inherit;
+    }
+
+    .field input:focus,
+    .field select:focus {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+      border-color: transparent;
+    }
+
+    .field-hint {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .security-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-radius: 11px;
+      background: rgba(14, 165, 233, 0.09);
+      border: 1px solid rgba(14, 165, 233, 0.32);
+      font-size: 0.83rem;
+      color: #bae6fd;
+      margin-bottom: 14px;
+    }
+
+    .inline-check {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.85rem;
+      color: var(--text-soft);
+      cursor: pointer;
+      margin-top: 6px;
+    }
+
+    .claim-box {
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+
+    .serial-panel {
+      grid-column: 1 / -1;
+    }
+
+    .serial-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+
+    .serial-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .serial-actions button {
+      padding: 8px 12px;
+      font-size: 0.84rem;
+    }
+
+    .serial-console {
+      background: #060a13;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      height: 300px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 0.82rem;
+      line-height: 1.55;
+      color: #d1fae5;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .boot-steps {
+      margin-top: 12px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      font-size: 0.83rem;
+      color: var(--muted);
+    }
+
+    .boot-step {
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+    }
+
+    .boot-step strong {
+      color: var(--text-soft);
+      display: block;
+      margin-bottom: 2px;
+    }
+
+    @media (max-width: 920px) {
+      .workbench-grid { grid-template-columns: 1fr; }
+      .flash-map { grid-template-columns: 1fr 1fr; }
+    }
+
+    @media (max-width: 560px) {
+      .form-grid { grid-template-columns: 1fr; }
+      .site-header { flex-direction: column; }
+    }
+  </style>
+  <script type="module" src="/vendor/esp-web-tools/install-button.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="site-header">
+      <div class="title-group">
+        <h1>MRBIT IoT — Nạp Firmware &amp; Provision ES3C28P</h1>
+        <p>Nạp trực tiếp bộ nhị phân ESP32-S3 16MB qua trình duyệt (ESP Web Tools) và ghi cấu hình WiFi 2.4GHz + DEVICE_TOKEN vào NVS qua Web Serial không lưu bí mật.</p>
+      </div>
+      <nav class="top-nav" aria-label="Điều hướng MRBIT IoT">
+        <a href="/">Dịch giọng nói</a>
+        <a href="/flash" aria-current="page">Nạp Firmware ES3C28P</a>
+        <a href="/mindmap-es3c28p">Mindmap Vận hành</a>
+      </nav>
+    </header>
+
+    <section class="board-guard" aria-labelledby="guard-heading">
+      <div class="board-guard-head">
+        <h2 id="guard-heading" class="board-guard-title">Cảnh báo xác nhận đúng phần cứng trước khi nạp</h2>
+        <div class="badge-row">
+          <span class="badge warn" id="hw-verify-badge">Chưa kiểm chứng flash trên bo vật lý thật</span>
+          <span class="badge" id="usb-signature-badge">USB-C Native: 0x303A:0x1001</span>
+        </div>
+      </div>
+      <div class="guard-grid">
+        <div class="guard-item">
+          <strong>Đúng SKU bo mạch mục tiêu</strong>
+          Chỉ nạp cho <code>LCDWIKI / QDtech ES3C28P</code> (2.8" IPS <code>ILI9341V</code> 240×320, cảm ứng điện dung <code>FT6336G @ 0x38</code>, codec <code>ES8311 @ 0x18</code>, ampli <code>FM8002E PA_EN=GPIO1 Active-LOW</code>).
+        </div>
+        <div class="guard-item">
+          <strong>Không nạp nhầm bo khác</strong>
+          Không nạp sang <code>ES3N28P</code> (bản không cảm ứng), ESP32-S3 4MB/8MB flash (sẽ lỗi bảng phân vùng <code>default_16MB.csv</code>), hoặc mạch <code>INMP441 + MAX98357A</code> rời (ngược cực tính chân mute loa <code>GPIO1</code>).
+        </div>
+        <div class="guard-item">
+          <strong>Ràng buộc bộ nhớ &amp; GPIO cấm</strong>
+          Bắt buộc <code>ESP32-S3-N16R8</code> (Flash QIO <strong>16MB</strong> + Octal PSRAM <strong>8MB OPI</strong> <code>qio_opi</code>). Tuyệt đối không đấu nối ngoại vi vào <code>GPIO 35 / 36 / 37</code>.
+        </div>
+        <div class="guard-item">
+          <strong>Cáp USB-C &amp; Download Mode</strong>
+          Cắm cáp USB-C có dây dữ liệu vào cổng Type-C gốc (<code>GPIO19/20</code>). Nếu cổng COM chưa nhận nạp: giữ <code>BOOT (IO0)</code> → bấm nhả <code>RESET (EN)</code> → thả <code>BOOT</code>.
+        </div>
+      </div>
+      <label class="confirm-gate" for="confirm-board-es3c28p">
+        <input id="confirm-board-es3c28p" type="checkbox">
+        <span>Tôi xác nhận bo đang cắm là LCDWIKI/QDtech ES3C28P (ESP32-S3 16MB Flash + 8MB OPI PSRAM), không nối GPIO 35/36/37 và dùng cáp USB-C truyền dữ liệu.</span>
+      </label>
+    </section>
+
+    <main class="workbench-grid">
+      <section class="panel" aria-labelledby="flash-panel-title">
+        <h2 id="flash-panel-title">1. Gói Firmware ESP32-S3 16MB &amp; Nạp ESP Web Tools</h2>
+        <p class="panel-sub">4 phân đoạn chuẩn ESP32-S3 (bootloader ở <code>0x0000</code>, bảng phân vùng 16MB ở <code>0x8000</code>, <code>boot_app0</code> ở <code>0xE000</code>, ứng dụng ở <code>0x10000</code>) kèm kiểm định SHA-256.</p>
+
+        <div class="flash-map" aria-label="Sơ đồ ánh xạ địa chỉ Flash 16MB">
+          <div class="map-seg"><code>0x0000</code><span>bootloader</span></div>
+          <div class="map-seg"><code>0x8000</code><span>partitions</span></div>
+          <div class="map-seg"><code>0x9000</code><span>nvs (20KB)</span></div>
+          <div class="map-seg"><code>0xE000</code><span>boot_app0</span></div>
+          <div class="map-seg"><code>0x10000</code><span>app0 (6.25MB)</span></div>
+          <div class="map-seg"><code>0x650000..16MB</code><span>app1 + spiffs</span></div>
+        </div>
+
+        <div class="parts-table-wrap">
+          <table class="parts-table" aria-label="Danh sách phân đoạn firmware và checksum SHA-256">
+            <thead>
+              <tr>
+                <th>Phân đoạn</th>
+                <th>Offset</th>
+                <th>Kích thước</th>
+                <th>SHA-256</th>
+                <th>Kiểm định</th>
+              </tr>
+            </thead>
+            <tbody id="firmware-parts-body">
+              <tr>
+                <td colspan="5" class="mono">Đang tải thông tin gói firmware từ /api/firmware/es3c28p...</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="action-row">
+          <button id="btn-verify-checksum" type="button" class="btn-secondary">Đối chiếu SHA-256 trên trình duyệt</button>
+          <esp-web-install-button id="ewt-install-btn" manifest="/firmware/es3c28p/manifest.json">
+            <button id="btn-ewt-activate" slot="activate" type="button" class="btn-primary" disabled>Chọn cổng COM &amp; Nạp ESP3C28P (ESP Web Tools)</button>
+            <div slot="unsupported" class="compat-warning">
+              Trình duyệt này chưa hỗ trợ Web Serial / WebUSB. Vui lòng mở bằng <strong>Google Chrome</strong> hoặc <strong>Microsoft Edge</strong> trên máy tính để chọn cổng COM và nạp firmware.
+            </div>
+            <div slot="not-allowed" class="compat-warning">
+              Web Serial yêu cầu kết nối bảo mật <strong>HTTPS</strong> hoặc <code>http://localhost</code>.
+            </div>
+          </esp-web-install-button>
+        </div>
+
+        <div class="progress-box" aria-live="polite">
+          <div class="progress-meta">
+            <span id="flash-stage-text">Bước 1/4: Hãy tích xác nhận đúng bo ES3C28P để mở khóa nạp.</span>
+            <span id="flash-percent" class="mono">0%</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="flash-progressbar">
+            <div id="flash-progress-fill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <div id="flash-status" class="status-banner" role="status" aria-live="polite">
+          Đang kiểm tra gói firmware đóng gói trên máy chủ...
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="prov-panel-title">
+        <h2 id="prov-panel-title">2. Provision WiFi &amp; DEVICE_TOKEN qua Web Serial</h2>
+        <p class="panel-sub">Ghi cấu hình trực tiếp vào NVS (namespace <code>mrbit</code>) qua cáp USB-C ở tốc độ <code>115200 baud</code> sau khi nạp xong firmware.</p>
+
+        <div class="security-pill">
+          <span>Bảo mật Zero-Leak: Mật khẩu WiFi và <code>DEVICE_TOKEN</code> chỉ đi qua cổng USB Serial vật lý; không ghi <code>localStorage</code>/<code>sessionStorage</code>/cookie, tự che <code>[REDACTED]</code> trên serial log và tự xóa khỏi bộ nhớ sau khi lưu NVS.</span>
+        </div>
+
+        <form id="prov-form" autocomplete="off" novalidate>
+          <div class="form-grid">
+            <div class="field">
+              <label for="prov-device-id">Device ID</label>
+              <input id="prov-device-id" type="text" autocomplete="off" spellcheck="false" placeholder="es3c28p-01" value="es3c28p-01">
+              <span class="field-hint">1–96 ký tự: chữ, số, <code>.</code>, <code>_</code>, <code>-</code> (khớp cặp trong <code>DEVICE_TOKENS</code>).</span>
+            </div>
+
+            <div class="field">
+              <label for="prov-protocol-mode">Giao thức nạp NVS</label>
+              <select id="prov-protocol-mode">
+                <option value="json" selected>JSON Atomic (MRBIT? → MRBIT SAVED)</option>
+                <option value="kv">Từng khóa (prov_set key=val)</option>
+              </select>
+              <span class="field-hint">Firmware ES3C28P hỗ trợ song song cả hai chế độ.</span>
+            </div>
+
+            <div class="field">
+              <label for="prov-wifi-ssid">WiFi SSID (2.4 GHz)</label>
+              <input id="prov-wifi-ssid" type="text" autocomplete="off" spellcheck="false" placeholder="Tên mạng WiFi 2.4GHz">
+              <span class="field-hint">1–32 byte UTF-8. ESP32-S3 chỉ bắt sóng 2.4 GHz (không dùng 5 GHz).</span>
+            </div>
+
+            <div class="field">
+              <label for="prov-wifi-pass">Mật khẩu WiFi</label>
+              <input id="prov-wifi-pass" type="password" autocomplete="new-password" data-sensitive="true" placeholder="8–63 ký tự (để trống nếu WiFi mở)">
+              <span class="field-hint">Chỉ giữ trong RAM phiên nạp; không hiển thị ra log.</span>
+            </div>
+
+            <div class="field full">
+              <label for="prov-device-token">DEVICE_TOKEN riêng của bo</label>
+              <input id="prov-device-token" type="password" autocomplete="new-password" data-sensitive="true" placeholder="Token thiết bị (>= 8 ký tự ASCII, không chứa API key cloud)">
+              <span class="field-hint">Tuyệt đối không nhập khóa Deepgram/Groq/OpenAI vào bo; mọi khóa AI chỉ đặt trên Render Gateway.</span>
+            </div>
+
+            <div class="field full">
+              <label for="prov-gw-url">Gateway WSS URL</label>
+              <input id="prov-gw-url" type="url" autocomplete="off" spellcheck="false" value="wss://mrbit-iot.onrender.com/ws/audio">
+              <span class="field-hint">Bắt buộc <code>wss://</code> (TLS xác thực chứng chỉ CA, firmware từ chối <code>ws://</code>).</span>
+            </div>
+          </div>
+
+          <label class="inline-check" for="prov-reboot-after">
+            <input id="prov-reboot-after" type="checkbox" checked>
+            <span>Tự gửi <code>prov_reboot</code> sau khi lưu NVS thành công</span>
+          </label>
+          <label class="inline-check" for="prov-wipe-after-send">
+            <input id="prov-wipe-after-send" type="checkbox" checked>
+            <span>Xóa ngay mật khẩu WiFi &amp; <code>DEVICE_TOKEN</code> khỏi ô nhập sau khi nhận <code>MRBIT SAVED</code></span>
+          </label>
+
+          <div class="action-row">
+            <button id="btn-prov-send" type="button" class="btn-primary">Ghi NVS qua USB Serial</button>
+            <button id="btn-prov-wipe" type="button" class="btn-danger">Xóa trắng ô bí mật ngay</button>
+          </div>
+        </form>
+
+        <div class="claim-box">
+          <div class="field">
+            <label for="prov-claim-token">Tùy chọn: Lấy nhanh WiFi từ Gateway Claim Token (chỉ giữ trong RAM)</label>
+            <div class="action-row" style="margin-top: 4px;">
+              <input id="prov-claim-token" type="password" autocomplete="new-password" data-sensitive="true" placeholder="PROVISION_ACCESS_TOKEN (nếu muốn kéo SSID/pass từ server)" style="flex: 1 1 210px;">
+              <button id="btn-prov-claim-fill" type="button" class="btn-secondary">Tải WiFi từ Claim</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="prov-status" class="status-banner" role="status" aria-live="polite">
+          Chưa kết nối cổng COM cho Serial Provisioning.
+        </div>
+      </section>
+
+      <section class="panel serial-panel" aria-labelledby="serial-panel-title">
+        <div class="serial-toolbar">
+          <div>
+            <h2 id="serial-panel-title">3. Cổng COM &amp; Nhật ký Serial trực tiếp (115200 baud, tự động che bí mật)</h2>
+            <p class="panel-sub" style="margin-bottom: 0;">Đóng cổng Serial này trước khi mở hộp thoại nạp ESP Web Tools (hệ thống tự động nhả cổng khi bạn bấm nút Nạp).</p>
+          </div>
+          <div class="badge-row">
+            <span id="serial-port-badge" class="badge">COM: Chưa kết nối</span>
+          </div>
+        </div>
+
+        <div class="serial-actions" style="margin-bottom: 12px;">
+          <button id="btn-serial-connect" type="button" class="btn-secondary">Chọn cổng COM &amp; Mở Serial</button>
+          <button id="btn-serial-disconnect" type="button" class="btn-secondary" disabled>Ngắt cổng COM</button>
+          <button id="btn-serial-handshake" type="button" class="btn-secondary" disabled>Kiểm tra MRBIT?</button>
+          <button id="btn-serial-status" type="button" class="btn-secondary" disabled>Đọc prov_status (đã che)</button>
+          <button id="btn-serial-reboot" type="button" class="btn-secondary" disabled>Khởi động lại bo (prov_reboot)</button>
+          <button id="btn-log-clear" type="button" class="btn-secondary">Xóa nhật ký</button>
+        </div>
+
+        <div id="serial-log" class="serial-console" role="log" aria-live="polite" aria-label="Nhật ký cổng Serial ES3C28P">[system] Sẵn sàng. Mọi giá trị wifi_pass và device_token đều được bộ lọc che tự động trước khi ghi ra khung log này.</div>
+
+        <div class="boot-steps">
+          <div class="boot-step">
+            <strong>Log khởi động chuẩn mong đợi</strong>
+            <code>[boot] board=ES3C28P mic=ES8311</code><br>
+            <code>[audio] ES8311 ready 16kHz MCLK 4.096MHz</code>
+          </div>
+          <div class="boot-step">
+            <strong>Log kết nối WSS TLS thành công</strong>
+            <code>[wss] connected mrbit-iot.onrender.com:443/ws/audio (TLS CA pin)</code><br>
+            <code>[wss] hello ack max_frames=1500</code>
+          </div>
+          <div class="boot-step">
+            <strong>Khi thiếu hoặc sai cấu hình</strong>
+            <code>[boot] secrets.h chua cau hinh</code> → Cần chạy mục 2.<br>
+            <code>HTTP/1.1 401</code> → Sai <code>DEVICE_TOKEN</code> hoặc <code>Device-Id</code>.
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const ESPRESSIF_VID = 0x303a;
+      const ES3C28P_NATIVE_PIDS = [0x1001, 0x1002, 0x1003, 0x0002];
+      const UART_BRIDGE_VIDS = {
+        0x10c4: 'Silicon Labs CP210x',
+        0x1a86: 'QinHeng CH340/CH341',
+        0x0403: 'FTDI UART'
+      };
+      const MAX_LOG_LINES = 400;
+
+      const confirmBoardEl = document.getElementById('confirm-board-es3c28p');
+      const usbSigBadgeEl = document.getElementById('usb-signature-badge');
+      const partsBodyEl = document.getElementById('firmware-parts-body');
+      const btnVerifyChecksum = document.getElementById('btn-verify-checksum');
+      const ewtInstallBtn = document.getElementById('ewt-install-btn');
+      const btnEwtActivate = document.getElementById('btn-ewt-activate');
+      const flashStageTextEl = document.getElementById('flash-stage-text');
+      const flashPercentEl = document.getElementById('flash-percent');
+      const flashProgressBarEl = document.getElementById('flash-progressbar');
+      const flashProgressFillEl = document.getElementById('flash-progress-fill');
+      const flashStatusEl = document.getElementById('flash-status');
+
+      const provFormEl = document.getElementById('prov-form');
+      const provDeviceIdEl = document.getElementById('prov-device-id');
+      const provProtocolModeEl = document.getElementById('prov-protocol-mode');
+      const provWifiSsidEl = document.getElementById('prov-wifi-ssid');
+      const provWifiPassEl = document.getElementById('prov-wifi-pass');
+      const provDeviceTokenEl = document.getElementById('prov-device-token');
+      const provGwUrlEl = document.getElementById('prov-gw-url');
+      const provRebootAfterEl = document.getElementById('prov-reboot-after');
+      const provWipeAfterSendEl = document.getElementById('prov-wipe-after-send');
+      const btnProvSend = document.getElementById('btn-prov-send');
+      const btnProvWipe = document.getElementById('btn-prov-wipe');
+      const provClaimTokenEl = document.getElementById('prov-claim-token');
+      const btnProvClaimFill = document.getElementById('btn-prov-claim-fill');
+      const provStatusEl = document.getElementById('prov-status');
+
+      const serialPortBadgeEl = document.getElementById('serial-port-badge');
+      const btnSerialConnect = document.getElementById('btn-serial-connect');
+      const btnSerialDisconnect = document.getElementById('btn-serial-disconnect');
+      const btnSerialHandshake = document.getElementById('btn-serial-handshake');
+      const btnSerialStatus = document.getElementById('btn-serial-status');
+      const btnSerialReboot = document.getElementById('btn-serial-reboot');
+      const btnLogClear = document.getElementById('btn-log-clear');
+      const serialLogEl = document.getElementById('serial-log');
+
+      // Tập hợp bí mật nhạy cảm chỉ tồn tại trong closure RAM để lọc tuyệt đối khỏi serial log.
+      const sensitiveValues = new Set();
+      const logLines = [
+        '[system] Sẵn sàng. Mọi giá trị wifi_pass và device_token đều được bộ lọc che tự động trước khi ghi ra khung log này.'
+      ];
+
+      let firmwarePackage = null;
+      let browserChecksumsVerified = false;
+      let serialPort = null;
+      let serialReader = null;
+      let readLoopActive = false;
+      let rxPartialLine = '';
+      let rxWaiters = [];
+
+      function trackSecret(val) {
+        if (typeof val === 'string') {
+          const trimmed = val.trim();
+          if (val.length >= 3) sensitiveValues.add(val);
+          if (trimmed.length >= 3) sensitiveValues.add(trimmed);
+        }
+      }
+
+      function syncLiveSecrets() {
+        if (provWifiPassEl && provWifiPassEl.value) trackSecret(provWifiPassEl.value);
+        if (provDeviceTokenEl && provDeviceTokenEl.value) trackSecret(provDeviceTokenEl.value);
+        if (provClaimTokenEl && provClaimTokenEl.value) trackSecret(provClaimTokenEl.value);
+      }
+
+      function redactLogText(rawInput) {
+        syncLiveSecrets();
+        let out = String(rawInput === undefined || rawInput === null ? '' : rawInput);
+
+        // 1. Che theo mẫu cấu trúc lệnh provisioning và JSON/header nhạy cảm
+        out = out.replace(
+          /("?(?:password|wifi_pass|token|device_token|claimCode|activationCode)"?\s*:\s*")([^"]*)(")/gi,
+          function (_, p1, val, p3) {
+            return p1 + (val ? '[REDACTED len=' + val.length + ']' : '') + p3;
+          }
+        );
+        out = out.replace(
+          /\b(prov_set\s+(?:wifi_pass|device_token)\s*=\s*)([^\r\n]+)/gi,
+          function (_, prefix, val) {
+            return prefix + '[REDACTED len=' + val.trim().length + ']';
+          }
+        );
+        out = out.replace(
+          /\b(set\s+(?:pass|token)\s+)([^\r\n]+)/gi,
+          function (_, prefix, val) {
+            return prefix + '[REDACTED len=' + val.trim().length + ']';
+          }
+        );
+        out = out.replace(
+          /\b(Authorization\s*:\s*Bearer\s+)(\S+)/gi,
+          '$1[REDACTED]'
+        );
+
+        // 2. Che mọi chuỗi khớp giá trị bí mật người dùng đã nhập trong phiên
+        const secrets = Array.from(sensitiveValues).sort(function (a, b) {
+          return b.length - a.length;
+        });
+        for (let i = 0; i < secrets.length; i++) {
+          const sec = secrets[i];
+          if (sec && out.indexOf(sec) !== -1) {
+            out = out.split(sec).join('[REDACTED]');
+          }
+        }
+        return out;
+      }
+
+      function appendLog(line) {
+        const clean = redactLogText(line).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]+/g, '');
+        logLines.push(clean);
+        while (logLines.length > MAX_LOG_LINES) {
+          logLines.shift();
+        }
+        if (serialLogEl) {
+          serialLogEl.textContent = logLines.join('\n');
+          serialLogEl.scrollTop = serialLogEl.scrollHeight;
+        }
+      }
+
+      function setBanner(el, text, level) {
+        if (!el) return;
+        el.textContent = redactLogText(text);
+        el.className = 'status-banner' + (level ? ' ' + level : '');
+      }
+
+      function setFlashProgress(percent, stageText) {
+        const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+        if (flashPercentEl) flashPercentEl.textContent = pct + '%';
+        if (flashProgressFillEl) flashProgressFillEl.style.width = pct + '%';
+        if (flashProgressBarEl) flashProgressBarEl.setAttribute('aria-valuenow', String(pct));
+        if (stageText && flashStageTextEl) {
+          flashStageTextEl.textContent = redactLogText(stageText);
+        }
+      }
+
+      function formatBytes(bytes) {
+        const n = Number(bytes) || 0;
+        if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+        if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+        return n + ' B';
+      }
+
+      function hex16(num) {
+        return '0x' + Number(num).toString(16).toUpperCase().padStart(4, '0');
+      }
+
+      function inspectPortSignature(port) {
+        if (!port || typeof port.getInfo !== 'function') {
+          return { kind: 'unknown', label: 'COM đã chọn (không rõ VID/PID)' };
+        }
+        const info = port.getInfo() || {};
+        const vid = info.usbVendorId;
+        const pid = info.usbProductId;
+        if (typeof vid !== 'number') {
+          return { kind: 'unknown', label: 'COM đã chọn (trình duyệt không cấp VID/PID)' };
+        }
+        const vidPid = hex16(vid) + ':' + hex16(pid || 0);
+        if (vid === ESPRESSIF_VID && ES3C28P_NATIVE_PIDS.indexOf(pid) !== -1) {
+          return {
+            kind: 'espressif_native',
+            vidPid: vidPid,
+            label: 'Espressif Native USB (' + vidPid + ') — khớp cổng USB-C ES3C28P'
+          };
+        }
+        if (vid === ESPRESSIF_VID) {
+          return {
+            kind: 'espressif_other',
+            vidPid: vidPid,
+            label: 'Espressif USB (' + vidPid + ') — hãy kiểm tra đúng chip ESP32-S3 16MB'
+          };
+        }
+        const bridge = UART_BRIDGE_VIDS[vid];
+        return {
+          kind: 'bridge_mismatch',
+          vidPid: vidPid,
+          label:
+            'Cảnh báo: Cổng ' + vidPid + (bridge ? ' (' + bridge + ')' : '') +
+            ' là cầu UART ngoài, khác cổng USB-C gốc ES3C28P (0x303A:0x1001). Kiểm tra kỹ đúng bo trước khi nạp!'
+        };
+      }
+
+      function updatePortBadges(port, connected) {
+        if (!connected || !port) {
+          if (serialPortBadgeEl) {
+            serialPortBadgeEl.textContent = 'COM: Chưa kết nối';
+            serialPortBadgeEl.className = 'badge';
+          }
+          return;
+        }
+        const sig = inspectPortSignature(port);
+        if (serialPortBadgeEl) {
+          serialPortBadgeEl.textContent =
+            'COM: Đã mở ' + (sig.vidPid ? '(' + sig.vidPid + ')' : '(115200)');
+          serialPortBadgeEl.className =
+            'badge ' + (sig.kind === 'bridge_mismatch' ? 'warn' : 'ok');
+        }
+        if (usbSigBadgeEl && sig.vidPid) {
+          usbSigBadgeEl.textContent = 'USB phát hiện: ' + sig.vidPid;
+          usbSigBadgeEl.className =
+            'badge ' + (sig.kind === 'espressif_native' ? 'ok' : 'warn');
+        }
+        if (sig.kind === 'bridge_mismatch') {
+          appendLog('[warn] ' + sig.label);
+          setBanner(provStatusEl, sig.label, 'warn');
+        }
+      }
+
+      function updateSerialButtons() {
+        const open = Boolean(serialPort);
+        if (btnSerialConnect) btnSerialConnect.disabled = open;
+        if (btnSerialDisconnect) btnSerialDisconnect.disabled = !open;
+        if (btnSerialHandshake) btnSerialHandshake.disabled = !open;
+        if (btnSerialStatus) btnSerialStatus.disabled = !open;
+        if (btnSerialReboot) btnSerialReboot.disabled = !open;
+      }
+
+      function updateBoardGate() {
+        const confirmed = Boolean(confirmBoardEl && confirmBoardEl.checked);
+        const pkgReady = Boolean(firmwarePackage && firmwarePackage.verified);
+        if (btnEwtActivate) {
+          btnEwtActivate.disabled = !(confirmed && pkgReady);
+        }
+        if (!pkgReady) return;
+        if (confirmed) {
+          setFlashProgress(
+            browserChecksumsVerified ? 25 : 15,
+            browserChecksumsVerified
+              ? 'Bước 2/4: Đã xác nhận bo ES3C28P & khớp SHA-256. Sẵn sàng chọn cổng COM để nạp.'
+              : 'Bước 2/4: Đã xác nhận đúng bo ES3C28P. Bấm "Chọn cổng COM & Nạp" hoặc đối chiếu SHA-256.'
+          );
+        } else {
+          setFlashProgress(0, 'Bước 1/4: Hãy tích xác nhận đúng bo ES3C28P để mở khóa nạp.');
+        }
+      }
+
+      function renderPartsTable(parts, statusMap) {
+        if (!partsBodyEl) return;
+        partsBodyEl.textContent = '';
+        for (let i = 0; i < parts.length; i++) {
+          const part = parts[i];
+          const tr = document.createElement('tr');
+
+          const tdName = document.createElement('td');
+          tdName.className = 'mono';
+          tdName.textContent = part.path + ' (' + part.name + ')';
+          tr.appendChild(tdName);
+
+          const tdOff = document.createElement('td');
+          tdOff.className = 'mono';
+          tdOff.textContent = part.offsetHex + ' (' + part.offset + ')';
+          tr.appendChild(tdOff);
+
+          const tdSize = document.createElement('td');
+          tdSize.className = 'mono';
+          tdSize.textContent = formatBytes(part.size);
+          tr.appendChild(tdSize);
+
+          const tdSha = document.createElement('td');
+          tdSha.className = 'sha-cell';
+          tdSha.title = part.sha256;
+          tdSha.textContent = part.sha256.slice(0, 12) + '…' + part.sha256.slice(-8);
+          tr.appendChild(tdSha);
+
+          const tdVerify = document.createElement('td');
+          const badge = document.createElement('span');
+          const st = statusMap && statusMap[part.path];
+          if (st === 'browser_ok') {
+            badge.className = 'badge ok';
+            badge.textContent = 'Trình duyệt SHA-256 OK';
+          } else if (st === 'browser_err') {
+            badge.className = 'badge err';
+            badge.textContent = 'Lệch SHA-256!';
+          } else {
+            badge.className = 'badge ok';
+            badge.textContent = 'Server 16MB OK';
+          }
+          tdVerify.appendChild(badge);
+          tr.appendChild(tdVerify);
+
+          partsBodyEl.appendChild(tr);
+        }
+      }
+
+      async function loadFirmwareMetadata() {
+        try {
+          const res = await fetch('/api/firmware/es3c28p', { cache: 'no-store' });
+          const data = await res.json();
+          if (!res.ok || !data || !data.verified) {
+            firmwarePackage = null;
+            setBanner(
+              flashStatusEl,
+              'Gói firmware chưa sẵn sàng hoặc lỗi kiểm định: ' + ((data && data.error) || res.status),
+              'err'
+            );
+            updateBoardGate();
+            return;
+          }
+          firmwarePackage = data;
+          renderPartsTable(data.parts, null);
+          setBanner(
+            flashStatusEl,
+            'Gói ' + data.name + ' v' + data.version + ' (' + data.chipFamily + ' ' + data.flashSize +
+              ', tổng ' + formatBytes(data.totalImageBytes) + ') đã vượt qua kiểm định SHA-256 & bảng phân vùng 16MB.',
+            'ok'
+          );
+          updateBoardGate();
+        } catch (err) {
+          firmwarePackage = null;
+          setBanner(flashStatusEl, 'Không tải được metadata firmware ES3C28P.', 'err');
+          updateBoardGate();
+        }
+      }
+
+      async function sha256ArrayBuffer(arrayBuffer) {
+        if (!window.crypto || !window.crypto.subtle) {
+          throw new Error('WebCrypto subtle.digest không khả dụng trong ngữ cảnh hiện tại');
+        }
+        const digest = await window.crypto.subtle.digest('SHA-256', arrayBuffer);
+        const bytes = new Uint8Array(digest);
+        let hex = '';
+        for (let i = 0; i < bytes.length; i++) {
+          hex += bytes[i].toString(16).padStart(2, '0');
+        }
+        return hex;
+      }
+
+      async function verifyBrowserChecksums() {
+        if (!firmwarePackage || !Array.isArray(firmwarePackage.parts)) {
+          setBanner(flashStatusEl, 'Chưa có metadata firmware để đối chiếu.', 'warn');
+          return false;
+        }
+        if (btnVerifyChecksum) btnVerifyChecksum.disabled = true;
+        const statusMap = {};
+        try {
+          const parts = firmwarePackage.parts;
+          for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            setFlashProgress(
+              Math.round(((i + 0.3) / parts.length) * 25),
+              'Đang tải & băm SHA-256 tệp ' + part.path + ' (' + (i + 1) + '/' + parts.length + ')...'
+            );
+            const res = await fetch('/firmware/es3c28p/' + encodeURIComponent(part.path), {
+              cache: 'no-store'
+            });
+            if (!res.ok) {
+              throw new Error('Tải ' + part.path + ' thất bại (HTTP ' + res.status + ')');
+            }
+            const buf = await res.arrayBuffer();
+            if (buf.byteLength !== part.size) {
+              statusMap[part.path] = 'browser_err';
+              renderPartsTable(parts, statusMap);
+              throw new Error(
+                'Kích thước ' + part.path + ' không khớp (' + buf.byteLength + ' != ' + part.size + ')'
+              );
+            }
+            const actualSha = await sha256ArrayBuffer(buf);
+            if (actualSha !== part.sha256.toLowerCase()) {
+              statusMap[part.path] = 'browser_err';
+              renderPartsTable(parts, statusMap);
+              throw new Error('Checksum SHA-256 của ' + part.path + ' không khớp manifest');
+            }
+            statusMap[part.path] = 'browser_ok';
+            renderPartsTable(parts, statusMap);
+            appendLog('[checksum] ' + part.path + ' @ ' + part.offsetHex + ' -> SHA-256 OK (' + part.size + ' B)');
+          }
+          browserChecksumsVerified = true;
+          setBanner(
+            flashStatusEl,
+            'Đã đối chiếu thành công SHA-256 trên trình duyệt cho đủ 4 phân đoạn ESP32-S3 16MB.',
+            'ok'
+          );
+          updateBoardGate();
+          return true;
+        } catch (err) {
+          browserChecksumsVerified = false;
+          setBanner(flashStatusEl, 'Lỗi đối chiếu checksum: ' + err.message, 'err');
+          appendLog('[checksum-error] ' + err.message);
+          return false;
+        } finally {
+          if (btnVerifyChecksum) btnVerifyChecksum.disabled = false;
+        }
+      }
+
+      function wipeSecretInputs(reason) {
+        syncLiveSecrets();
+        if (provWifiPassEl) provWifiPassEl.value = '';
+        if (provDeviceTokenEl) provDeviceTokenEl.value = '';
+        if (provClaimTokenEl) provClaimTokenEl.value = '';
+        if (reason) {
+          appendLog('[security] Đã xóa trắng mật khẩu WiFi & DEVICE_TOKEN khỏi DOM (' + reason + ').');
+        }
+      }
+
+      function notifyRxLine(line) {
+        const clean = line.replace(/\r$/, '');
+        if (!clean) return;
+        appendLog('[RX] ' + clean);
+        const remaining = [];
+        for (let i = 0; i < rxWaiters.length; i++) {
+          const w = rxWaiters[i];
+          if (w.predicate(clean)) {
+            w.resolve(clean);
+          } else {
+            remaining.push(w);
+          }
+        }
+        rxWaiters = remaining;
+      }
+
+      async function pumpSerialReadLoop(port) {
+        const decoder = new TextDecoder('utf-8', { fatal: false });
+        readLoopActive = true;
+        rxPartialLine = '';
+        try {
+          while (port && port.readable && serialPort === port) {
+            const reader = port.readable.getReader();
+            serialReader = reader;
+            try {
+              while (true) {
+                const chunk = await reader.read();
+                if (!chunk || chunk.done) break;
+                if (chunk.value) {
+                  rxPartialLine += decoder.decode(chunk.value, { stream: true });
+                  const parts = rxPartialLine.split('\n');
+                  rxPartialLine = parts.pop() || '';
+                  for (let i = 0; i < parts.length; i++) {
+                    notifyRxLine(parts[i]);
+                  }
+                }
+              }
+            } finally {
+              try { reader.releaseLock(); } catch (_) {}
+              if (serialReader === reader) serialReader = null;
+            }
+            break;
+          }
+        } catch (err) {
+          if (serialPort === port) {
+            appendLog('[serial] Luồng đọc kết thúc: ' + (err && err.message ? err.message : 'đã đóng'));
+          }
+        } finally {
+          readLoopActive = false;
+        }
+      }
+
+      async function connectSerial(injectedPort) {
+        if (serialPort) return serialPort;
+        if (!injectedPort && (!navigator.serial || typeof navigator.serial.requestPort !== 'function')) {
+          setBanner(
+            provStatusEl,
+            'Trình duyệt không hỗ trợ Web Serial API. Hãy dùng Chrome hoặc Edge bản máy tính.',
+            'err'
+          );
+          return null;
+        }
+        try {
+          const port = injectedPort || (await navigator.serial.requestPort());
+          await port.open({ baudRate: 115200, bufferSize: 8192 });
+          serialPort = port;
+          updateSerialButtons();
+          updatePortBadges(port, true);
+          const sig = inspectPortSignature(port);
+          appendLog('[serial] Đã mở cổng COM 115200 baud — ' + sig.label);
+          if (sig.kind !== 'bridge_mismatch') {
+            setBanner(provStatusEl, 'Đã kết nối cổng COM (115200 baud). Sẵn sàng provision NVS.', 'ok');
+          }
+          pumpSerialReadLoop(port);
+          return port;
+        } catch (err) {
+          if (err && err.name === 'NotFoundError') {
+            setBanner(provStatusEl, 'Bạn đã hủy hộp thoại chọn cổng COM.', 'warn');
+            return null;
+          }
+          setBanner(
+            provStatusEl,
+            'Không mở được cổng COM: ' + (err && err.message ? err.message : 'lỗi I/O'),
+            'err'
+          );
+          return null;
+        }
+      }
+
+      async function disconnectSerial(silent) {
+        const port = serialPort;
+        serialPort = null;
+        for (let i = 0; i < rxWaiters.length; i++) {
+          rxWaiters[i].reject(new Error('serial_closed'));
+        }
+        rxWaiters = [];
+        if (serialReader) {
+          try { await serialReader.cancel(); } catch (_) {}
+          serialReader = null;
+        }
+        if (port) {
+          try { await port.close(); } catch (_) {}
+        }
+        updateSerialButtons();
+        updatePortBadges(null, false);
+        if (!silent) {
+          appendLog('[serial] Đã đóng cổng COM.');
+          setBanner(provStatusEl, 'Đã ngắt kết nối cổng COM.', '');
+        }
+      }
+
+      async function writeSerialRaw(rawLine, publicLogSummary) {
+        if (!serialPort || !serialPort.writable) {
+          throw new Error('Chưa mở cổng COM Serial');
+        }
+        const encoder = new TextEncoder();
+        const bytes = encoder.encode(rawLine.endsWith('\n') ? rawLine : rawLine + '\n');
+        if (bytes.byteLength >= 1024) {
+          throw new Error('Dòng lệnh vượt giới hạn 1024 byte của bộ đệm Serial firmware');
+        }
+        const writer = serialPort.writable.getWriter();
+        try {
+          await writer.write(bytes);
+        } finally {
+          writer.releaseLock();
+        }
+        appendLog('[TX] ' + (publicLogSummary || redactLogText(rawLine.trim())));
+      }
+
+      function waitForSerialLine(predicate, timeoutMs, timeoutLabel) {
+        return new Promise(function (resolve, reject) {
+          const entry = {
+            predicate: predicate,
+            resolve: function (line) {
+              clearTimeout(timer);
+              resolve(line);
+            },
+            reject: function (err) {
+              clearTimeout(timer);
+              reject(err);
+            }
+          };
+          const timer = setTimeout(function () {
+            rxWaiters = rxWaiters.filter(function (w) { return w !== entry; });
+            reject(new Error(timeoutLabel || 'Hết thời gian chờ phản hồi từ bo ES3C28P'));
+          }, timeoutMs);
+          rxWaiters.push(entry);
+        });
+      }
+
+      function utf8ByteLength(str) {
+        return new TextEncoder().encode(String(str || '')).byteLength;
+      }
+
+      function validateProvisionInputs() {
+        syncLiveSecrets();
+        const deviceId = String((provDeviceIdEl && provDeviceIdEl.value) || '').trim();
+        const ssid = String((provWifiSsidEl && provWifiSsidEl.value) || '');
+        const password = String((provWifiPassEl && provWifiPassEl.value) || '');
+        const token = String((provDeviceTokenEl && provDeviceTokenEl.value) || '').trim();
+        const gwUrl = String((provGwUrlEl && provGwUrlEl.value) || '').trim();
+
+        if (!/^[A-Za-z0-9_.-]{1,96}$/.test(deviceId)) {
+          return { ok: false, error: 'Device ID phải dài 1–96 ký tự và chỉ gồm chữ, số, dấu chấm, gạch ngang, gạch dưới.' };
+        }
+        const ssidBytes = utf8ByteLength(ssid);
+        if (ssidBytes < 1 || ssidBytes > 32 || ssid.indexOf('\0') !== -1) {
+          return { ok: false, error: 'WiFi SSID phải dài 1–32 byte UTF-8.' };
+        }
+        const passBytes = utf8ByteLength(password);
+        if (password.length > 0 && (passBytes < 8 || passBytes > 63 || password.indexOf('\0') !== -1)) {
+          return { ok: false, error: 'Mật khẩu WiFi WPA2/WPA3 phải từ 8 đến 63 byte (hoặc để trống nếu mạng mở).' };
+        }
+        if (!/^[!-~]{8,256}$/.test(token) || token.indexOf(',') !== -1 || token === 'CHANGE_ME') {
+          return { ok: false, error: 'DEVICE_TOKEN phải dài 8–256 ký tự ASCII in được, không khoảng trắng/dấu phẩy và khác CHANGE_ME.' };
+        }
+        if (!/^wss:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?\/[\S]*$/.test(gwUrl) || gwUrl.indexOf('?') !== -1 || gwUrl.indexOf('#') !== -1) {
+          return { ok: false, error: 'Gateway WSS URL phải bắt đầu bằng wss://host/path và không chứa query/hash.' };
+        }
+
+        return {
+          ok: true,
+          config: {
+            deviceId: deviceId,
+            ssid: ssid,
+            password: password,
+            token: token,
+            gwUrl: gwUrl
+          }
+        };
+      }
+
+      async function performHandshake() {
+        for (let attempt = 1; attempt <= 4; attempt++) {
+          const waiter = waitForSerialLine(
+            function (line) { return line.indexOf('MRBIT ES3C28P READY') !== -1; },
+            900,
+            'timeout'
+          );
+          await writeSerialRaw('MRBIT?', 'MRBIT? (kiểm tra kết nối firmware)');
+          try {
+            const reply = await waiter;
+            return reply;
+          } catch (_) {
+            // thử lại tối đa 4 lần
+          }
+        }
+        throw new Error('Bo không phản hồi "MRBIT ES3C28P READY". Hãy kiểm tra đã nạp firmware ES3C28P và nhấn nút RESET.');
+      }
+
+      async function runProvision(injectedPort) {
+        const checked = validateProvisionInputs();
+        if (!checked.ok) {
+          setBanner(provStatusEl, checked.error, 'err');
+          return false;
+        }
+        const cfg = checked.config;
+        trackSecret(cfg.password);
+        trackSecret(cfg.token);
+
+        if (!serialPort) {
+          const opened = await connectSerial(injectedPort);
+          if (!opened) return false;
+        }
+
+        if (btnProvSend) btnProvSend.disabled = true;
+        try {
+          setBanner(provStatusEl, 'Đang bắt tay MRBIT? với bo ES3C28P qua USB Serial...', '');
+          await performHandshake();
+
+          const mode = provProtocolModeEl ? provProtocolModeEl.value : 'json';
+          if (mode === 'kv') {
+            const pairs = [
+              ['device_id', cfg.deviceId, 'prov_set device_id=' + cfg.deviceId],
+              ['wifi_ssid', cfg.ssid, 'prov_set wifi_ssid=' + cfg.ssid],
+              ['wifi_pass', cfg.password, 'prov_set wifi_pass=[REDACTED len=' + cfg.password.length + ']'],
+              ['device_token', cfg.token, 'prov_set device_token=[REDACTED len=' + cfg.token.length + ']'],
+              ['gw_url', cfg.gwUrl, 'prov_set gw_url=' + cfg.gwUrl]
+            ];
+            for (let i = 0; i < pairs.length; i++) {
+              const key = pairs[i][0];
+              const val = pairs[i][1];
+              const summary = pairs[i][2];
+              const ackWaiter = waitForSerialLine(
+                function (line) {
+                  return line.indexOf('[prov] saved ' + key) !== -1 || line.indexOf('[prov] invalid') !== -1;
+                },
+                2000,
+                'Không nhận xác nhận lưu khóa ' + key
+              );
+              await writeSerialRaw('prov_set ' + key + '=' + val, summary);
+              const ack = await ackWaiter;
+              if (ack.indexOf('[prov] invalid') !== -1) {
+                throw new Error('Firmware từ chối khóa ' + key);
+              }
+            }
+          } else {
+            const payload = JSON.stringify({
+              op: 'provision',
+              deviceId: cfg.deviceId,
+              ssid: cfg.ssid,
+              password: cfg.password,
+              token: cfg.token,
+              gwUrl: cfg.gwUrl
+            });
+            const safeSummary = JSON.stringify({
+              op: 'provision',
+              deviceId: cfg.deviceId,
+              ssid: cfg.ssid,
+              password: cfg.password ? '[REDACTED len=' + cfg.password.length + ']' : '',
+              token: '[REDACTED len=' + cfg.token.length + ']',
+              gwUrl: cfg.gwUrl
+            });
+            const saveWaiter = waitForSerialLine(
+              function (line) {
+                return line === 'MRBIT SAVED' || line === 'MRBIT INVALID';
+              },
+              3500,
+              'Không nhận được phản hồi MRBIT SAVED từ NVS'
+            );
+            await writeSerialRaw(payload, safeSummary);
+            const reply = await saveWaiter;
+            if (reply !== 'MRBIT SAVED') {
+              throw new Error('Firmware trả về MRBIT INVALID — kiểm tra lại độ dài SSID/mật khẩu/token.');
+            }
+          }
+
+          if (!provWipeAfterSendEl || provWipeAfterSendEl.checked) {
+            wipeSecretInputs('sau khi lưu NVS thành công');
+          }
+
+          if (!provRebootAfterEl || provRebootAfterEl.checked) {
+            await writeSerialRaw('prov_reboot', 'prov_reboot');
+          }
+
+          setFlashProgress(100, 'Bước 4/4: Hoàn tất nạp & ghi cấu hình NVS cho bo ES3C28P.');
+          setBanner(
+            provStatusEl,
+            'Đã lưu cấu hình WiFi + DEVICE_TOKEN vào NVS thành công (không lưu bí mật trên trình duyệt). Hãy quan sát Serial Log để xác nhận WiFi & WSS hello ack.',
+            'ok'
+          );
+          return true;
+        } catch (err) {
+          setBanner(provStatusEl, 'Provision thất bại: ' + err.message, 'err');
+          appendLog('[prov-error] ' + err.message);
+          return false;
+        } finally {
+          if (btnProvSend) btnProvSend.disabled = false;
+        }
+      }
+
+      async function fillWifiFromGatewayClaim() {
+        syncLiveSecrets();
+        const bearer = String((provClaimTokenEl && provClaimTokenEl.value) || '').trim();
+        if (!bearer) {
+          setBanner(provStatusEl, 'Nhập PROVISION_ACCESS_TOKEN để gọi claim WiFi từ Gateway.', 'warn');
+          return false;
+        }
+        trackSecret(bearer);
+        if (btnProvClaimFill) btnProvClaimFill.disabled = true;
+        try {
+          const headers = {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + bearer
+          };
+          const claimRes = await fetch('/api/provision/claim', {
+            method: 'POST',
+            headers: headers,
+            body: JSON.stringify({ deviceClass: 'iot', iot: { model: 'ES3C28P' } })
+          });
+          const claimData = await claimRes.json().catch(function () { return {}; });
+          if (!claimRes.ok || !claimData.claimCode) {
+            throw new Error(claimData.error || ('Claim HTTP ' + claimRes.status));
+          }
+          trackSecret(claimData.claimCode);
+
+          const profRes = await fetch('/api/provision/profile', {
+            method: 'POST',
+            headers: Object.assign({}, headers, { 'X-Claim-Token': claimData.claimCode }),
+            body: JSON.stringify({ claim: claimData.claimCode })
+          });
+          const profData = await profRes.json().catch(function () { return {}; });
+          if (!profRes.ok) {
+            throw new Error(profData.error || ('Profile HTTP ' + profRes.status));
+          }
+          if (!profData.wifi || profData.wifi.status !== 'ready') {
+            throw new Error('Gateway chưa cấu hình sẵn WIFI_SSID / WIFI_PASSWORD trong biến môi trường.');
+          }
+          if (provWifiSsidEl) provWifiSsidEl.value = profData.wifi.ssid || '';
+          if (provWifiPassEl) {
+            provWifiPassEl.value = profData.wifi.password || '';
+            trackSecret(provWifiPassEl.value);
+          }
+          if (provClaimTokenEl) provClaimTokenEl.value = '';
+          appendLog('[claim] Đã nạp SSID WiFi từ Gateway Claim vào RAM (mật khẩu đã che).');
+          setBanner(
+            provStatusEl,
+            'Đã điền SSID & mật khẩu WiFi từ Gateway Claim vào bộ nhớ tạm. Hãy nhập DEVICE_TOKEN riêng của bo rồi bấm Ghi NVS.',
+            'ok'
+          );
+          return true;
+        } catch (err) {
+          setBanner(provStatusEl, 'Không lấy được gói WiFi từ Claim: ' + err.message, 'err');
+          return false;
+        } finally {
+          if (btnProvClaimFill) btnProvClaimFill.disabled = false;
+        }
+      }
+
+      // Theo dõi tiến trình hộp thoại <ewt-install-dialog> của ESP Web Tools khi người dùng nạp firmware
+      function monitorEspWebToolsDialog(dialogEl) {
+        appendLog('[flash] Đã mở hộp thoại ESP Web Tools.');
+        if (dialogEl && dialogEl.port) {
+          const sig = inspectPortSignature(dialogEl.port);
+          appendLog('[flash] Cổng nạp: ' + sig.label);
+          if (usbSigBadgeEl && sig.vidPid) {
+            usbSigBadgeEl.textContent = 'USB nạp: ' + sig.vidPid;
+            usbSigBadgeEl.className = 'badge ' + (sig.kind === 'espressif_native' ? 'ok' : 'warn');
+          }
+        }
+        let lastKey = '';
+        const timer = setInterval(function () {
+          if (!dialogEl.isConnected) {
+            clearInterval(timer);
+            appendLog('[flash] Đã đóng hộp thoại ESP Web Tools. Bạn có thể mở cổng COM ở mục 3 để provision NVS.');
+            return;
+          }
+          const st = dialogEl._installState;
+          if (!st) return;
+          const pct = st.details && typeof st.details.percentage === 'number' ? st.details.percentage : null;
+          const key = st.state + ':' + (st.message || '') + ':' + (pct !== null ? pct : '');
+          if (key === lastKey) return;
+          lastKey = key;
+
+          if (st.chipFamily && st.chipFamily !== 'ESP32-S3') {
+            setBanner(
+              flashStatusEl,
+              'Cảnh báo sai chip: phát hiện ' + st.chipFamily + ' (yêu cầu ESP32-S3 cho bo ES3C28P)!',
+              'err'
+            );
+          }
+          if (st.state === 'initializing') {
+            setFlashProgress(30, 'Bước 3/4 (ESP Web Tools): ' + (st.message || 'Đang kết nối ROM bootloader...'));
+          } else if (st.state === 'preparing' || st.state === 'erasing') {
+            setFlashProgress(38, 'Bước 3/4 (ESP Web Tools): ' + (st.message || 'Đang chuẩn bị vùng nhớ Flash 16MB...'));
+          } else if (st.state === 'writing') {
+            const mappedPct = pct !== null ? Math.round(40 + pct * 0.55) : 55;
+            setFlashProgress(mappedPct, 'Bước 3/4 (Ghi Flash 16MB): ' + (st.message || 'Đang ghi...'));
+          } else if (st.state === 'finished') {
+            setFlashProgress(96, 'Đã nạp xong Firmware ES3C28P! Hãy đóng hộp thoại nạp rồi chuyển sang mục 2 để ghi WiFi & DEVICE_TOKEN.');
+            setBanner(
+              flashStatusEl,
+              'Nạp firmware hoàn tất. Hãy bấm RESET trên bo nếu cần rồi dùng mục 2 để nạp WiFi & DEVICE_TOKEN qua Serial.',
+              'ok'
+            );
+            appendLog('[flash] Ghi Flash ESP32-S3 16MB hoàn tất.');
+          } else if (st.state === 'error') {
+            setBanner(flashStatusEl, 'Lỗi nạp ESP Web Tools: ' + (st.message || 'Không thể kết nối bootloader'), 'err');
+            appendLog('[flash-error] ' + (st.message || 'error'));
+          }
+        }, 250);
+        if (timer && typeof timer.unref === 'function') timer.unref();
+      }
+
+      if (typeof MutationObserver === 'function' && document.body) {
+        const observer = new MutationObserver(function (mutations) {
+          for (let i = 0; i < mutations.length; i++) {
+            const added = mutations[i].addedNodes || [];
+            for (let j = 0; j < added.length; j++) {
+              const node = added[j];
+              if (node && node.tagName && String(node.tagName).toLowerCase() === 'ewt-install-dialog') {
+                monitorEspWebToolsDialog(node);
+              }
+            }
+          }
+        });
+        observer.observe(document.body, { childList: true });
+      }
+
+      if (confirmBoardEl) {
+        confirmBoardEl.addEventListener('change', updateBoardGate);
+      }
+
+      if (ewtInstallBtn) {
+        ewtInstallBtn.addEventListener(
+          'click',
+          function (event) {
+            if (!confirmBoardEl || !confirmBoardEl.checked) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              setBanner(
+                flashStatusEl,
+                'Vui lòng đọc cảnh báo phần cứng và tích xác nhận đúng bo ES3C28P trước khi nạp.',
+                'warn'
+              );
+              return;
+            }
+            if (serialPort) {
+              // Tự nhả cổng Serial Monitor để ESP Web Tools mở cổng COM không bị xung đột
+              disconnectSerial(true);
+              appendLog('[serial] Đã tự động nhả cổng Serial Monitor để chuyển quyền COM cho ESP Web Tools.');
+            }
+          },
+          true
+        );
+      }
+
+      if (btnVerifyChecksum) {
+        btnVerifyChecksum.addEventListener('click', function () {
+          verifyBrowserChecksums();
+        });
+      }
+
+      if (provFormEl) {
+        provFormEl.addEventListener('submit', function (event) {
+          event.preventDefault();
+          runProvision();
+        });
+      }
+      if (btnProvSend) {
+        btnProvSend.addEventListener('click', function () {
+          runProvision();
+        });
+      }
+      if (btnProvWipe) {
+        btnProvWipe.addEventListener('click', function () {
+          wipeSecretInputs('theo yêu cầu người vận hành');
+          setBanner(provStatusEl, 'Đã xóa trắng mật khẩu WiFi và DEVICE_TOKEN khỏi trang.', 'ok');
+        });
+      }
+      if (btnProvClaimFill) {
+        btnProvClaimFill.addEventListener('click', function () {
+          fillWifiFromGatewayClaim();
+        });
+      }
+
+      if (provWifiPassEl) {
+        provWifiPassEl.addEventListener('input', function () { trackSecret(provWifiPassEl.value); });
+      }
+      if (provDeviceTokenEl) {
+        provDeviceTokenEl.addEventListener('input', function () { trackSecret(provDeviceTokenEl.value); });
+      }
+      if (provClaimTokenEl) {
+        provClaimTokenEl.addEventListener('input', function () { trackSecret(provClaimTokenEl.value); });
+      }
+
+      if (btnSerialConnect) {
+        btnSerialConnect.addEventListener('click', function () { connectSerial(); });
+      }
+      if (btnSerialDisconnect) {
+        btnSerialDisconnect.addEventListener('click', function () { disconnectSerial(false); });
+      }
+      if (btnSerialHandshake) {
+        btnSerialHandshake.addEventListener('click', async function () {
+          try {
+            const reply = await performHandshake();
+            setBanner(provStatusEl, 'Bo phản hồi chuẩn: ' + reply, 'ok');
+          } catch (err) {
+            setBanner(provStatusEl, err.message, 'warn');
+          }
+        });
+      }
+      if (btnSerialStatus) {
+        btnSerialStatus.addEventListener('click', async function () {
+          try {
+            await writeSerialRaw('prov_status', 'prov_status');
+          } catch (err) {
+            setBanner(provStatusEl, err.message, 'err');
+          }
+        });
+      }
+      if (btnSerialReboot) {
+        btnSerialReboot.addEventListener('click', async function () {
+          try {
+            await writeSerialRaw('prov_reboot', 'prov_reboot');
+          } catch (err) {
+            setBanner(provStatusEl, err.message, 'err');
+          }
+        });
+      }
+      if (btnLogClear) {
+        btnLogClear.addEventListener('click', function () {
+          logLines.length = 0;
+          appendLog('[system] Đã xóa nhật ký hiển thị.');
+        });
+      }
+
+      window.addEventListener('pagehide', function () {
+        wipeSecretInputs('');
+        disconnectSerial(true);
+      });
+      window.addEventListener('beforeunload', function () {
+        wipeSecretInputs('');
+      });
+
+      // Hook kiểm thử không chứa bất kỳ getter nào trả về bí mật.
+      window.__mrbitFlashApp = Object.freeze({
+        redactLogText: redactLogText,
+        validateProvisionInputs: function () {
+          const res = validateProvisionInputs();
+          return res.ok ? { ok: true, deviceId: res.config.deviceId, gwUrl: res.config.gwUrl } : res;
+        },
+        verifyBrowserChecksums: verifyBrowserChecksums,
+        connectSerial: connectSerial,
+        disconnectSerial: disconnectSerial,
+        runProvision: runProvision,
+        notifyRxLine: notifyRxLine,
+        wipeSecretInputs: wipeSecretInputs,
+        getStateSummary: function () {
+          return {
+            boardConfirmed: Boolean(confirmBoardEl && confirmBoardEl.checked),
+            packageVerified: Boolean(firmwarePackage && firmwarePackage.verified),
+            browserChecksumsVerified: browserChecksumsVerified,
+            serialConnected: Boolean(serialPort),
+            logLineCount: logLines.length
+          };
+        }
+      });
+
+      updateSerialButtons();
+      loadFirmwareMetadata();
+    })();
+  </script>
+</body>
+</html>

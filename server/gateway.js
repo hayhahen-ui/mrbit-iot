@@ -19,6 +19,10 @@ const {
   buildProfileBundle,
   createProvisionService
 } = require('./provision');
+const {
+  ALLOWED_FIRMWARE_FILES,
+  verifyFirmwarePackage
+} = require('./es3c28p-firmware');
 
 const SERVICE_NAME = 'mrbit-iot-gateway';
 const DEFAULT_PORT = 8080;
@@ -62,6 +66,19 @@ try {
 }
 
 const WEB_INDEX_PATH = path.join(__dirname, '..', 'web', 'index.html');
+const WEB_FLASH_PATH = path.join(__dirname, '..', 'web', 'flash.html');
+const WEB_MINDMAP_PATH = path.join(__dirname, '..', 'web', 'mindmap-es3c28p.html');
+const FIRMWARE_ES3C28P_DIR = path.join(__dirname, '..', 'web', 'firmware', 'es3c28p');
+let ESP_WEB_TOOLS_DIR = path.join(__dirname, '..', 'node_modules', 'esp-web-tools', 'dist', 'web');
+try {
+  ESP_WEB_TOOLS_DIR = path.join(
+    path.dirname(require.resolve('esp-web-tools/package.json')),
+    'dist',
+    'web'
+  );
+} catch (_) {
+  // Fallback to workspace node_modules path
+}
 
 // Từ điển song ngữ Việt <-> Hàn tối thiểu 40 cụm thông dụng
 const PHRASE_PAIRS = [
@@ -1539,6 +1556,10 @@ function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
   webIndexPath = WEB_INDEX_PATH,
+  webFlashPath = WEB_FLASH_PATH,
+  webMindmapPath = WEB_MINDMAP_PATH,
+  firmwareEs3c28pDir = FIRMWARE_ES3C28P_DIR,
+  espWebToolsDir = ESP_WEB_TOOLS_DIR,
   asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens,
   now = () => Date.now()
 } = {}) {
@@ -1646,6 +1667,160 @@ function createServer({
         return res.end(html);
       } catch (_) {
         return sendJson(res, 404, { error: 'Không tìm thấy giao diện web' });
+      }
+    }
+
+    if (pathname === '/flash') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ' },
+          { Allow: 'GET, HEAD' }
+        );
+      }
+      try {
+        const html = fs.readFileSync(webFlashPath, 'utf8');
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'Permissions-Policy': 'serial=(self), usb=(self)'
+        });
+        return res.end(method === 'HEAD' ? undefined : html);
+      } catch (_) {
+        return sendJson(res, 404, { error: 'Không tìm thấy trang nạp firmware ES3C28P' });
+      }
+    }
+
+    if (pathname === '/mindmap-es3c28p') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ' },
+          { Allow: 'GET, HEAD' }
+        );
+      }
+      try {
+        const html = fs.readFileSync(webMindmapPath, 'utf8');
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        return res.end(method === 'HEAD' ? undefined : html);
+      } catch (_) {
+        return sendJson(res, 404, { error: 'Không tìm thấy trang mindmap ES3C28P' });
+      }
+    }
+
+    if (pathname === '/api/firmware/es3c28p') {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ' },
+          { Allow: 'GET, HEAD' }
+        );
+      }
+      const checked = verifyFirmwarePackage(firmwareEs3c28pDir);
+      if (!checked.ok) {
+        return sendJson(res, 503, {
+          ok: false,
+          verified: false,
+          code: checked.code,
+          error: checked.error
+        });
+      }
+      if (method === 'HEAD') {
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        return res.end();
+      }
+      return sendJson(res, 200, checked);
+    }
+
+    if (pathname.startsWith('/firmware/es3c28p/')) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ' },
+          { Allow: 'GET, HEAD' }
+        );
+      }
+      const fileName = pathname.slice('/firmware/es3c28p/'.length);
+      const contentType = ALLOWED_FIRMWARE_FILES.get(fileName);
+      if (!contentType) {
+        return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
+      }
+      const checked = verifyFirmwarePackage(firmwareEs3c28pDir);
+      if (!checked.ok) {
+        return sendJson(res, 503, {
+          ok: false,
+          verified: false,
+          code: checked.code,
+          error: checked.error
+        });
+      }
+      const rootDir = path.resolve(firmwareEs3c28pDir);
+      const filePath = path.resolve(rootDir, fileName);
+      if (!filePath.startsWith(rootDir + path.sep)) {
+        return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
+      }
+      try {
+        const buf = fs.readFileSync(filePath);
+        const partMeta = checked.parts.find((p) => p.path === fileName);
+        const headers = {
+          'Content-Type': contentType,
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'no-cache'
+        };
+        if (partMeta) {
+          headers['X-Content-SHA256'] = partMeta.sha256;
+          headers['X-Flash-Offset'] = partMeta.offsetHex;
+        }
+        setSecurityHeaders(res);
+        res.writeHead(200, headers);
+        return res.end(method === 'HEAD' ? undefined : buf);
+      } catch (_) {
+        return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
+      }
+    }
+
+    if (pathname.startsWith('/vendor/esp-web-tools/')) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ' },
+          { Allow: 'GET, HEAD' }
+        );
+      }
+      const chunkName = pathname.slice('/vendor/esp-web-tools/'.length);
+      if (!/^[A-Za-z0-9._-]+\.js$/.test(chunkName) || chunkName.includes('..')) {
+        return sendJson(res, 404, { error: 'Không tìm thấy module ESP Web Tools' });
+      }
+      const rootDir = path.resolve(espWebToolsDir);
+      const filePath = path.resolve(rootDir, chunkName);
+      if (!filePath.startsWith(rootDir + path.sep) || !fs.existsSync(filePath)) {
+        return sendJson(res, 404, { error: 'Không tìm thấy module ESP Web Tools' });
+      }
+      try {
+        const buf = fs.readFileSync(filePath);
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'text/javascript; charset=utf-8',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'public, max-age=3600'
+        });
+        return res.end(method === 'HEAD' ? undefined : buf);
+      } catch (_) {
+        return sendJson(res, 404, { error: 'Không tìm thấy module ESP Web Tools' });
       }
     }
 

@@ -1,0 +1,883 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MRBIT IoT — Mindmap Hướng dẫn Vận hành ES3C28P (5 Nhánh)</title>
+  <meta name="description" content="Sơ đồ tư duy (mindmap) 5 nhánh hướng dẫn vận hành thiết bị dịch giọng nói ES3C28P ESP32-S3 16MB: Dịch 2 chiều, Nạp Firmware, Provision Serial, Kiểm tra Mic-Loa-Màn-Cảm ứng và Xử lý lỗi.">
+  <style>
+    :root {
+      --bg: #0b1220;
+      --surface: #131d31;
+      --surface-elevated: #192742;
+      --surface-inset: #080d18;
+      --border: #283959;
+      --border-strong: #3b537d;
+      --text: #f1f5f9;
+      --text-soft: #cbd5e1;
+      --muted: #8da2c0;
+      --b1: #0ea5e9; /* Nhánh 1: Dịch */
+      --b2: #14b8a6; /* Nhánh 2: Nạp */
+      --b3: #eab308; /* Nhánh 3: Provision */
+      --b4: #22c55e; /* Nhánh 4: Test Mic-Loa-Màn-Cảm ứng */
+      --b5: #f97316; /* Nhánh 5: Xử lý lỗi */
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at 50% 0%, #15233d 0%, var(--bg) 60%);
+      color: var(--text);
+      min-height: 100vh;
+      line-height: 1.5;
+      padding: 24px 16px 56px;
+    }
+
+    .shell {
+      max-width: 1240px;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    .site-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-group h1 {
+      margin: 0 0 6px;
+      font-size: 1.65rem;
+      letter-spacing: -0.02em;
+    }
+
+    .title-group p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.94rem;
+      max-width: 720px;
+    }
+
+    .top-nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .top-nav a {
+      color: var(--text-soft);
+      text-decoration: none;
+      font-size: 0.86rem;
+      font-weight: 600;
+      padding: 8px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+    }
+
+    .top-nav a:hover,
+    .top-nav a[aria-current="page"] {
+      background: var(--surface-elevated);
+      border-color: var(--border-strong);
+      color: #fff;
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 16px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+
+    .search-box {
+      flex: 1 1 280px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .search-box input {
+      width: 100%;
+      background: var(--surface-inset);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 13px;
+      font-size: 0.92rem;
+    }
+
+    .search-box input:focus {
+      outline: 2px solid var(--b1);
+      outline-offset: 1px;
+      border-color: transparent;
+    }
+
+    .toolbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 8px 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-elevated);
+      color: var(--text);
+      cursor: pointer;
+      transition: background 0.15s ease, transform 0.08s ease;
+    }
+
+    button:hover { background: #223559; }
+    button:active { transform: scale(0.985); }
+
+    .branch-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .branch-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-soft);
+      cursor: pointer;
+    }
+
+    .branch-pill[aria-pressed="true"] {
+      background: var(--surface-elevated);
+      color: #fff;
+      border-color: #7dd3fc;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    .mindmap-stage {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 26px 22px;
+      overflow: hidden;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.25);
+    }
+
+    .mindmap-svg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 0;
+    }
+
+    .mindmap-canvas {
+      position: relative;
+      z-index: 1;
+      display: grid;
+      grid-template-columns: 1fr 270px 1fr;
+      gap: 24px;
+      align-items: center;
+    }
+
+    .branch-column {
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .core-hub {
+      background: linear-gradient(180deg, #1b2d4f 0%, #101b30 100%);
+      border: 2px solid #38bdf8;
+      border-radius: 20px;
+      padding: 20px 18px;
+      text-align: center;
+      box-shadow: 0 14px 34px rgba(2, 132, 199, 0.22);
+    }
+
+    .core-hub-kicker {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #7dd3fc;
+      margin-bottom: 6px;
+    }
+
+    .core-hub-title {
+      font-size: 1.22rem;
+      font-weight: 800;
+      margin: 0 0 8px;
+      color: #fff;
+    }
+
+    .core-hub-specs {
+      font-size: 0.8rem;
+      color: var(--text-soft);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      text-align: left;
+      background: rgba(8, 13, 24, 0.65);
+      border-radius: 12px;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+    }
+
+    .core-hub-specs code {
+      font-family: var(--mono);
+      color: #bae6fd;
+    }
+
+    .core-hub-note {
+      margin-top: 10px;
+      font-size: 0.76rem;
+      color: #fcd34d;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.35);
+      padding: 6px 9px;
+      border-radius: 9px;
+    }
+
+    .branch-card {
+      background: var(--surface-inset);
+      border: 1px solid var(--border-strong);
+      border-radius: 15px;
+      padding: 16px;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+    }
+
+    .branch-card.dimmed {
+      opacity: 0.28;
+    }
+
+    .branch-card.focused {
+      box-shadow: 0 10px 26px rgba(14, 165, 233, 0.18);
+      transform: translateY(-1px);
+    }
+
+    .branch-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 10px;
+      cursor: pointer;
+    }
+
+    .branch-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .branch-index {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 0.86rem;
+      color: #08101d;
+      flex-shrink: 0;
+    }
+
+    .branch-card h2 {
+      margin: 0;
+      font-size: 1.02rem;
+      line-height: 1.3;
+    }
+
+    .branch-toggle {
+      padding: 4px 9px;
+      font-size: 0.76rem;
+      border-radius: 8px;
+      flex-shrink: 0;
+    }
+
+    .branch-summary {
+      margin: 8px 0 10px;
+      font-size: 0.84rem;
+      color: var(--muted);
+    }
+
+    .node-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .node-list[hidden] {
+      display: none;
+    }
+
+    .subnode {
+      background: rgba(19, 29, 49, 0.82);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 10px 12px;
+      font-size: 0.84rem;
+    }
+
+    .subnode.search-hit {
+      background: rgba(14, 165, 233, 0.14);
+      border-color: #38bdf8;
+    }
+
+    .subnode-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      color: #fff;
+      margin-bottom: 4px;
+    }
+
+    .subnode-tag {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface-inset);
+      color: #93c5fd;
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .subnode p {
+      margin: 0;
+      color: var(--text-soft);
+      font-size: 0.82rem;
+    }
+
+    .subnode code {
+      font-family: var(--mono);
+      font-size: 0.79rem;
+      color: #bae6fd;
+      background: rgba(8, 13, 24, 0.75);
+      padding: 1px 5px;
+      border-radius: 5px;
+    }
+
+    .pin-quickref {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 20px;
+    }
+
+    .pin-quickref h2 {
+      margin: 0 0 6px;
+      font-size: 1.12rem;
+    }
+
+    .pin-quickref p {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+
+    .pin-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+
+    .pin-card {
+      background: var(--surface-inset);
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 11px 13px;
+      font-size: 0.83rem;
+    }
+
+    .pin-card strong {
+      display: block;
+      color: #fff;
+      margin-bottom: 3px;
+    }
+
+    .pin-card code {
+      font-family: var(--mono);
+      color: #7dd3fc;
+    }
+
+    .checklist-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-top: 14px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+      font-size: 0.86rem;
+      color: var(--text-soft);
+    }
+
+    .check-items {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+    }
+
+    .check-items label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+
+    @media (max-width: 1024px) {
+      .mindmap-canvas {
+        grid-template-columns: 1fr;
+      }
+      .mindmap-svg {
+        display: none;
+      }
+      .core-hub {
+        order: -1;
+      }
+    }
+
+    @media print {
+      body { background: #fff; color: #0f172a; padding: 0; }
+      .toolbar, .top-nav { display: none; }
+      .mindmap-stage, .branch-card, .subnode, .pin-quickref {
+        background: #fff;
+        color: #0f172a;
+        border-color: #94a3b8;
+        box-shadow: none;
+      }
+      .node-list[hidden] { display: flex !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="site-header">
+      <div class="title-group">
+        <h1>Mindmap Vận hành Thiết bị ES3C28P</h1>
+        <p>Sơ đồ tư duy 5 nhánh bao quát toàn bộ quy trình từ biên dịch/nạp firmware 16MB, provision WiFi &amp; DEVICE_TOKEN qua Serial, kiểm chứng ngoại vi Mic–Loa–Màn–Cảm ứng tới xử lý sự cố thực chiến.</p>
+      </div>
+      <nav class="top-nav" aria-label="Điều hướng MRBIT IoT">
+        <a href="/">Dịch giọng nói</a>
+        <a href="/flash">Nạp Firmware ES3C28P</a>
+        <a href="/mindmap-es3c28p" aria-current="page">Mindmap Vận hành</a>
+      </nav>
+    </header>
+
+    <section class="toolbar" aria-label="Bộ lọc và điều khiển sơ đồ mindmap">
+      <div class="search-box">
+        <input id="mindmap-search" type="search" placeholder="Tìm nhanh GPIO, offset (0x10000), ES8311, FT6336G, lỗi 401, BOOT..." aria-label="Tìm kiếm trong mindmap">
+      </div>
+      <div class="branch-pills" role="group" aria-label="Lọc nhanh theo 5 nhánh">
+        <button type="button" class="branch-pill" data-branch-filter="all" aria-pressed="true">Tất cả 5 nhánh</button>
+        <button type="button" class="branch-pill" data-branch-filter="branch-translate" aria-pressed="false"><span class="dot" style="background: var(--b1)"></span>1. Dịch</button>
+        <button type="button" class="branch-pill" data-branch-filter="branch-flash" aria-pressed="false"><span class="dot" style="background: var(--b2)"></span>2. Nạp</button>
+        <button type="button" class="branch-pill" data-branch-filter="branch-provision" aria-pressed="false"><span class="dot" style="background: var(--b3)"></span>3. Provision</button>
+        <button type="button" class="branch-pill" data-branch-filter="branch-hwtest" aria-pressed="false"><span class="dot" style="background: var(--b4)"></span>4. Mic-Loa-Màn-Cảm ứng</button>
+        <button type="button" class="branch-pill" data-branch-filter="branch-troubleshoot" aria-pressed="false"><span class="dot" style="background: var(--b5)"></span>5. Xử lý lỗi</button>
+      </div>
+      <div class="toolbar-actions">
+        <button id="btn-expand-all" type="button">Mở rộng tất cả</button>
+        <button id="btn-collapse-all" type="button">Thu gọn</button>
+      </div>
+    </section>
+
+    <main class="mindmap-stage" id="mindmap-stage">
+      <svg id="mindmap-svg" class="mindmap-svg" aria-hidden="true"></svg>
+
+      <div class="mindmap-canvas">
+        <!-- Cột trái: Nhánh 1 (Dịch), Nhánh 2 (Nạp), Nhánh 3 (Provision) -->
+        <div class="branch-column" id="col-left">
+          <article class="branch-card" id="branch-translate" data-color="#0ea5e9">
+            <div class="branch-header" data-toggle-branch="branch-translate">
+              <div class="branch-title-wrap">
+                <span class="branch-index" style="background: var(--b1)">1</span>
+                <h2>Dịch hội thoại 2 chiều (5 ngôn ngữ)</h2>
+              </div>
+              <button type="button" class="branch-toggle" aria-expanded="true">Thu gọn</button>
+            </div>
+            <p class="branch-summary">Cơ chế PTT bán song công chống vọng âm qua <code>/ws/audio</code> v6 cho Việt ⇄ Hàn / Anh / Trung / Nga.</p>
+            <ul class="node-list">
+              <li class="subnode">
+                <div class="subnode-head"><span>PTT Cảm ứng &amp; Nút cứng song song</span><span class="subnode-tag">Half-Duplex</span></div>
+                <p>Giữ <strong>nửa trên màn hình</strong> (<code>y &lt; 160</code>) hoặc nút <code>GPIO 14 → GND</code> để nói <code>VI → Ngoại ngữ</code>. Giữ <strong>nửa dưới</strong> (<code>y &gt;= 160</code>) hoặc <code>GPIO 21 → GND</code> để nói <code>Ngoại ngữ → VI</code>. Bấm đồng thời 2 nút sẽ gửi <code>abort</code> (<code>ptt_conflict</code>).</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Chu trình khung âm thanh PCM16 20ms</span><span class="subnode-tag">16kHz / 640B</span></div>
+                <p>Sau <code>WSS 101</code>, bo gửi <code>hello</code> (v6) nhận <code>max_frames=1500</code> (30s) &amp; deadline <code>25s</code>. Khi thu: tắt cứng ampli → gửi <code>listen.start</code> → stream khung <code>640 byte</code> → nhả nút giữ tail <code>180ms</code> + xả sạch DMA/ring (<code>drainAndFlushTurn</code>) → <code>listen.stop</code>.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Phát kết quả &amp; Fail-safe <code>matched:false</code></span><span class="subnode-tag">WS2812B GPIO42</span></div>
+                <p>Nhận tuần tự <code>stt</code> → <code>translation</code> → <code>tts.start</code> + PCM + <code>tts.stop</code>. Khi trượt từ điển hoặc lỗi TTS, server trả <code>tts.skipped</code>: màn hình hiện chữ, ampli <code>GPIO 1</code> giữ <code>HIGH</code> (im tuyệt đối). LED RGB: Đỏ (thu), Vàng (dịch), Xanh lá (phát).</p>
+              </li>
+            </ul>
+          </article>
+
+          <article class="branch-card" id="branch-flash" data-color="#14b8a6">
+            <div class="branch-header" data-toggle-branch="branch-flash">
+              <div class="branch-title-wrap">
+                <span class="branch-index" style="background: var(--b2)">2</span>
+                <h2>Nạp Firmware ESP32-S3 16MB trên Web</h2>
+              </div>
+              <button type="button" class="branch-toggle" aria-expanded="true">Thu gọn</button>
+            </div>
+            <p class="branch-summary">Nạp trực tiếp từ trình duyệt Chrome/Edge tại <a href="/flash" style="color:#5eead4">/flash</a> qua ESP Web Tools hoặc CLI PlatformIO.</p>
+            <ul class="node-list">
+              <li class="subnode">
+                <div class="subnode-head"><span>Ánh xạ 4 phân đoạn Flash 16MB</span><span class="subnode-tag">default_16MB.csv</span></div>
+                <p><code>0x0000</code>: <code>bootloader.bin</code> (ESP32-S3 ROM jump 0x0, header 16MB) · <code>0x8000</code>: <code>partitions.bin</code> · <code>0xE000</code>: <code>boot_app0.bin</code> (<code>otadata</code>) · <code>0x10000</code>: <code>firmware.bin</code> (<code>app0</code> tối đa 6.25MB). Mọi file đều kiểm định <code>SHA-256</code> trước khi nạp.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Kiểm tra đúng SKU bo trước khi flash</span><span class="subnode-tag">0x303A:0x1001</span></div>
+                <p>Chỉ nạp cho <code>LCDWIKI/QDtech ES3C28P</code> (<code>ESP32-S3-N16R8</code>, 16MB QIO + 8MB OPI PSRAM <code>qio_opi</code>). Không nạp cho <code>ES3N28P</code> (không cảm ứng), bo 4MB/8MB hoặc mạch <code>MAX98357A</code> rời. Cấm chạm <code>GPIO 35/36/37</code>.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Thao tác USB Download Mode khi cần</span><span class="subnode-tag">BOOT IO0 + EN</span></div>
+                <p>Dùng cáp USB-C có dây dữ liệu cắm cổng Type-C gốc (<code>GPIO19/20</code>). Nếu chưa vào chế độ nạp: <strong>Giữ <code>BOOT (IO0)</code> → Bấm nhả <code>RESET (EN)</code> → Thả <code>BOOT</code></strong>. Nạp xong nhấn <code>RESET</code> để chạy app.</p>
+              </li>
+            </ul>
+          </article>
+
+          <article class="branch-card" id="branch-provision" data-color="#eab308">
+            <div class="branch-header" data-toggle-branch="branch-provision">
+              <div class="branch-title-wrap">
+                <span class="branch-index" style="background: var(--b3)">3</span>
+                <h2>Provision WiFi &amp; DEVICE_TOKEN (Zero-Leak)</h2>
+              </div>
+              <button type="button" class="branch-toggle" aria-expanded="true">Thu gọn</button>
+            </div>
+            <p class="branch-summary">Ghi thông tin xác thực riêng từng máy vào NVS (namespace <code>mrbit</code>) qua USB Serial <code>115200 baud</code>.</p>
+            <ul class="node-list">
+              <li class="subnode">
+                <div class="subnode-head"><span>Nguyên tắc bảo mật không lộ Secret</span><span class="subnode-tag">No localStorage</span></div>
+                <p>Không nạp khóa API cloud (Deepgram/Groq/OpenAI) lên bo; chỉ nạp <code>wifi_ssid</code> (băng tần <strong>2.4 GHz</strong>), <code>wifi_pass</code>, <code>device_id</code>, <code>device_token</code> (&gt;= 8 ký tự, khớp <code>DEVICE_TOKENS</code> trên Render). Trang <code>/flash</code> tự che <code>[REDACTED]</code> trên log và xóa trắng ô nhập sau khi lưu.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Giao thức JSON Atomic &amp; <code>prov_set</code></span><span class="subnode-tag">115200 baud</span></div>
+                <p>Web Serial / <code>provision.py</code> gửi <code>MRBIT?</code> → chờ <code>MRBIT ES3C28P READY</code> → gửi JSON <code>{"op":"provision",...}</code> → nhận <code>MRBIT SAVED</code> → <code>prov_reboot</code>. Hoặc dùng <code>prov_set key=val</code> và <code>prov_status</code> (chỉ in độ dài khóa, không in giá trị mật khẩu/token).</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Xác thực chứng chỉ TLS CA &amp; Đồng bộ NTP</span><span class="subnode-tag">wss:// only</span></div>
+                <p>Firmware bắt buộc <code>wss://</code> với xác thực X.509 CA (ưu tiên <code>GATEWAY_CA_PEM</code> / LittleFS <code>/certs/gateway_ca.pem</code>, fallback Root CA Mozilla <code>GTS Root R1/R4 + ISRG Root X1</code>, cấm <code>setInsecure()</code>). Cần NTP sync giờ xong trước khi mở TLS.</p>
+              </li>
+            </ul>
+          </article>
+        </div>
+
+        <!-- Trung tâm: Nút gốc ES3C28P -->
+        <div class="core-hub" id="mindmap-root">
+          <div class="core-hub-kicker">Trung tâm Vận hành</div>
+          <p class="core-hub-title">MRBIT ES3C28P</p>
+          <div class="core-hub-specs">
+            <div><strong>MCU:</strong> <code>ESP32-S3R8 (N16R8)</code></div>
+            <div><strong>Bộ nhớ:</strong> <code>16MB QIO + 8MB OPI</code></div>
+            <div><strong>Âm thanh:</strong> <code>ES8311 + FM8002E</code></div>
+            <div><strong>Hiển thị:</strong> <code>ILI9341V 240×320</code></div>
+            <div><strong>Cảm ứng:</strong> <code>FT6336G (0x38)</code></div>
+            <div><strong>USB-C:</strong> <code>GPIO19/20 Native</code></div>
+            <div><strong>Gateway:</strong> <code>/ws/audio (v6)</code></div>
+          </div>
+          <div class="core-hub-note">
+            Trạng thái hiện tại: Code &amp; gói nhị phân 16MB đã kiểm định host/checksum; chưa flash bo vật lý thật.
+          </div>
+        </div>
+
+        <!-- Cột phải: Nhánh 4 (Test Mic-Loa-Màn-Cảm ứng) & Nhánh 5 (Xử lý lỗi) -->
+        <div class="branch-column" id="col-right">
+          <article class="branch-card" id="branch-hwtest" data-color="#22c55e">
+            <div class="branch-header" data-toggle-branch="branch-hwtest">
+              <div class="branch-title-wrap">
+                <span class="branch-index" style="background: var(--b4)">4</span>
+                <h2>Test Mic – Loa – Màn hình – Cảm ứng</h2>
+              </div>
+              <button type="button" class="branch-toggle" aria-expanded="true">Thu gọn</button>
+            </div>
+            <p class="branch-summary">Quy trình nghiệm thu từng khối ngoại vi phần cứng ngay khi có bo ES3C28P thật trên bàn kỹ thuật.</p>
+            <ul class="node-list">
+              <li class="subnode">
+                <div class="subnode-head"><span>1. Mic MEMS &amp; Codec ES8311 (Thu)</span><span class="subnode-tag">I2C 0x18 · GPIO6</span></div>
+                <p>Xác nhận log <code>[audio] ES8311 ready 16kHz MCLK 4.096MHz</code> (chip ID <code>0xFD=0x83, 0xFE=0x11</code> trên <code>SDA16/SCL15</code>). I2S0: <code>MCLK=4</code>, <code>BCLK=5</code>, <code>WS=7</code>, <code>DIN=6</code> (slot trái, gain số <code>24 dB</code> reg <code>0x16</code>). Thử nói gần 15–25cm kiểm tra mức thu và độ ồn nền.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>2. Loa &amp; Khuếch đại FM8002E (Phát)</span><span class="subnode-tag">PA_EN GPIO1 LOW</span></div>
+                <p><code>DOUT=8</code> nhân đôi L/R, volume reg <code>0x32</code> (<code>70%</code>). Kiểm tra <code>PA_EN (GPIO 1)</code> Active-LOW: lúc boot/<code>IDLE</code>/đang thu mic, <code>GPIO 1 = HIGH</code> loa phải im tuyệt đối không bụp/ù; chỉ xuống <code>LOW</code> khi nhận <code>tts.start</code> và ngắt ngay khi <code>tts.stop</code>.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>3. Màn hình IPS 2.8" ILI9341V</span><span class="subnode-tag">SPI · BL GPIO45</span></div>
+                <p>SPI2: <code>CS=10, MOSI=11, SCK=12, MISO=13, DC=46</code>, đèn nền <code>BL=45</code> (<code>HIGH</code> = sáng sau khi init xong), reset bằng <code>SWRESET 0x01</code>. Kiểm tra chiều dọc 240×320, màu <code>INVON</code>/<code>MADCTL 0x08</code> và chuyển trạng thái <code>READY / LISTENING / TRANSLATING / PLAYING</code>.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>4. Cảm ứng FT6336G &amp; Đo pin ADC</span><span class="subnode-tag">I2C 0x38 · GPIO9</span></div>
+                <p>Bóc lớp seal bảo vệ màn hình. Chung I2C <code>SDA16/SCL15</code>, <code>INT=17</code>, <code>RST=18</code>; đọc reg <code>0x02..0x06</code> kiểm vùng chạm nửa trên (<code>VI &gt;</code>) và nửa dưới (<code>&lt; VI</code>). Kiểm tra <code>BAT_ADC GPIO 9</code> (chia áp ×2) khớp điện áp LiPo 3.7–4.2V.</p>
+              </li>
+            </ul>
+          </article>
+
+          <article class="branch-card" id="branch-troubleshoot" data-color="#f97316">
+            <div class="branch-header" data-toggle-branch="branch-troubleshoot">
+              <div class="branch-title-wrap">
+                <span class="branch-index" style="background: var(--b5)">5</span>
+                <h2>Chẩn đoán &amp; Xử lý lỗi thực chiến</h2>
+              </div>
+              <button type="button" class="branch-toggle" aria-expanded="true">Thu gọn</button>
+            </div>
+            <p class="branch-summary">Bảng tra cứu nhanh triệu chứng → nguyên nhân gốc → thao tác khắc phục an toàn.</p>
+            <ul class="node-list">
+              <li class="subnode">
+                <div class="subnode-head"><span>Không nhận cổng COM / Lỗi kết nối nạp</span><span class="subnode-tag">USB / Bootloader</span></div>
+                <p>Đổi cáp USB-C có truyền dữ liệu; đóng các phần mềm đang chiếm cổng COM (PlatformIO monitor, tab khác); giữ <code>BOOT (IO0)</code> + bấm nhả <code>RESET</code> + thả <code>BOOT</code>. Trên Linux thêm quyền <code>sudo usermod -aG dialout $USER</code>.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Boot loop / Lỗi PSRAM hoặc Partition</span><span class="subnode-tag">16MB / qio_opi</span></div>
+                <p>Xảy ra nếu nạp nhầm vào bo 4MB/8MB hoặc không có OPI PSRAM 8MB, hoặc ngoại vi chạm <code>GPIO 35/36/37</code>, hoặc kéo chân strapping <code>GPIO 0/3/45/46</code> sai mức khi cấp nguồn.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span><code>chip ID != 83 11</code> / Câm mic-loa / Sụt nguồn</span><span class="subnode-tag">ES8311 / I2S</span></div>
+                <p>Kiểm bus I2C <code>0x18</code> và xung <code>MCLK GPIO 4</code> phải bật trước khi init ES8311. Nếu mic/loa câm trên lô bo mới, đo thực tế chiều <code>I2S DIN (GPIO 6)</code> và <code>DOUT (GPIO 8)</code>. Cấp nguồn cổng USB đủ dòng (&gt;= 500mA) khi bật đồng thời đèn nền + loa.</p>
+              </li>
+              <li class="subnode">
+                <div class="subnode-head"><span>Lỗi WiFi / TLS Handshake / HTTP 401 / Timeout</span><span class="subnode-tag">WSS / Gateway</span></div>
+                <p>WiFi phải là <strong>2.4 GHz</strong>. Lỗi TLS: chờ đồng bộ giờ NTP hoặc chờ Render Free thức dậy sau cold-start (firmware chia timeout 6s &lt; 15s WDT tự nối lại). <code>HTTP 401/503</code>: kiểm <code>Device-Id:DEVICE_TOKEN</code> trên Render; <code>asr_not_configured</code>: thiếu <code>DEEPGRAM_API_KEY</code> trên server.</p>
+              </li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </main>
+
+    <section class="pin-quickref" aria-labelledby="pinref-heading">
+      <h2 id="pinref-heading">Bảng tra nhanh Pinout chuẩn ES3C28P &amp; Checklist nghiệm thu phiên</h2>
+      <p>Đối chiếu trực tiếp từ tài liệu hãng LCDWIKI CR2025-MI6890 &amp; <code>firmware/include/config.h</code> (khóa <code>static_assert</code> chống trùng chân).</p>
+      <div class="pin-grid">
+        <div class="pin-card"><strong>Audio Codec ES8311</strong><code>I2C 0x18 (SDA=16, SCL=15)</code><br><code>MCLK=4, BCLK=5, DIN=6, WS=7, DOUT=8</code></div>
+        <div class="pin-card"><strong>Ampli FM8002E</strong><code>PA_EN = GPIO 1</code><br>Active-LOW (<code>LOW</code>=bật, <code>HIGH</code>=tắt cứng)</div>
+        <div class="pin-card"><strong>Màn hình ILI9341V</strong><code>CS=10, MOSI=11, SCK=12, MISO=13</code><br><code>DC=46, BL=45 (HIGH=sáng), RST=EN</code></div>
+        <div class="pin-card"><strong>Cảm ứng &amp; PTT ngoài</strong><code>FT6336G 0x38 (INT=17, RST=18)</code><br><code>PTT_A=14, PTT_B=21 (INPUT_PULLUP)</code></div>
+        <div class="pin-card"><strong>Hệ thống &amp; Cấm dùng</strong><code>USB=19/20, LED_RGB=42, BAT_ADC=9</code><br><strong style="color:#fca5a5;display:inline">CẤM:</strong> <code>GPIO 35, 36, 37 (OPI PSRAM)</code></div>
+      </div>
+
+      <div class="checklist-bar">
+        <div class="check-items" role="group" aria-label="Checklist tiến độ vận hành trong phiên">
+          <label><input type="checkbox" class="op-check"> 1. Đúng bo ES3C28P 16MB</label>
+          <label><input type="checkbox" class="op-check"> 2. Nạp đủ 4 file SHA-256 OK</label>
+          <label><input type="checkbox" class="op-check"> 3. Provision NVS &amp; WSS hello ack</label>
+          <label><input type="checkbox" class="op-check"> 4. Test Mic/Loa/Màn/Touch</label>
+          <label><input type="checkbox" class="op-check"> 5. Kiểm fail-safe mute loa</label>
+        </div>
+        <div id="checklist-progress" style="font-family: var(--mono); color: #7dd3fc;">Tiến độ phiên: 0/5 mục</div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    (function () {
+      'use strict';
+
+      const stageEl = document.getElementById('mindmap-stage');
+      const svgEl = document.getElementById('mindmap-svg');
+      const rootEl = document.getElementById('mindmap-root');
+      const searchEl = document.getElementById('mindmap-search');
+      const btnExpandAll = document.getElementById('btn-expand-all');
+      const btnCollapseAll = document.getElementById('btn-collapse-all');
+      const filterPills = Array.prototype.slice.call(document.querySelectorAll('[data-branch-filter]'));
+      const branchCards = Array.prototype.slice.call(document.querySelectorAll('.branch-card'));
+      const checkBoxes = Array.prototype.slice.call(document.querySelectorAll('.op-check'));
+      const checklistProgressEl = document.getElementById('checklist-progress');
+
+      let activeFilter = 'all';
+
+      function drawConnectors() {
+        if (!svgEl || !stageEl || !rootEl) return;
+        const stageRect = stageEl.getBoundingClientRect();
+        if (!stageRect.width || !stageRect.height || stageRect.width <= 1024) {
+          svgEl.innerHTML = '';
+          return;
+        }
+        svgEl.setAttribute('viewBox', '0 0 ' + stageRect.width + ' ' + stageRect.height);
+        const rootRect = rootEl.getBoundingClientRect();
+        const rootCx = rootRect.left - stageRect.left + rootRect.width / 2;
+        const rootCy = rootRect.top - stageRect.top + rootRect.height / 2;
+
+        const paths = [];
+        for (let i = 0; i < branchCards.length; i++) {
+          const card = branchCards[i];
+          const rect = card.getBoundingClientRect();
+          const color = card.getAttribute('data-color') || '#38bdf8';
+          const isLeft = rect.left + rect.width / 2 < rootCx;
+          const startX = isLeft
+            ? rootRect.left - stageRect.left
+            : rootRect.right - stageRect.left;
+          const startY = rootCy;
+          const endX = isLeft
+            ? rect.right - stageRect.left
+            : rect.left - stageRect.left;
+          const endY = rect.top - stageRect.top + 32;
+          const ctrlOffset = Math.max(36, Math.abs(endX - startX) * 0.52);
+          const c1x = isLeft ? startX - ctrlOffset : startX + ctrlOffset;
+          const c2x = isLeft ? endX + ctrlOffset : endX - ctrlOffset;
+          const opacity = card.classList.contains('dimmed') ? '0.18' : '0.72';
+
+          paths.push(
+            '<path d="M ' + startX.toFixed(1) + ' ' + startY.toFixed(1) +
+              ' C ' + c1x.toFixed(1) + ' ' + startY.toFixed(1) + ', ' +
+              c2x.toFixed(1) + ' ' + endY.toFixed(1) + ', ' +
+              endX.toFixed(1) + ' ' + endY.toFixed(1) +
+              '" fill="none" stroke="' + color + '" stroke-width="2.4" stroke-opacity="' + opacity + '" />'
+          );
+          paths.push(
+            '<circle cx="' + endX.toFixed(1) + '" cy="' + endY.toFixed(1) +
+              '" r="4.2" fill="' + color + '" fill-opacity="' + opacity + '" />'
+          );
+        }
+        svgEl.innerHTML = paths.join('');
+      }
+
+      function setBranchExpanded(card, expanded) {
+        const list = card.querySelector('.node-list');
+        const btn = card.querySelector('.branch-toggle');
+        if (list) list.hidden = !expanded;
+        if (btn) {
+          btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+          btn.textContent = expanded ? 'Thu gọn' : 'Mở nhánh';
+        }
+      }
+
+      function applyFilterAndSearch() {
+        const query = String((searchEl && searchEl.value) || '').trim().toLowerCase();
+        for (let i = 0; i < branchCards.length; i++) {
+          const card = branchCards[i];
+          const id = card.id;
+          const subnodes = Array.prototype.slice.call(card.querySelectorAll('.subnode'));
+          let branchHasHit = false;
+
+          for (let j = 0; j < subnodes.length; j++) {
+            const node = subnodes[j];
+            const hit = query.length > 0 && node.textContent.toLowerCase().indexOf(query) !== -1;
+            node.classList.toggle('search-hit', hit);
+            if (hit) branchHasHit = true;
+          }
+
+          const matchesFilter = activeFilter === 'all' || activeFilter === id;
+          const matchesQuery = !query || branchHasHit || card.textContent.toLowerCase().indexOf(query) !== -1;
+          const active = matchesFilter && matchesQuery;
+
+          card.classList.toggle('dimmed', !active);
+          card.classList.toggle('focused', (activeFilter === id) || (query.length > 0 && branchHasHit));
+          if (query.length > 0 && branchHasHit) {
+            setBranchExpanded(card, true);
+          }
+        }
+        drawConnectors();
+      }
+
+      for (let i = 0; i < branchCards.length; i++) {
+        (function (card) {
+          const header = card.querySelector('.branch-header');
+          if (!header) return;
+          header.addEventListener('click', function () {
+            const list = card.querySelector('.node-list');
+            const currentlyOpen = list ? !list.hidden : true;
+            setBranchExpanded(card, !currentlyOpen);
+            drawConnectors();
+          });
+        })(branchCards[i]);
+      }
+
+      for (let i = 0; i < filterPills.length; i++) {
+        (function (pill) {
+          pill.addEventListener('click', function () {
+            activeFilter = pill.getAttribute('data-branch-filter') || 'all';
+            for (let k = 0; k < filterPills.length; k++) {
+              filterPills[k].setAttribute(
+                'aria-pressed',
+                filterPills[k] === pill ? 'true' : 'false'
+              );
+            }
+            if (activeFilter !== 'all') {
+              const target = document.getElementById(activeFilter);
+              if (target) setBranchExpanded(target, true);
+            }
+            applyFilterAndSearch();
+          });
+        })(filterPills[i]);
+      }
+
+      if (btnExpandAll) {
+        btnExpandAll.addEventListener('click', function () {
+          for (let i = 0; i < branchCards.length; i++) setBranchExpanded(branchCards[i], true);
+          drawConnectors();
+        });
+      }
+
+      if (btnCollapseAll) {
+        btnCollapseAll.addEventListener('click', function () {
+          for (let i = 0; i < branchCards.length; i++) setBranchExpanded(branchCards[i], false);
+          drawConnectors();
+        });
+      }
+
+      if (searchEl) {
+        searchEl.addEventListener('input', applyFilterAndSearch);
+      }
+
+      function updateChecklistCount() {
+        let done = 0;
+        for (let i = 0; i < checkBoxes.length; i++) {
+          if (checkBoxes[i].checked) done++;
+        }
+        if (checklistProgressEl) {
+          checklistProgressEl.textContent = 'Tiến độ phiên: ' + done + '/' + checkBoxes.length + ' mục';
+        }
+      }
+
+      for (let i = 0; i < checkBoxes.length; i++) {
+        checkBoxes[i].addEventListener('change', updateChecklistCount);
+      }
+
+      window.addEventListener('resize', drawConnectors);
+      setTimeout(drawConnectors, 30);
+    })();
+  </script>
+</body>
+</html>

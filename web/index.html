@@ -47,6 +47,29 @@
       color: var(--muted);
       font-size: 0.92rem;
     }
+    .top-nav {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .top-nav a {
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 0.85rem;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 10px;
+      background: #1e293b;
+      border: 1px solid var(--border);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .top-nav a:hover,
+    .top-nav a[aria-current="page"] {
+      background: #26354d;
+      color: #f8fafc;
+    }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
@@ -326,6 +349,11 @@
     <header>
       <h1>MRBIT IoT — Dịch giọng nói 5 ngôn ngữ</h1>
       <p>Chọn ngôn ngữ nguồn/đích, nhấn giữ nút để nói, nhả nút để dịch và phát âm thanh</p>
+      <nav class="top-nav" aria-label="Điều hướng MRBIT IoT">
+        <a href="/" aria-current="page">Dịch giọng nói</a>
+        <a href="/flash">Nạp Firmware ES3C28P</a>
+        <a href="/mindmap-es3c28p">Mindmap Vận hành</a>
+      </nav>
     </header>
 
     <section class="card">
