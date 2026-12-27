@@ -12,14 +12,6 @@
 
 namespace {
 
-bool hasCtrlOrSpace(const String& s) {
-  for (size_t i = 0; i < s.length(); ++i) {
-    const uint8_t c = static_cast<uint8_t>(s[i]);
-    if (c <= 0x20 || c >= 0x7F) return true;
-  }
-  return false;
-}
-
 bool hasNonPrintableAscii(const char* s) {
   if (!s) return true;
   for (size_t i = 0; s[i] != '\0'; ++i) {
@@ -77,39 +69,23 @@ void WssClient::discardBinary() {
 }
 
 void WssClient::resetQueues_() {
-  for (size_t i = 0; i < kTextQueueCap; ++i) textQ_[i].clear();
-  textHead_ = textTail_ = textCount_ = 0;
-  binHead_ = binTail_ = binCount_ = 0;
+  textQ_.clear();
+  discardBinary();
 }
 
 bool WssClient::parseUrl_(const char* url) {
-  if (!url) return false;
-  const String u(url);
-  if (!u.startsWith("wss://")) return false;  // chi nhan WSS, tu choi ws:// khong ma hoa
-  const String rest = u.substring(6);
-  const int slash = rest.indexOf('/');
-  const String hostPort = slash < 0 ? rest : rest.substring(0, slash);
-  path_ = slash < 0 ? String("/") : rest.substring(slash);
-  if (hostPort.length() == 0 || hostPort.length() > 128) return false;
-  if (hasCtrlOrSpace(hostPort) || hostPort.indexOf('@') >= 0) return false;
-  if (path_.length() == 0 || path_.length() > 128) return false;
-  if (hasCtrlOrSpace(path_) || path_.indexOf('?') >= 0 || path_.indexOf('#') >= 0) return false;
-  port_ = 443;
-  const int colon = hostPort.indexOf(':');
-  if (colon >= 0) {
-    host_ = hostPort.substring(0, colon);
-    const String ps = hostPort.substring(colon + 1);
-    if (ps.length() == 0 || ps.length() > 5) return false;
-    const long p = ps.toInt();
-    if (p <= 0 || p > 65535) return false;
-    port_ = static_cast<uint16_t>(p);
-  } else {
-    host_ = hostPort;
-  }
-  return host_.length() > 0;
+  wsproto::WsUrl parsed;
+  if (!wsproto::parseWssUrl(url, parsed)) return false;
+  host_ = parsed.host;
+  path_ = parsed.path;
+  port_ = parsed.port;
+  return true;
 }
 
 bool WssClient::configure(const char* url, const char* caPem, const char* deviceId, const char* token) {
+  tls_.stop();
+  link_ = wsproto::Link{};
+  resetQueues_();
   configured_ = false;
   if (!parseUrl_(url)) {
     Serial.println("[wss] cfg: URL phai wss://host[:port]/path (khong query)");
@@ -154,7 +130,7 @@ bool WssClient::writeAll_(const std::string& bytes) {
 }
 
 bool WssClient::sendFrame_(uint8_t op, const uint8_t* p, size_t n) {
-  if (state_ != kOpen) return false;
+  if (!connected()) return false;
   const std::string frame = wsframe::encodeClientFrame(op, p, n, esp_random());
   if (!writeAll_(frame)) {
     closeNow("write_failed");
@@ -169,27 +145,16 @@ bool WssClient::sendText(const char* data, size_t len) {
 }
 
 bool WssClient::sendBinaryChunk(const uint8_t* data, size_t len) {
-  if (!data || len == 0) return false;
+  if (!ready() || !data || len == 0 || len > cfg::kFrameBytes) return false;
   return sendFrame_(wsframe::kBinary, data, len);
 }
 
-void WssClient::pushText_(const std::string& s) {
-  if (textCount_ >= kTextQueueCap) {
-    textTail_ = (textTail_ + 1) % kTextQueueCap;
-    --textCount_;
-  }
-  textQ_[textHead_] = s;
-  textHead_ = (textHead_ + 1) % kTextQueueCap;
-  ++textCount_;
-}
+bool WssClient::popText(std::string& out) { return textQ_.pop(out); }
 
-bool WssClient::popText(std::string& out) {
-  if (textCount_ == 0) return false;
-  out = textQ_[textTail_];
-  textQ_[textTail_].clear();
-  textTail_ = (textTail_ + 1) % kTextQueueCap;
-  --textCount_;
-  return true;
+void WssClient::logFunnel_() const {
+  const auto& c = link_.counts;
+  Serial.printf("[wss] attempts=%u tls=%u upgraded=%u ready=%u stable=%u fatal=%u retryable=%u dead=%u rejected=%u\n",
+                c.attempts, c.tls, c.upgraded, c.ready, c.stable, c.fatal, c.retryable, c.dead, c.rejected);
 }
 
 size_t WssClient::popBinary(uint8_t* dst, size_t cap) { return binPop_(dst, cap); }
@@ -215,6 +180,7 @@ bool WssClient::openConnection_(unsigned long now) {
     return false;
   }
 
+  if (!link_.tlsVerified()) return false;
   uint8_t rawKey[16];
   esp_fill_random(rawKey, sizeof(rawKey));
   const std::string key = wsframe::base64Encode(rawKey, sizeof(rawKey));
@@ -242,10 +208,10 @@ bool WssClient::openConnection_(unsigned long now) {
   }
   esp_task_wdt_reset();
 
-  const unsigned long deadline = millis() + cfg::kWsUpgradeTimeoutMs;
+  const unsigned long started = millis();
   String resp;
   resp.reserve(1024);
-  while (millis() < deadline && resp.length() < 2048) {
+  while (millis() - started < cfg::kWsUpgradeTimeoutMs && resp.length() < 2048) {
     esp_task_wdt_reset();
     if (tls_.available() > 0) {
       const int c = tls_.read();
@@ -267,7 +233,8 @@ bool WssClient::openConnection_(unsigned long now) {
   }
   const int lineEnd = resp.indexOf("\r\n");
   const String statusLine = lineEnd > 0 ? resp.substring(0, lineEnd) : resp;
-  if (statusLine.indexOf(" 101 ") < 0) {
+  if (!statusLine.startsWith("HTTP/1.1 101 ")) {
+    upgradeFailure_ = wsproto::upgradeFailure(statusLine.substring(9, 12).toInt());
     Serial.printf("[wss] handshake: bi tu choi (%s)\n", statusLine.c_str());
     tls_.stop();
     return false;
@@ -295,6 +262,7 @@ bool WssClient::openConnection_(unsigned long now) {
     }
   }
   if (!acceptOk) {
+    upgradeFailure_ = wsproto::Failure::Fatal;
     Serial.println("[wss] handshake: Sec-WebSocket-Accept khong khop");
     tls_.stop();
     return false;
@@ -304,7 +272,7 @@ bool WssClient::openConnection_(unsigned long now) {
   curOpcode_ = 0;
   pingLen_ = 0;
   resetQueues_();
-  state_ = kOpen;
+  if (!link_.upgraded()) return false;
   now = millis();
   lastServerMs_ = now;
   heartbeat_.reset(now);
@@ -335,7 +303,11 @@ bool WssClient::finishFrame_(unsigned long now) {
   const uint8_t op = parser_.opcode();
   bool keepOpen = true;
   if (op == wsframe::kText) {
-    pushText_(textBuf_);
+    if (!textQ_.push(textBuf_)) {
+      ++link_.counts.rejected;
+      closeNow("control_queue_full");
+      return false;
+    }
     textBuf_.clear();
   } else if (op == wsframe::kPing) {
     sendFrame_(wsframe::kPong, pingBuf_, pingLen_);
@@ -356,7 +328,7 @@ bool WssClient::finishFrame_(unsigned long now) {
 void WssClient::readSocket_(unsigned long now) {
   uint8_t tmp[512];
   int budget = 2048;
-  while (budget > 0 && state_ == kOpen) {
+  while (budget > 0 && connected()) {
     if (parser_.error()) {
       Serial.printf("[wss] protocol error: %s\n", parser_.errorText());
       closeNow("ws_protocol");
@@ -422,19 +394,25 @@ void WssClient::readSocket_(unsigned long now) {
 }
 
 void WssClient::tick(unsigned long now, bool allowConnect) {
-  if (state_ == kOpen) {
+  if (connected()) {
     if (!tls_.connected() && tls_.available() <= 0) {
       Serial.println("[wss] ket noi bi dong");
       closeNow("tls_closed");
       return;
     }
     if (heartbeat_.expired(now, cfg::kWsTimeoutMs)) {
+      ++link_.counts.dead;
       closeNow("pong_timeout");
       return;
     }
     readSocket_(now);
-    if (state_ != kOpen) return;
+    if (!connected()) return;
+    const bool wasStable = backoff_.stabilized;
     backoff_.tickOpen(now);
+    if (!wasStable && backoff_.stabilized) {
+      ++link_.counts.stable;
+      logFunnel_();
+    }
     if (heartbeat_.due(now, cfg::kPingIntervalMs)) {
       const uint32_t nonce = esp_random();
       if (!sendFrame_(wsframe::kPing, reinterpret_cast<const uint8_t*>(&nonce), sizeof(nonce))) return;
@@ -443,16 +421,20 @@ void WssClient::tick(unsigned long now, bool allowConnect) {
     return;
   }
   if (!configured_ || !allowConnect) return;
-  if (!backoff_.canAttempt(now)) return;
+  if (!backoff_.canAttempt(now) || !link_.begin()) return;
+  upgradeFailure_ = wsproto::Failure::Retryable;
   backoff_.onAttemptStart(now);
   if (!openConnection_(now)) {
+    link_.fail(upgradeFailure_);
     backoff_.onConnectFail();
+    backoff_.schedule(millis(), esp_random());
+    logFunnel_();
   }
 }
 
-void WssClient::closeNow(const char* reason) {
-  const bool wasOpen = (state_ == kOpen);
-  state_ = kIdle;
+void WssClient::closeNow(const char* reason, wsproto::Failure failure) {
+  const bool wasOpen = (connected());
+  if (wasOpen) link_.fail(failure);
   if (wasOpen && tls_.connected()) {
     const std::string closeFrame = wsframe::encodeClientFrame(wsframe::kClose, nullptr, 0, esp_random());
     writeAll_(closeFrame);
@@ -460,6 +442,8 @@ void WssClient::closeNow(const char* reason) {
   tls_.stop();
   if (wasOpen) {
     backoff_.onDisconnect(millis());
+    backoff_.schedule(millis(), esp_random());
+    logFunnel_();
     Serial.printf("[wss] closed: %s (backoff=%lums)\n", reason ? reason : "", backoff_.currentMs);
   }
   parser_.reset();

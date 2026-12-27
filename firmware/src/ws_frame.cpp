@@ -187,6 +187,8 @@ size_t ServerFrameParser::feed(const uint8_t* data, size_t n) {
       state_ = kPayload;
     }
   }
+  if (headerReady() && ((opcode_ == kText && remaining_ > kMaxTextPayload) ||
+                        (opcode_ == kBinary && remaining_ > 65536))) fail_("frame_too_large");
   return used;
 }
 

@@ -31,6 +31,7 @@ struct ReconnectBackoff {
   unsigned long maxMs = 60000;
   unsigned long stableMs = 30000;
   unsigned long currentMs = 5000;
+  unsigned long jitterMs = 0;
   unsigned long lastAttemptMs = 0;
   unsigned long connectedAtMs = 0;
   bool hasAttempted = false;
@@ -43,6 +44,7 @@ struct ReconnectBackoff {
     maxMs = maxVal;
     stableMs = stable;
     currentMs = base;
+    jitterMs = 0;
     lastAttemptMs = 0;
     connectedAtMs = 0;
     hasAttempted = false;
@@ -51,10 +53,16 @@ struct ReconnectBackoff {
     stabilized = false;
   }
 
+  // Equal jitter within [50%, 100%] of the capped exponential window.
+  void schedule(unsigned long nowMs, uint32_t random) {
+    lastAttemptMs = nowMs;
+    jitterMs = random % (currentMs / 2 + 1);
+  }
+
   bool canAttempt(unsigned long nowMs) const {
     if (isOpen) return false;
     if (!hasAttempted) return true;
-    return (nowMs - lastAttemptMs) >= currentMs;
+    return (nowMs - lastAttemptMs) >= currentMs - jitterMs;
   }
 
   void onAttemptStart(unsigned long nowMs) {
@@ -167,6 +175,7 @@ inline bool parseWssUrl(const char* url, WsUrl& out) {
     const unsigned char c = static_cast<unsigned char>(p[i]);
     if (c <= 0x20 || c == 0x7F) return false;  // cam khoang trang / CRLF injection
   }
+  if (std::strpbrk(p, "@?#\\")) return false;
   const char* slash = std::strchr(p, '/');
   const char* hostPortEnd = slash ? slash : (p + std::strlen(p));
   if (hostPortEnd == p) return false;

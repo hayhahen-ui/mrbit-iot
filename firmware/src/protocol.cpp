@@ -426,6 +426,7 @@ std::string VoiceTurn::stop(unsigned frames) {
       "\",\"frame_count\":" + std::to_string(frames) + "}";
 }
 std::string VoiceTurn::abort() {
+  if (!maxFrames || id.empty()) return {};
   phase = Phase::Ready;
   return buildAbort(id.empty() ? nullptr : id.c_str());
 }
@@ -447,7 +448,7 @@ Event VoiceTurn::receive(const std::string& json) {
   }
   if (type == "journal" || type == "shadow" || type == "pong") return Event::Ignore;
   jsonGetString(json, "turn_id", &turn);
-  if (turn != id || phase == Phase::Ready) return Event::Ignore;
+  if (phase == Phase::Hello || turn != id || phase == Phase::Ready) return Event::Ignore;
   if (type == "error") {
     if (!jsonGetString(json, "code", &error)) error = "gateway_error";
     phase = Phase::Ready; return Event::Error;
