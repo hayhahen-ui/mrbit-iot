@@ -837,15 +837,398 @@ function buildReviseUserContent(text, draft, source, target) {
   return `Original (${sourceName}):\n${text}\n\nDraft translation (${targetName}):\n${draft}`;
 }
 
-async function translateText(request, options) {
-  const result = await translateCandidate(request, options);
+const ZH_VI_CHUNK_THRESHOLD = 80;
+const ZH_VI_CHUNK_MAX_CHARS = 60;
+const ZH_VI_MAX_CHUNKS = 20;
+const ZH_VI_MAX_TOTAL_CALLS = 24;
+const ZH_VI_MAX_SUBSPLIT_PARTS = 6;
+const ZH_VI_MIN_REMAINING_MS = 250;
+const ZH_BOUNDARY_TIERS = [/[。！？]/, /[；]/, /[，、]/];
+const ZH_CLOSING_CHARS = new Set(['”', '’', '」', '』', '）', ')', '】', ']', '》', '"', "'"]);
+
+function isPunctOnly(text) {
+  return !/[\p{L}\p{N}]/u.test(text);
+}
+
+function splitByRegexKeepDelimiter(text, delimRegex) {
+  const chars = Array.from(text);
+  const parts = [];
+  let buf = '';
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
+    buf += ch;
+    if (delimRegex.test(ch)) {
+      while (
+        i + 1 < chars.length &&
+        (delimRegex.test(chars[i + 1]) || ZH_CLOSING_CHARS.has(chars[i + 1]))
+      ) {
+        i += 1;
+        buf += chars[i];
+      }
+      const trimmed = buf.trim();
+      if (trimmed) parts.push(trimmed);
+      buf = '';
+    }
+  }
+  const tail = buf.trim();
+  if (tail) parts.push(tail);
+  const merged = [];
+  for (const part of parts) {
+    if (merged.length && isPunctOnly(part)) {
+      merged[merged.length - 1] += part;
+    } else {
+      merged.push(part);
+    }
+  }
+  if (merged.length > 1 && isPunctOnly(merged[0])) {
+    merged[1] = merged[0] + merged[1];
+    merged.shift();
+  }
+  return merged;
+}
+
+function splitZhHard(text, maxChars) {
+  const chars = Array.from(text);
+  const out = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = Math.min(start + maxChars, chars.length);
+    if (end < chars.length) {
+      let ws = -1;
+      for (let i = end - 1; i > start + Math.floor(maxChars / 2); i--) {
+        if (/\s/.test(chars[i])) {
+          ws = i;
+          break;
+        }
+      }
+      if (ws !== -1) end = ws + 1;
+    }
+    const slice = chars.slice(start, end).join('').trim();
+    if (slice) out.push(slice);
+    start = end;
+  }
+  return out;
+}
+
+function packZhParts(parts, maxChars) {
+  const packed = [];
+  let current = '';
+  let currentLen = 0;
+  for (const part of parts) {
+    const partLen = Array.from(part).length;
+    if (!current) {
+      current = part;
+      currentLen = partLen;
+    } else if (currentLen + partLen <= maxChars) {
+      current += part;
+      currentLen += partLen;
+    } else {
+      packed.push(current);
+      current = part;
+      currentLen = partLen;
+    }
+  }
+  if (current) packed.push(current);
+  return packed;
+}
+
+function splitZhUnit(text, maxChars, tierIndex = 0) {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  if (Array.from(clean).length <= maxChars) return [clean];
+  if (tierIndex < ZH_BOUNDARY_TIERS.length) {
+    const parts = splitByRegexKeepDelimiter(clean, ZH_BOUNDARY_TIERS[tierIndex]);
+    if (parts.length > 1) {
+      const flattened = [];
+      for (const part of parts) {
+        if (Array.from(part).length > maxChars) {
+          flattened.push(...splitZhUnit(part, maxChars, tierIndex + 1));
+        } else {
+          flattened.push(part);
+        }
+      }
+      return packZhParts(flattened, maxChars);
+    }
+    return splitZhUnit(clean, maxChars, tierIndex + 1);
+  }
+  return splitZhHard(clean, maxChars);
+}
+
+function splitZhAtBoundary(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  for (const tier of ZH_BOUNDARY_TIERS) {
+    const parts = splitByRegexKeepDelimiter(clean, tier);
+    if (parts.length > 1) return parts;
+  }
+  return [clean];
+}
+
+function splitZhForTranslation(
+  text,
+  {
+    threshold = ZH_VI_CHUNK_THRESHOLD,
+    maxChars = ZH_VI_CHUNK_MAX_CHARS,
+    maxChunks = ZH_VI_MAX_CHUNKS
+  } = {}
+) {
+  const clean = String(text || '').trim();
+  if (!clean) return [];
+  const totalLen = Array.from(clean).length;
+  if (totalLen <= threshold) return [clean];
+  const effectiveMax = Math.max(maxChars, Math.ceil(totalLen / maxChunks));
+  const chunks = splitZhUnit(clean, effectiveMax, 0);
+  while (chunks.length > maxChunks) {
+    let bestIdx = 0;
+    let bestLen = Infinity;
+    for (let i = 0; i < chunks.length - 1; i++) {
+      const combined = Array.from(chunks[i]).length + Array.from(chunks[i + 1]).length;
+      if (combined < bestLen) {
+        bestLen = combined;
+        bestIdx = i;
+      }
+    }
+    chunks.splice(bestIdx, 2, chunks[bestIdx] + chunks[bestIdx + 1]);
+  }
+  return chunks;
+}
+
+function joinChunkSegments(segments) {
+  let out = '';
+  let prevTranslated = null;
+  for (const seg of segments) {
+    const piece = String(seg.text || '').trim();
+    if (!piece) continue;
+    if (!out) {
+      out = piece;
+    } else if (!prevTranslated && !seg.translated) {
+      // Preserve adjacent untranslatable Chinese fragments without injecting spaces.
+      out += piece;
+    } else {
+      out += ' ' + piece;
+    }
+    prevTranslated = seg.translated;
+  }
+  return out;
+}
+
+function normalizeMatchedResult(result, originalText) {
   if (result.source === result.target && result.provider === 'identity') return result;
   const translated = typeof result.translatedText === 'string' ? result.translatedText.trim() : '';
   if (result.matched !== true || !result.provider || result.provider === 'none' ||
-      !translated || translated.normalize() === String(request.text ?? '').trim().normalize()) {
+      !translated || translated.normalize() === String(originalText ?? '').trim().normalize()) {
     return { ...result, translatedText: '', matched: false, provider: 'none', model: null };
   }
-  return result;
+  return { ...result, translatedText: translated };
+}
+
+function isLocalRateLimitCode(code) {
+  return code === 'freemodel_rpm_limit' || code === 'freemodel_concurrency_limit';
+}
+
+function canSubsplitFailure(code) {
+  return (
+    code !== 'timeout' &&
+    code !== 'http_429' &&
+    !isLocalRateLimitCode(code)
+  );
+}
+
+async function translateZhViChunked(request, options = {}) {
+  const {
+    env = process.env,
+    fetchImpl = globalThis.fetch,
+    registry = null,
+    freeModelLimiter = null,
+    now = null
+  } = options;
+  const signal = request.signal;
+  signal?.throwIfAborted?.();
+
+  const cleanText = String(request.text || '').trim();
+  const resolvedOptions = resolveTranslationOptions(
+    {
+      context: request.context,
+      glossary: request.glossary,
+      tone: request.tone,
+      domain: request.domain,
+      quality: request.quality
+    },
+    env
+  );
+  const quality = resolvedOptions.options.quality;
+
+  const rawTimeout = Number(env.TRANSLATE_TIMEOUT_MS);
+  const timeoutMs =
+    Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_TIMEOUT_MS;
+  const rawTotalTimeout = Number(env.TRANSLATE_TOTAL_TIMEOUT_MS);
+  const envTotalTimeoutMs =
+    Number.isFinite(rawTotalTimeout) && rawTotalTimeout > 0
+      ? rawTotalTimeout
+      : Math.min(30000, Math.max(timeoutMs * 2, 15000));
+  const totalTimeoutMs =
+    Number.isFinite(request.totalTimeoutMs) && request.totalTimeoutMs > 0
+      ? Math.min(envTotalTimeoutMs, Math.floor(request.totalTimeoutMs))
+      : envTotalTimeoutMs;
+  const deadline = Date.now() + totalTimeoutMs;
+
+  const reg =
+    registry || createModelRegistry({ env, fetchImpl, now: now || (() => Date.now()) });
+  const fmLimiter =
+    freeModelLimiter ||
+    createFreeModelLimiter({ env, now: now || (() => Date.now()) });
+
+  const chunks = splitZhForTranslation(cleanText);
+  const segments = [];
+  let translatedCount = 0;
+  let totalLeafChunks = 0;
+  let revisedCount = 0;
+  let anyFallback = false;
+  let anyCloudFailed = false;
+  let rateLimited = false;
+  let callsUsed = 0;
+  let primaryProvider = null;
+  let primaryModel = null;
+  let maxContextUsed = 0;
+  let maxGlossaryUsed = 0;
+
+  const recordTranslated = (res) => {
+    translatedCount += 1;
+    if (res.revised) revisedCount += 1;
+    if (res.fallback) anyFallback = true;
+    if (res.contextUsed > maxContextUsed) maxContextUsed = res.contextUsed;
+    if (res.glossaryUsed > maxGlossaryUsed) maxGlossaryUsed = res.glossaryUsed;
+    if (!primaryProvider || (primaryProvider === 'dictionary' && res.provider !== 'dictionary')) {
+      primaryProvider = res.provider;
+      primaryModel = res.model || null;
+    }
+  };
+
+  const translateUnit = async (chunk, depth) => {
+    signal?.throwIfAborted?.();
+    const rem = deadline - Date.now();
+    if (rateLimited || callsUsed >= ZH_VI_MAX_TOTAL_CALLS || rem <= ZH_VI_MIN_REMAINING_MS) {
+      const dictHit = lookupDictionary(chunk, 'zh', 'vi');
+      if (dictHit && dictHit.trim().normalize() !== chunk.normalize()) {
+        anyFallback = true;
+        recordTranslated({
+          provider: 'dictionary',
+          model: null,
+          fallback: true,
+          revised: false,
+          contextUsed: 0,
+          glossaryUsed: 0
+        });
+        totalLeafChunks += 1;
+        return [{ text: dictHit.trim(), translated: true }];
+      }
+      anyFallback = true;
+      totalLeafChunks += 1;
+      return [{ text: chunk, translated: false }];
+    }
+
+    callsUsed += 1;
+    const diagnostics = { lastFailureCode: null, rateLimited: false };
+    const rawResult = await translateCandidate(
+      { ...request, text: chunk, source: 'zh', target: 'vi', totalTimeoutMs: rem },
+      { env, fetchImpl, registry: reg, freeModelLimiter: fmLimiter, now, diagnostics }
+    );
+    const result = normalizeMatchedResult(rawResult, chunk);
+    if (result.matched) {
+      recordTranslated(result);
+      totalLeafChunks += 1;
+      return [{ text: result.translatedText, translated: true }];
+    }
+
+    if (result.fallback) anyCloudFailed = true;
+    if (diagnostics.rateLimited) rateLimited = true;
+    anyFallback = true;
+
+    if (
+      depth < 1 &&
+      !rateLimited &&
+      canSubsplitFailure(diagnostics.lastFailureCode) &&
+      callsUsed < ZH_VI_MAX_TOTAL_CALLS &&
+      deadline - Date.now() > ZH_VI_MIN_REMAINING_MS
+    ) {
+      const subParts = splitZhAtBoundary(chunk);
+      if (subParts.length >= 2 && subParts.length <= ZH_VI_MAX_SUBSPLIT_PARTS) {
+        const subSegments = [];
+        const beforeCount = translatedCount;
+        const beforeLeaves = totalLeafChunks;
+        for (const sub of subParts) {
+          subSegments.push(...(await translateUnit(sub, depth + 1)));
+        }
+        if (translatedCount > beforeCount) {
+          return subSegments;
+        }
+        // No sub-part translated; collapse back to the exact original chunk.
+        totalLeafChunks = beforeLeaves + 1;
+        return [{ text: chunk, translated: false }];
+      }
+    }
+
+    totalLeafChunks += 1;
+    return [{ text: chunk, translated: false }];
+  };
+
+  for (const chunk of chunks) {
+    segments.push(...(await translateUnit(chunk, 0)));
+  }
+
+  if (translatedCount === 0) {
+    return {
+      translatedText: '',
+      source: 'zh',
+      target: 'vi',
+      provider: 'none',
+      fallback: anyCloudFailed,
+      matched: false,
+      model: null,
+      quality,
+      revised: false,
+      contextUsed: 0,
+      glossaryUsed: 0
+    };
+  }
+
+  const reassembled = joinChunkSegments(segments);
+  return normalizeMatchedResult(
+    {
+      translatedText: reassembled,
+      source: 'zh',
+      target: 'vi',
+      provider: primaryProvider,
+      fallback: anyFallback,
+      matched: true,
+      model: primaryModel,
+      quality,
+      revised: totalLeafChunks > 0 && revisedCount === totalLeafChunks,
+      contextUsed: maxContextUsed,
+      glossaryUsed: maxGlossaryUsed
+    },
+    cleanText
+  );
+}
+
+async function translateText(request, options = {}) {
+  const env = options.env || process.env;
+  const fetchImpl = options.fetchImpl !== undefined ? options.fetchImpl : globalThis.fetch;
+  const cleanText = String(request?.text || '').trim();
+  const normSource = normalizeLang(request?.source);
+  const normTarget = normalizeLang(request?.target);
+  if (
+    normSource === 'zh' &&
+    normTarget === 'vi' &&
+    Array.from(cleanText).length > ZH_VI_CHUNK_THRESHOLD
+  ) {
+    const cloud = getCloudStatus(env);
+    if (cloud.provider !== 'none' && cloud.configured && typeof fetchImpl === 'function') {
+      return translateZhViChunked(request, options);
+    }
+  }
+  const result = await translateCandidate(request, options);
+  return normalizeMatchedResult(result, request?.text);
 }
 
 async function translateCandidate(
@@ -855,7 +1238,8 @@ async function translateCandidate(
     fetchImpl = globalThis.fetch,
     registry = null,
     freeModelLimiter = null,
-    now = null
+    now = null,
+    diagnostics = null
   } = {}
 ) {
   signal?.throwIfAborted?.();
@@ -917,6 +1301,7 @@ async function translateCandidate(
 
   let cloudFailed = false;
   let fatalProviderError = null;
+  let lastFailureCode = null;
 
   const buildSuccess = ({ provider, model, translatedText, revised, usedContext, usedGlossary }) => ({
     translatedText,
@@ -1010,6 +1395,7 @@ async function translateCandidate(
       } catch (err) {
         if (signal?.aborted) throw signal.reason || err;
         logProviderFailure(cloud.provider, err);
+        lastFailureCode = err && err.providerCode ? err.providerCode : null;
         cloudFailed = true;
       }
     } else if (cloud.provider === 'auto') {
@@ -1024,18 +1410,20 @@ async function translateCandidate(
           fatalProviderError = fatal;
         } else if (!autoPlan.anyConfigured) {
           logProviderFailure('unknown', createProviderError('not_configured'));
+          lastFailureCode = 'not_configured';
           cloudFailed = true;
         } else if (!autoPlan.plan.length) {
-          logProviderFailure(
-            'unknown',
-            createProviderError(autoPlan.anyCoolingDown ? 'all_models_cooling_down' : 'no_available_models')
-          );
+          lastFailureCode = autoPlan.anyCoolingDown ? 'all_models_cooling_down' : 'no_available_models';
+          logProviderFailure('unknown', createProviderError(lastFailureCode));
           cloudFailed = true;
         } else {
           for (const item of autoPlan.plan) {
             if (signal?.aborted) throw signal.reason || new Error('aborted');
             const rem = remainingMs();
-            if (rem <= 250) break;
+            if (rem <= 250) {
+              lastFailureCode = 'timeout';
+              break;
+            }
             if (reg.isCoolingDown(item.provider, item.model)) continue;
             const transport = getProviderBaseTransport(item.provider, env);
             if (!transport.ok) continue;
@@ -1081,6 +1469,7 @@ async function translateCandidate(
                 fatalProviderError = err;
                 break;
               }
+              lastFailureCode = err && err.providerCode ? err.providerCode : null;
               cloudFailed = true;
             }
           }
@@ -1088,6 +1477,7 @@ async function translateCandidate(
       } catch (err) {
         if (signal?.aborted) throw signal.reason || err;
         logProviderFailure('unknown', err);
+        lastFailureCode = err && err.providerCode ? err.providerCode : null;
         cloudFailed = true;
       }
     } else {
@@ -1141,6 +1531,7 @@ async function translateCandidate(
         if (!isRetryableProviderError(err)) {
           fatalProviderError = err;
         } else {
+          lastFailureCode = err && err.providerCode ? err.providerCode : null;
           cloudFailed = true;
         }
       }
@@ -1153,6 +1544,7 @@ async function translateCandidate(
           ? getOpenAICompatibleConfig(cloud.provider, env).error
           : 'missing_config';
     logProviderFailure(cloud.provider, createProviderError(reason));
+    lastFailureCode = reason;
     cloudFailed = true;
   }
 
@@ -1173,6 +1565,11 @@ async function translateCandidate(
       contextUsed: 0,
       glossaryUsed: 0
     };
+  }
+
+  if (diagnostics) {
+    diagnostics.lastFailureCode = lastFailureCode;
+    diagnostics.rateLimited = isLocalRateLimitCode(lastFailureCode);
   }
 
   return {
@@ -2967,6 +3364,7 @@ if (require.main === module) {
 module.exports = {
   createServer,
   translateText,
+  splitZhForTranslation,
   createFreeModelLimiter,
   dictionary,
   normalizeLang,
