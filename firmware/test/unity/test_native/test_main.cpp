@@ -4,6 +4,7 @@
 #include "audio_dsp.h"
 #include "config.h"
 #include "fsm.h"
+#include "ptt.h"
 #include "ws_protocol.h"
 
 void setUp(void) {}
@@ -13,22 +14,22 @@ static void test_pinout_forbids_psram_strapping_flash_usb_and_duplicates() {
   const int pins[] = {
       cfg::kPttViToForeign, cfg::kPttForeignToVi, cfg::kLedStatus,
       cfg::kMicBck, cfg::kMicWs, cfg::kMicSd,
-      cfg::kAmpBck, cfg::kAmpWs, cfg::kAmpDout, cfg::kAmpSd,
+      cfg::kAmpBck, cfg::kAmpWs, cfg::kAmpDout, cfg::kAmpSdMode,
   };
   const size_t count = sizeof(pins) / sizeof(pins[0]);
   for (size_t i = 0; i < count; ++i) {
-    TEST_ASSERT_FALSE(cfg::isForbiddenGpio(pins[i]));
+    TEST_ASSERT_FALSE(cfg::isForbiddenPin(pins[i]) || cfg::isStrappingPin(pins[i]));
     for (size_t j = i + 1; j < count; ++j) {
       TEST_ASSERT_NOT_EQUAL(pins[i], pins[j]);
     }
   }
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(35));
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(36));
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(37));
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(0));
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(3));
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(45));
-  TEST_ASSERT_TRUE(cfg::isForbiddenGpio(46));
+  TEST_ASSERT_TRUE(cfg::isForbiddenPin(35));
+  TEST_ASSERT_TRUE(cfg::isForbiddenPin(36));
+  TEST_ASSERT_TRUE(cfg::isForbiddenPin(37));
+  TEST_ASSERT_TRUE(cfg::isStrappingPin(0));
+  TEST_ASSERT_TRUE(cfg::isStrappingPin(3));
+  TEST_ASSERT_TRUE(cfg::isStrappingPin(45));
+  TEST_ASSERT_TRUE(cfg::isStrappingPin(46));
 }
 
 static void test_pcm_frame_20ms_16khz_constants() {
@@ -38,66 +39,74 @@ static void test_pcm_frame_20ms_16khz_constants() {
   TEST_ASSERT_EQUAL_UINT32(640, cfg::kFrameBytes);
 }
 
-static void test_fsm_happy_path_and_direction_wire() {
+static void test_fsm_happy_path_and_direction() {
   Fsm fsm;
   TEST_ASSERT_EQUAL(State::Boot, fsm.state);
   fsm.toIdle();
   TEST_ASSERT_TRUE(fsm.startRecord(Direction::ViToForeign, 1000));
   TEST_ASSERT_EQUAL(State::Recording, fsm.state);
-  TEST_ASSERT_EQUAL_STRING("vi_to_foreign", directionToWire(fsm.dir));
+  TEST_ASSERT_EQUAL(Direction::ViToForeign, fsm.dir);
   TEST_ASSERT_FALSE(fsm.startRecord(Direction::ForeignToVi, 1100));
-  TEST_ASSERT_FALSE(fsm.recordTooShort(1500, cfg::kMinRecordMs));
-  fsm.beginWaitReply(1500, false);
+  fsm.toWaiting(1500);
   TEST_ASSERT_EQUAL(State::WaitingReply, fsm.state);
-  fsm.beginPlaying();
+  fsm.toPlaying(1600);
   TEST_ASSERT_EQUAL(State::Playing, fsm.state);
-  fsm.finishPlaying();
+  fsm.toIdle();
   TEST_ASSERT_EQUAL(State::Idle, fsm.state);
-  TEST_ASSERT_EQUAL_STRING("foreign_to_vi", directionToWire(Direction::ForeignToVi));
+  TEST_ASSERT_TRUE(fsm.startRecord(Direction::ForeignToVi, 2000));
+  TEST_ASSERT_EQUAL(Direction::ForeignToVi, fsm.dir);
 }
 
 static void test_fsm_stuck_ptt_timeout_requires_release() {
+  PttDebouncer btn;
   Fsm fsm;
   fsm.toIdle();
-  TEST_ASSERT_TRUE(fsm.startRecord(Direction::ViToForeign, 1000));
+  btn.update(true, 950);
+  btn.update(true, 1000);
+  TEST_ASSERT_TRUE(btn.consumePress() && fsm.startRecord(Direction::ViToForeign, 1000));
   const unsigned long negotiatedMs = 750 * cfg::kFrameMs;
-  TEST_ASSERT_FALSE(fsm.recordTimedOut(15999, negotiatedMs));
-  TEST_ASSERT_TRUE(fsm.recordTimedOut(16000, negotiatedMs));
-  fsm.beginWaitReply(16000, true);
-  fsm.beginPlaying();
-  fsm.finishPlaying();
-  TEST_ASSERT_EQUAL(State::Idle, fsm.state);
-  // Nut van dang bi ket -> cam bat dau luot moi
-  fsm.onButtonsState(true, false);
-  TEST_ASSERT_FALSE(fsm.startRecord(Direction::ViToForeign, 17000));
-  // Chi sau khi nha ca 2 nut moi cho thu lai
-  fsm.onButtonsState(false, false);
-  TEST_ASSERT_TRUE(fsm.startRecord(Direction::ViToForeign, 17100));
+  TEST_ASSERT_FALSE(fsm.recordTimedOut(16000, negotiatedMs));
+  TEST_ASSERT_TRUE(fsm.recordTimedOut(16001, negotiatedMs));
+  fsm.toWaiting(16001);
+  fsm.toPlaying(16500);
+  fsm.toIdle();
+  btn.update(true, 17000);
+  TEST_ASSERT_FALSE(btn.consumePress());
+  btn.update(false, 17001);
+  btn.update(false, 17030);
+  btn.update(true, 17040);
+  btn.update(true, 17100);
+  TEST_ASSERT_TRUE(btn.consumePress() && fsm.startRecord(Direction::ViToForeign, 17100));
 }
 
 static void test_fsm_short_tap_and_fault_recovery() {
   Fsm fsm;
   fsm.toIdle();
   TEST_ASSERT_TRUE(fsm.startRecord(Direction::ForeignToVi, 500));
-  TEST_ASSERT_TRUE(fsm.recordTooShort(700, cfg::kMinRecordMs));
-  fsm.cancelRecord();
-  TEST_ASSERT_EQUAL(State::Idle, fsm.state);
-
-  fsm.fault();
+  fsm.beginTail(700);
+  TEST_ASSERT_FALSE(fsm.tailElapsed(701, cfg::kRecordTailMs));
+  TEST_ASSERT_TRUE(fsm.tailElapsed(900, cfg::kRecordTailMs));
+  fsm.fault(900);
   TEST_ASSERT_EQUAL(State::Fault, fsm.state);
-  TEST_ASSERT_FALSE(fsm.tryRecover(true, false));
-  TEST_ASSERT_FALSE(fsm.tryRecover(false, true));
-  TEST_ASSERT_TRUE(fsm.tryRecover(false, false));
+  TEST_ASSERT_FALSE(fsm.faultHoldElapsed(901, cfg::kFaultHoldMs));
+  TEST_ASSERT_TRUE(fsm.faultHoldElapsed(3000, cfg::kFaultHoldMs));
+  fsm.toIdle();
   TEST_ASSERT_EQUAL(State::Idle, fsm.state);
 }
 
 static void test_button_debouncer() {
-  ButtonDebouncer btn;
-  TEST_ASSERT_FALSE(btn.update(true, 100, 30));
-  TEST_ASSERT_FALSE(btn.update(true, 129, 30));
-  TEST_ASSERT_TRUE(btn.update(true, 130, 30));
-  TEST_ASSERT_TRUE(btn.update(false, 200, 30));
-  TEST_ASSERT_FALSE(btn.update(false, 230, 30));
+  PttDebouncer btn;
+  btn.debounceMs = 30;
+  btn.update(true, 100);
+  TEST_ASSERT_FALSE(btn.isPressed());
+  btn.update(true, 129);
+  TEST_ASSERT_FALSE(btn.isPressed());
+  btn.update(true, 130);
+  TEST_ASSERT_TRUE(btn.isPressed());
+  btn.update(false, 200);
+  TEST_ASSERT_TRUE(btn.isPressed());
+  btn.update(false, 230);
+  TEST_ASSERT_FALSE(btn.isPressed());
 }
 
 static void test_inmp441_conversion_and_dc_blocker() {
@@ -206,7 +215,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_pinout_forbids_psram_strapping_flash_usb_and_duplicates);
   RUN_TEST(test_pcm_frame_20ms_16khz_constants);
-  RUN_TEST(test_fsm_happy_path_and_direction_wire);
+  RUN_TEST(test_fsm_happy_path_and_direction);
   RUN_TEST(test_fsm_stuck_ptt_timeout_requires_release);
   RUN_TEST(test_fsm_short_tap_and_fault_recovery);
   RUN_TEST(test_button_debouncer);
