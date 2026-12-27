@@ -890,8 +890,9 @@ test('Compiled C++ firmware protocol+drain and C host-protocol talk live E2E ove
   const { wss: dgWss, Socket: DgSocket } = await localDeepgram(t);
   dgWss.on('connection', (socket, req) => {
     const lang = new URL(req.url, 'http://localhost').searchParams.get('language');
+    let pcmBytes = 0;
     socket.on('message', (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) { pcmBytes += data.length; return; }
       if (JSON.parse(data.toString()).type === 'CloseStream') {
         const phrase = lang === 'vi' ? 'xin chào' : '감사합니다';
         socket.send(
@@ -901,7 +902,7 @@ test('Compiled C++ firmware protocol+drain and C host-protocol talk live E2E ove
             channel: { alternatives: [{ transcript: phrase }] }
           })
         );
-        socket.send(JSON.stringify({ type: 'Metadata', duration: 0.06 }));
+        socket.send(JSON.stringify({ type: 'Metadata', duration: pcmBytes / 32000 }));
       }
     });
   });

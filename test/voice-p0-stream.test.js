@@ -120,3 +120,39 @@ test('untimed finals keep arrival order and repeated speech; only timestamped du
   ws.message({ type: 'Metadata', duration: 0.02 });
   assert.equal(await result, 'very very good');
 });
+
+
+test('timed ASR overlap merges cumulative and shifted finals, but retains adjacent repetition', async t => {
+  const { sockets: [ws], stream } = fixture(t);
+  ws.open();
+  for (let i = 0; i < 50; i++) stream.send(frame(1));
+  const result = stream.finish(new AbortController().signal);
+  ws.message(final('xin', 0, 0.2));
+  ws.message(final('chào', 0.2, 0.2));
+  ws.message(final('xin chào', 0, 0.4));
+  ws.message(final('chào bạn', 0.3, 0.3));
+  ws.message(final('bạn', 0.6, 0.4));
+  ws.message({ type: 'Metadata', duration: 1 });
+  assert.equal(await result, 'xin chào bạn bạn');
+});
+
+for (const [label, metadata, finalEnd, accepted] of [
+  ['final coverage exactly one frame below the 90% gate', 1, 0.88, true],
+  ['final coverage one sample beyond the allowance', 1, 0.88 - 1 / 16000, false],
+  ['metadata exactly one frame short', 0.98, 1, true],
+  ['metadata exactly one frame long', 1.02, 1, true],
+  ['metadata one sample above upper tolerance', 1.02 + 1 / 16000, 1, false],
+  ['metadata one sample below lower tolerance', 0.98 - 1 / 16000, 1, false],
+  ['metadata materially truncated', 0.75, 1, false],
+]) {
+  test(`ASR duration: ${label}`, async t => {
+    const { sockets: [ws], stream } = fixture(t);
+    ws.open();
+    for (let i = 0; i < 50; i++) stream.send(frame(1));
+    const result = stream.finish(new AbortController().signal);
+    ws.message(final('complete', 0, finalEnd));
+    ws.message({ type: 'Metadata', duration: metadata });
+    assert.equal(await result, accepted ? 'complete' : null);
+    assert.equal(stream.reason(), accepted ? null : 'duration_short');
+  });
+}

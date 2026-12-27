@@ -998,21 +998,72 @@ test('Corrupt existing JSONL fails closed and is never overwritten', async t => 
   assert.equal(await fs.readFile(s.file, 'utf8'), '{"incomplete":');
 });
 
-test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t => {
+test('Heartbeat ping and repeated renewal at a one-turn window', async t => {
   const { connect } = await service(t, { env: { WS_HEARTBEAT_MS: '60', WS_MAX_TURNS_PER_SESSION: '1' } });
   const ws = await connect();
   ws.send(hello);
-  assert.equal((await ws.next()).type, 'hello');
+  const ack = await ws.next();
+  assert.equal(ack.type, 'hello');
   const ping = await ws.next();
   assert.equal(ping.op, 9);
-  ws.send(start, pcm, stop);
-  let msg = await ws.next();
-  while (msg.op === 9) msg = await ws.next();
-  assert.equal(msg.code, 'asr_not_configured');
-  ws.send(start, pcm, stop);
-  msg = await ws.next();
-  while (msg.op === 9) msg = await ws.next();
-  assert.equal(msg.code, 'session_turn_limit');
+  ws.raw(frame(ping.payload, 10));
+  for (let i = 0; i < 3; i++) {
+    ws.send(start, pcm, stop);
+    let msg = await ws.next();
+    while (msg.op === 9) {
+      ws.raw(frame(msg.payload, 10));
+      msg = await ws.next();
+    }
+    assert.equal(msg.code, 'asr_not_configured');
+    assert.equal(msg.session_id, ack.session_id);
+  }
+});
+
+test('PTT renews after turns 100 and 200 without a reconnect, duplicate ASR, or language reset', async t => {
+  const seen = [];
+  const s = await service(t, {
+    env: { WS_RATE_LIMIT_PER_MINUTE: '1000', TRANSLATE_RATE_LIMIT_MAX: '300', TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '1000' },
+    asr: ({ lang }) => { seen.push(lang); return 'unlisted Korean transcript'; }
+  });
+  const ws = await s.connect();
+  ws.send({ ...hello, version: 6, source: 'ko', target: 'vi' });
+  const ack = await ws.next();
+  assert.equal(ack.type, 'hello');
+  for (let i = 1; i <= 201; i++) {
+    const turn_id = `ptt-${i}`;
+    ws.send({ ...start, turn_id }, pcm, { ...stop, turn_id, frame_count: 1 });
+    const stt = await ws.next();
+    assert.deepEqual([stt.type, stt.turn_id, stt.session_id, stt.source], ['stt', turn_id, ack.session_id, 'ko']);
+    const translation = await ws.next();
+    assert.deepEqual([translation.type, translation.turn_id, translation.target], ['translation', turn_id, 'vi']);
+    assert.equal((await ws.next()).state, 'skipped');
+    if (i === 101 || i === 201) {
+      ws.send({ ...start, turn_id: `ptt-${i - 1}` });
+      assert.equal((await ws.next()).code, 'duplicate_turn');
+    }
+  }
+  assert.deepEqual(seen, Array(201).fill('ko'));
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 201 * 20 / 60000);
+});
+
+test('PTT hard ceiling accepts 3000 PCM frames and rejects frame 3001', async t => {
+  const sizes = [];
+  const s = await service(t, { env: { WS_MAX_AUDIO_SECONDS: '61' }, asr: ({ pcmBuffer }) => {
+    sizes.push(pcmBuffer.length);
+    return '';
+  } });
+  const ws = await s.connect();
+  ws.send({ ...hello, version: 6 });
+  const ack = await ws.next();
+  assert.equal(ack.max_frames, 3000);
+  const frames = Array(3000).fill(pcm);
+  ws.send({ ...start, turn_id: 'max' }, ...frames, { ...stop, turn_id: 'max', frame_count: frames.length });
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send({ ...start, turn_id: 'over' }, ...frames, pcm);
+  const error = await ws.next();
+  assert.deepEqual([error.code, error.turn_id], ['audio_too_long', 'over']);
+  assert.deepEqual(sizes, [3000 * 640]);
 });
 
 test('production requires TLS from a configured proxy and distinct ID-bound credentials', async t => {

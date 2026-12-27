@@ -1,5 +1,7 @@
 #include "json_lite.h"
 
+#include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int is_ws(char c) {
@@ -162,18 +164,15 @@ int json_get_string(const char *json, const char *key, char *out, size_t cap) {
 int json_get_int(const char *json, const char *key, long *out) {
   const char *p = find_key(json, key, strlen(key));
   if (!p) return 0;
-  int neg = 0;
-  if (*p == '-') {
-    neg = 1;
-    p++;
-  }
-  if (*p < '0' || *p > '9') return 0;
-  long v = 0;
-  while (*p >= '0' && *p <= '9') {
-    v = v * 10 + (*p - '0');
-    p++;
-  }
-  if (out) *out = neg ? -v : v;
+  const char *digits = *p == '-' ? p + 1 : p;
+  if (*digits < '0' || *digits > '9') return 0;
+  char *end = NULL;
+  errno = 0;
+  const long v = strtol(p, &end, 10);
+  if (errno == ERANGE) return 0;
+  const char *tail = skip_ws(end);
+  if (*tail != '}' && *tail != ',') return 0;
+  if (out) *out = v;
   return 1;
 }
 

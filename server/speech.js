@@ -4,8 +4,7 @@ const { languageInfo } = require('./languages');
 const { openDeepgram, validateApiKey } = require('./deepgram');
 const { createEdgeVoice, classifyEdgeError } = require('./edge');
 
-const AUDIO = Object.freeze({ format: 'pcm16', sample_rate: 16000, channels: 1, frame_duration: 20 });
-const FRAME_BYTES = (AUDIO.sample_rate * 2 * AUDIO.frame_duration) / 1000;
+const { AUDIO, FRAME_BYTES } = require('./audio-format');
 const MAX_RESPONSE = 8 * 1024 * 1024;
 
 // AC-energy silence gate (Devin graft): DC offset / silence must not

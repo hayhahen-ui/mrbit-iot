@@ -82,6 +82,10 @@ xác nhận bằng đo mic/loa trên bo thật.
   chạm nửa trên = Việt → dịch, nửa dưới = dịch → Việt, giữ để nói.
   Nút cứng GPIO14/21 dùng song song. Tắt bằng `-DMRBIT_TOUCH_PTT=0`.
   **TODO bo thật:** trục tọa độ có thể hoán đổi/đảo theo MADCTL.
+- **Giới hạn PTT v6:** 320 mẫu PCM16 mono mỗi khung (640 byte / 20 ms).
+  Firmware dùng `max_frames` từ hello, tối đa 3.000 khung / 60 giây; giá trị
+  mặc định phía gateway là 2.750 khung / 55 giây. `turn_timeout_ms` áp dụng
+  sau khi thu, không làm thay đổi giới hạn số khung.
 - **Mạng/bảo mật:** WSS mặc định `wss://mrbit-iot.onrender.com/ws/audio`,
   xác thực TLS bằng CA công khai trong firmware hoặc LittleFS
   `/certs/gateway_ca.pem`. Thiếu CA thì phiên bị chặn. Ping mang nonce

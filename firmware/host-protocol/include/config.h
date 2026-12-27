@@ -22,10 +22,11 @@
 #define AUDIO_FRAME_MS         20
 #define AUDIO_FRAME_BYTES      640
 /* Đồng bộ với firmware/include/config.h và gateway /ws/audio:
- * - Giới hạn PTT mỗi lượt 30 s (<= gateway WS_MAX_AUDIO_SECONDS = 55 s), tự hạ theo hello.max_frames.
+ * - Giới hạn PTT mỗi lượt 60 s (3000 khung), tự hạ theo hello.max_frames.
  * - Giữ tail 180 ms (150..200 ms) khi nhả PTT để xả nốt âm cuối.
  * - Chờ kết quả tối đa 28 s (< 30 s, trên deadline 25 s của gateway), hết hạn gửi abort. */
-#define AUDIO_MAX_TURN_MS      30000U
+#define AUDIO_MAX_TURN_MS      60000U
+#define AUDIO_MAX_TURN_FRAMES  (AUDIO_MAX_TURN_MS / AUDIO_FRAME_MS)
 #define AUDIO_TAIL_MS          180U
 #define APP_AWAIT_TIMEOUT_MS   28000U
 #define WS_HEARTBEAT_MS        30000U
