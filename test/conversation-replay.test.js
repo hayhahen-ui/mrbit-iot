@@ -75,6 +75,9 @@ function page(partner, handler, provision) {
     setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
     async fetch(url, options) {
+      if (url === '/api/auth/session') {
+        return { ok: true, status: 200, json: async () => ({ authenticated: false, scope: null, expiresAt: null, sessionConfigured: true }) };
+      }
       if (provision && url.startsWith('/api/') && url !== '/api/conversation/turn') return provision(url, options);
       if (url === '/api/device/detect') return { ok: true, json: async () => ({}) };
       assert.ok(['/api/conversation/turn', '/translate'].includes(url));

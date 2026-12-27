@@ -59,6 +59,18 @@ services:
         sync: false
       - key: PROVISION_ACCESS_TOKEN
         sync: false
+      - key: AUTH_SESSION_SECRET
+        generateValue: true
+      - key: AUTH_SESSION_TTL_SECONDS
+        value: "1200"
+      - key: AUTH_LOGIN_RATE_LIMIT_WINDOW_MS
+        value: "300000"
+      - key: AUTH_LOGIN_RATE_LIMIT_MAX
+        value: "5"
+      - key: AUTH_LOGIN_RATE_LIMIT_GLOBAL_MAX
+        value: "50"
+      - key: AUTH_SESSION_STATUS_RATE_LIMIT_MAX
+        value: "60"
       - key: PROVISION_CLAIM_TTL_MS
         value: "600000"
       - key: PROVISION_CLAIM_RATE_LIMIT_WINDOW_MS

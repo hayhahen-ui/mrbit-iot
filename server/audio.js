@@ -10,6 +10,13 @@ const { reject, upgrade } = require('./websocket');
 const { createTradeService } = require('./trade');
 const { stage } = require('./deadline'); // Devin: race-release stage even if adapter ignores signal
 const {
+  constantTimeTokenMatch,
+  getSessionSecret,
+  hasSessionCookie,
+  verifySessionRequest,
+  checkCsrf
+} = require('./auth-session');
+const {
   FRAMES_PER_SECOND,
   DEFAULT_MAX_AUDIO_SECONDS,
   MAX_AUDIO_SECONDS,
@@ -60,7 +67,7 @@ function deviceCredentials(env, injected) {
   const values = new Set();
   const conflicts = new Set();
   const reserved = new Set(Object.entries(env)
-    .filter(([name]) => /(_ACCESS_TOKEN|_API_KEY)$/.test(name))
+    .filter(([name]) => /(_ACCESS_TOKEN|_API_KEY|_SESSION_SECRET)$/.test(name))
     .map(([, value]) => String(value).trim()));
   let invalid = false;
   function add(id, raw) {
@@ -145,8 +152,26 @@ function createDeviceGateway(options) {
     return tracked;
   }
 
-  function authenticate(req, allowJournal = false) {
+  function authenticate(req, allowJournal = false, { isMutation = false } = {}) {
     const id = req.headers['device-id'] ?? req.headers['x-device-id'];
+    if (req.headers.authorization === undefined && hasSessionCookie(req)) {
+      const check = verifySessionRequest(req, env, now());
+      if (!check.ok) {
+        return { status: 401, code: check.reason === 'expired' ? 'session_expired' : 'unauthorized' };
+      }
+      if (isMutation && !checkCsrf(req, env, { requireProof: true }).ok) {
+        return { status: 403, code: 'csrf_denied' };
+      }
+      if (check.payload.scope !== 'device') {
+        return { status: 401, code: 'unauthorized' };
+      }
+      const sub = check.payload.sub;
+      if (!tokens.size) return { status: 503, code: 'auth_not_configured' };
+      if ((id !== undefined && id !== sub) || !validId(sub) || !tokens.has(sub)) {
+        return { status: 401, code: 'unauthorized' };
+      }
+      return { id: sub, sessionId: check.payload.sid };
+    }
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
     if (req.headers['x-device-id'] !== undefined && req.headers['x-device-id'] !== id) {
@@ -160,8 +185,12 @@ function createDeviceGateway(options) {
   async function journalHttp(req, url, send, read) {
     const rate = journal.take(clientKey(req), now());
     if (!rate.allowed) return send(429, { code: 'rate_limited' }, { 'Retry-After': rate.retryAfterSeconds });
-    const auth = authenticate(req, true);
+    const auth = authenticate(req, true, { isMutation: req.method === 'POST' });
     if (auth.status) return send(auth.status, { code: auth.code });
+    if (auth.sessionId) {
+      const sessRate = journal.take(`sess:${auth.sessionId}`, now());
+      if (!sessRate.allowed) return send(429, { code: 'rate_limited' }, { 'Retry-After': sessRate.retryAfterSeconds });
+    }
     try {
       if (req.method === 'GET') {
         const count = url.searchParams.get('limit') ?? '50';
@@ -957,7 +986,14 @@ function createDeviceGateway(options) {
       if (!rate.allowed || sockets.size >= maxConnections) {
         return reject(socket, 429, 'rate_limited', { 'Retry-After': rate.retryAfterSeconds || 1 });
       }
-      if (req.headers.origin && req.headers.origin !== env.WS_ALLOWED_ORIGIN) {
+      if (req.headers.authorization === undefined && hasSessionCookie(req)) {
+        if (!checkCsrf(req, env, { requireProof: false }).ok) {
+          return reject(socket, 403, 'origin_denied');
+        }
+        if (req.headers.origin && env.WS_ALLOWED_ORIGIN && req.headers.origin !== env.WS_ALLOWED_ORIGIN) {
+          return reject(socket, 403, 'origin_denied');
+        }
+      } else if (req.headers.origin && req.headers.origin !== env.WS_ALLOWED_ORIGIN) {
         return reject(socket, 403, 'origin_denied');
       }
       const auth = authenticate(req);
@@ -1058,6 +1094,14 @@ function createDeviceGateway(options) {
     attach,
     journalHttp,
     authorizeApi: (req, candidates) => authorize(req, candidates.filter(value => !conflicts.has(value))),
+    hasAnyDevice: () => tokens.size > 0,
+    hasDevice: id => typeof id === 'string' && validId(id) && tokens.has(id),
+    verifyDeviceToken: (id, provided) => {
+      if (typeof id !== 'string' || !validId(id)) return false;
+      const expected = tokens.get(id);
+      if (!expected || conflicts.has(expected)) return false;
+      return constantTimeTokenMatch(provided, [expected]);
+    },
     health: () => ({
       wsPath: WS_PATH,
       draining,

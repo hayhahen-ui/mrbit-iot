@@ -735,11 +735,14 @@
 
         <div class="claim-box">
           <div class="field">
-            <label for="prov-claim-token">Tùy chọn: Lấy nhanh WiFi từ Gateway Claim Token (chỉ giữ trong RAM)</label>
+            <label for="prov-claim-token">Tùy chọn: Lấy nhanh WiFi từ Gateway Claim (cookie HttpOnly ngắn hạn, không lưu token)</label>
             <div class="action-row" style="margin-top: 4px;">
-              <input id="prov-claim-token" type="password" autocomplete="new-password" data-sensitive="true" placeholder="PROVISION_ACCESS_TOKEN (nếu muốn kéo SSID/pass từ server)" style="flex: 1 1 210px;">
+              <input id="prov-claim-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" data-sensitive="true" placeholder="PROVISION_ACCESS_TOKEN (để đăng nhập phiên hoặc kéo WiFi)" style="flex: 1 1 210px;">
+              <button id="btn-prov-login" type="button" class="btn-secondary">Đăng nhập phiên</button>
+              <button id="btn-prov-logout" type="button" class="btn-secondary" hidden>Đăng xuất</button>
               <button id="btn-prov-claim-fill" type="button" class="btn-secondary">Tải WiFi từ Claim</button>
             </div>
+            <div id="prov-auth-status" class="field-hint" role="status" aria-live="polite" style="margin-top: 6px;">Chưa đăng nhập phiên.</div>
           </div>
         </div>
 
@@ -828,6 +831,9 @@
       const btnProvSend = document.getElementById('btn-prov-send');
       const btnProvWipe = document.getElementById('btn-prov-wipe');
       const provClaimTokenEl = document.getElementById('prov-claim-token');
+      const btnProvLogin = document.getElementById('btn-prov-login');
+      const btnProvLogout = document.getElementById('btn-prov-logout');
+      const provAuthStatusEl = document.getElementById('prov-auth-status');
       const btnProvClaimFill = document.getElementById('btn-prov-claim-fill');
       const provStatusEl = document.getElementById('prov-status');
 
@@ -1506,17 +1512,159 @@
         }
       }
 
-      async function fillWifiFromGatewayClaim() {
+      let claimSession = { authenticated: false, scope: null, expiresAt: null, expired: false, sessionConfigured: true };
+      let claimExpiryTimer = null;
+
+      function clearClaimExpiryTimer() {
+        if (claimExpiryTimer) {
+          clearTimeout(claimExpiryTimer);
+          claimExpiryTimer = null;
+        }
+      }
+
+      function setProvAuthStatus(text, level) {
+        if (!provAuthStatusEl) return;
+        provAuthStatusEl.textContent = redactLogText(text);
+        provAuthStatusEl.className = 'field-hint' + (level ? ' ' + level : '');
+      }
+
+      function formatExpiryClock(iso) {
+        try {
+          const dt = new Date(iso);
+          if (!Number.isFinite(dt.getTime())) return iso || '';
+          return dt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        } catch (_) {
+          return iso || '';
+        }
+      }
+
+      function handleClaimSessionExpired() {
+        clearClaimExpiryTimer();
+        claimSession = Object.assign({}, claimSession, { authenticated: false, scope: null, expiresAt: null, expired: true });
+        if (btnProvLogout) btnProvLogout.hidden = true;
+        setProvAuthStatus('Phiên đăng nhập đã hết hạn. Vui lòng nhập PROVISION_ACCESS_TOKEN và đăng nhập lại.', 'warn');
+      }
+
+      function applyClaimSession(info) {
+        clearClaimExpiryTimer();
+        const authenticated = Boolean(info && info.authenticated && (info.scope === 'provision' || info.scope === 'translate'));
+        claimSession = {
+          authenticated: authenticated,
+          scope: authenticated ? info.scope : null,
+          expiresAt: authenticated ? info.expiresAt : null,
+          expired: Boolean(info && info.expired),
+          sessionConfigured: info && info.sessionConfigured !== undefined ? Boolean(info.sessionConfigured) : true
+        };
+        if (btnProvLogout) btnProvLogout.hidden = !authenticated;
+        if (authenticated && claimSession.expiresAt) {
+          setProvAuthStatus('Đã đăng nhập phiên (' + claimSession.scope + ') — hết hạn lúc ' + formatExpiryClock(claimSession.expiresAt) + '.', 'ok');
+          const remainMs = Date.parse(claimSession.expiresAt) - Date.now();
+          if (Number.isFinite(remainMs) && remainMs > 0) {
+            claimExpiryTimer = setTimeout(handleClaimSessionExpired, Math.min(remainMs, 2147483000));
+          } else if (Number.isFinite(remainMs)) {
+            handleClaimSessionExpired();
+          }
+          return;
+        }
+        if (claimSession.expired) {
+          setProvAuthStatus('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 'warn');
+        } else if (!claimSession.sessionConfigured) {
+          setProvAuthStatus('Server chưa cấu hình AUTH_SESSION_SECRET cho đăng nhập phiên.', 'warn');
+        } else {
+          setProvAuthStatus('Chưa đăng nhập phiên.', '');
+        }
+      }
+
+      async function refreshClaimSession() {
+        try {
+          const res = await fetch('/api/auth/session', { method: 'GET', credentials: 'same-origin' });
+          if (!res || !res.ok) return;
+          const data = await res.json().catch(function () { return {}; });
+          applyClaimSession(data);
+        } catch (_) {
+          // Ignore status probe error when offline or in minimal DOM harness.
+        }
+      }
+
+      async function loginClaimSession() {
         syncLiveSecrets();
         const rawBearer = String((provClaimTokenEl && provClaimTokenEl.value) || '').trim();
         const bearer = rawBearer.replace(/^Bearer\s+/i, '').trim();
         trackSecret(rawBearer);
         trackSecret(bearer);
         if (!bearer) {
-          setBanner(provStatusEl, 'Nhập PROVISION_ACCESS_TOKEN để gọi claim WiFi từ Gateway.', 'warn');
+          setProvAuthStatus('Nhập PROVISION_ACCESS_TOKEN trước khi đăng nhập phiên.', 'warn');
           return false;
         }
         if (!/^[\x21-\x7E]+$/.test(bearer)) {
+          setProvAuthStatus('Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return false;
+        }
+        if (btnProvLogin) btnProvLogin.disabled = true;
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'mrbit-web' },
+            body: JSON.stringify({ token: bearer, scope: 'provision' })
+          });
+          const data = await res.json().catch(function () { return {}; });
+          if (res.status === 429) {
+            const secs = Number(data.retryAfterSeconds) || 0;
+            setProvAuthStatus(secs > 0 ? ('Quá nhiều lần đăng nhập. Thử lại sau ' + secs + ' giây.') : 'Quá nhiều lần đăng nhập. Thử lại sau.', 'warn');
+            return false;
+          }
+          if (res.status === 401) {
+            setProvAuthStatus('Token xác thực (PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN) không hợp lệ.', 'warn');
+            return false;
+          }
+          if (!res.ok) {
+            setProvAuthStatus(data.error || ('Đăng nhập thất bại HTTP ' + res.status), 'err');
+            return false;
+          }
+          if (provClaimTokenEl) provClaimTokenEl.value = '';
+          applyClaimSession({ authenticated: true, scope: data.scope, expiresAt: data.expiresAt, expired: false, sessionConfigured: true });
+          appendLog('[auth] Đã tạo phiên HttpOnly (' + data.scope + '), đã xóa token khỏi ô nhập.');
+          return true;
+        } catch (err) {
+          setProvAuthStatus('Không thể đăng nhập phiên: ' + redactLogText(err.message), 'err');
+          return false;
+        } finally {
+          if (btnProvLogin) btnProvLogin.disabled = false;
+        }
+      }
+
+      async function logoutClaimSession() {
+        if (btnProvLogout) btnProvLogout.disabled = true;
+        try {
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'mrbit-web' }
+          });
+        } catch (_) {
+          // Ignore network error; clear local UI state.
+        } finally {
+          if (btnProvLogout) btnProvLogout.disabled = false;
+        }
+        clearClaimExpiryTimer();
+        claimSession = Object.assign({}, claimSession, { authenticated: false, scope: null, expiresAt: null, expired: false });
+        if (btnProvLogout) btnProvLogout.hidden = true;
+        if (provClaimTokenEl) provClaimTokenEl.value = '';
+        setProvAuthStatus('Đã đăng xuất khỏi phiên.', '');
+      }
+
+      async function fillWifiFromGatewayClaim() {
+        syncLiveSecrets();
+        const rawBearer = String((provClaimTokenEl && provClaimTokenEl.value) || '').trim();
+        const bearer = rawBearer.replace(/^Bearer\s+/i, '').trim();
+        if (rawBearer) trackSecret(rawBearer);
+        if (bearer) trackSecret(bearer);
+        if (!bearer && !claimSession.authenticated) {
+          setBanner(provStatusEl, 'Nhập PROVISION_ACCESS_TOKEN (hoặc bấm "Đăng nhập phiên") để gọi claim WiFi từ Gateway.', 'warn');
+          return false;
+        }
+        if (bearer && !/^[\x21-\x7E]+$/.test(bearer)) {
           setBanner(provStatusEl, 'Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
           return false;
         }
@@ -1524,18 +1672,27 @@
         try {
           const headers = {
             'Content-Type': 'application/json',
-            Authorization: 'Bearer ' + bearer
+            'X-Requested-With': 'mrbit-web'
           };
+          if (bearer) headers.Authorization = 'Bearer ' + bearer;
           const claimRes = await fetch('/api/provision/claim', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: headers,
             body: JSON.stringify({ deviceClass: 'iot', iot: { model: 'ES3C28P' } })
           });
           const claimData = await claimRes.json().catch(function () { return {}; });
           if (claimRes.status === 401) {
+            if (claimData.code === 'session_expired') {
+              handleClaimSessionExpired();
+              throw new Error('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.');
+            }
             throw new Error(claimData.code === 'auth_not_configured'
               ? 'Gateway chưa cấu hình PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN.'
               : 'Token xác thực (PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN) không hợp lệ hoặc thiếu.');
+          }
+          if (claimRes.status === 429) {
+            throw new Error('Quá nhiều yêu cầu claim. Vui lòng thử lại sau.');
           }
           if (!claimRes.ok || !claimData.claimCode) {
             throw new Error(claimData.error || ('Claim HTTP ' + claimRes.status));
@@ -1544,14 +1701,22 @@
 
           const profRes = await fetch('/api/provision/profile', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: Object.assign({}, headers, { 'X-Claim-Token': claimData.claimCode }),
             body: JSON.stringify({ claim: claimData.claimCode })
           });
           const profData = await profRes.json().catch(function () { return {}; });
           if (profRes.status === 401) {
+            if (profData.code === 'session_expired') {
+              handleClaimSessionExpired();
+              throw new Error('Phiên đăng nhập đã hết hạn khi tải gói WiFi. Vui lòng đăng nhập lại.');
+            }
             throw new Error(profData.code === 'auth_not_configured'
               ? 'Gateway chưa cấu hình PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN.'
               : 'Token xác thực (PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN) không hợp lệ khi tải gói WiFi.');
+          }
+          if (profRes.status === 429) {
+            throw new Error('Quá nhiều yêu cầu claim. Vui lòng thử lại sau.');
           }
           if (!profRes.ok) {
             throw new Error(profData.error || ('Profile HTTP ' + profRes.status));
@@ -1701,6 +1866,16 @@
           setBanner(provStatusEl, 'Đã xóa trắng mật khẩu WiFi và DEVICE_TOKEN khỏi trang.', 'ok');
         });
       }
+      if (btnProvLogin) {
+        btnProvLogin.addEventListener('click', function () {
+          loginClaimSession();
+        });
+      }
+      if (btnProvLogout) {
+        btnProvLogout.addEventListener('click', function () {
+          logoutClaimSession();
+        });
+      }
       if (btnProvClaimFill) {
         btnProvClaimFill.addEventListener('click', function () {
           fillWifiFromGatewayClaim();
@@ -1759,6 +1934,7 @@
       }
 
       window.addEventListener('pagehide', function () {
+        clearClaimExpiryTimer();
         wipeSecretInputs('');
         disconnectSerial(true);
       });
@@ -1791,6 +1967,7 @@
       });
 
       updateSerialButtons();
+      refreshClaimSession();
       loadFirmwareMetadata();
     })();
   </script>

@@ -498,12 +498,15 @@
         </div>
       </div>
       <div id="device-caps" class="meta"></div>
-      <div class="label" style="margin-top: 14px;">Token xác thực (dịch, hội thoại, nạp — không lưu)</div>
+      <div class="label" style="margin-top: 14px;">Phiên xác thực (dịch, hội thoại, nạp — cookie HttpOnly ngắn hạn)</div>
       <div class="fallback-row">
         <input id="provision-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN">
+        <button id="btn-auth-login" class="btn-secondary" type="button">Đăng nhập</button>
+        <button id="btn-auth-logout" class="btn-secondary" type="button" hidden>Đăng xuất</button>
         <button id="btn-detect" class="btn-secondary" type="button">Nhận diện lại</button>
       </div>
-      <div class="hint">Token chỉ giữ trong bộ nhớ trang, không lưu localStorage; bí mật WiFi/APN/eSIM chỉ trả sau khi xác thực và claim hợp lệ.</div>
+      <div id="auth-session-status" class="status-bar" style="margin-top: 8px;" role="status" aria-live="polite">Chưa đăng nhập phiên.</div>
+      <div class="hint">Sau khi bấm "Đăng nhập", server cấp cookie HttpOnly ngắn hạn (mặc định 20 phút) và xóa trắng token khỏi ô nhập ngay lập tức; không lưu localStorage/sessionStorage/cookie đọc được bằng JS. Bí mật WiFi/APN/eSIM chỉ trả sau khi xác thực và claim hợp lệ.</div>
       <button id="btn-claim" class="btn-secondary" type="button" style="margin-top: 10px; width: 100%;">Nhận mã claim &amp; tải gói nạp</button>
       <div id="provision-status" class="status-bar" style="margin-top: 10px;">Chưa tải trạng thái nạp.</div>
       <div id="provision-output"></div>
@@ -658,6 +661,7 @@
         try {
           const res = await fetch('/translate', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             signal: controller?.signal,
             body: JSON.stringify({ text: clean, source: source, target: target })
@@ -665,7 +669,16 @@
           const data = await readJsonSafe(res);
           if (requestId !== quickRequestId) return;
           if (res.status === 401) {
-            setStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dịch. Nhập ở mục "Token xác thực" bên dưới rồi thử lại.'), 'warn');
+            if (data && data.code === 'session_expired') handleSessionExpired();
+            setStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dịch. Nhập token rồi bấm "Đăng nhập" ở mục "Phiên xác thực" bên dưới.'), 'warn');
+            return;
+          }
+          if (res.status === 403 && (data.code === 'insufficient_scope' || data.code === 'csrf_denied')) {
+            setStatus(data.error || 'Phiên hiện tại không có quyền dịch.', 'warn');
+            return;
+          }
+          if (res.status === 429) {
+            setStatus(formatRateLimitError(res, data), 'warn');
             return;
           }
           if (!res.ok) {
@@ -819,10 +832,80 @@
       const deviceModelEl = document.getElementById('device-model');
       const deviceCapsEl = document.getElementById('device-caps');
       const provisionTokenEl = document.getElementById('provision-token');
+      const btnAuthLogin = document.getElementById('btn-auth-login');
+      const btnAuthLogout = document.getElementById('btn-auth-logout');
+      const authSessionStatusEl = document.getElementById('auth-session-status');
       const btnDetect = document.getElementById('btn-detect');
       const btnClaim = document.getElementById('btn-claim');
       const provisionStatusEl = document.getElementById('provision-status');
       const provisionOutputEl = document.getElementById('provision-output');
+
+      let authSession = { authenticated: false, scope: null, expiresAt: null, expired: false, sessionConfigured: true };
+      let sessionExpiryTimer = null;
+
+      function clearSessionExpiryTimer() {
+        if (sessionExpiryTimer) {
+          clearTimeout(sessionExpiryTimer);
+          sessionExpiryTimer = null;
+        }
+      }
+
+      function setAuthSessionStatus(message, level) {
+        if (!authSessionStatusEl) return;
+        authSessionStatusEl.textContent = message;
+        authSessionStatusEl.className = 'status-bar' + (level ? ' ' + level : '');
+      }
+
+      function formatExpiryTime(iso) {
+        try {
+          const dt = new Date(iso);
+          if (!Number.isFinite(dt.getTime())) return iso || '';
+          return dt.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        } catch (_) {
+          return iso || '';
+        }
+      }
+
+      function handleSessionExpired() {
+        clearSessionExpiryTimer();
+        authSession = Object.assign({}, authSession, { authenticated: false, scope: null, expiresAt: null, expired: true });
+        if (btnAuthLogout) btnAuthLogout.hidden = true;
+        setAuthSessionStatus('Phiên đăng nhập đã hết hạn. Vui lòng nhập token và bấm "Đăng nhập" lại.', 'warn');
+        invalidateProvision();
+        resetQuick();
+        stopConversation(false);
+      }
+
+      function applySessionState(info) {
+        clearSessionExpiryTimer();
+        const authenticated = Boolean(info && info.authenticated);
+        authSession = {
+          authenticated: authenticated,
+          scope: authenticated ? info.scope : null,
+          expiresAt: authenticated ? info.expiresAt : null,
+          expired: Boolean(info && info.expired),
+          sessionConfigured: info && info.sessionConfigured !== undefined ? Boolean(info.sessionConfigured) : true
+        };
+        if (btnAuthLogout) btnAuthLogout.hidden = !authenticated;
+        if (authenticated && authSession.expiresAt) {
+          const label = authSession.scope === 'translate' ? 'dịch + nạp' : (authSession.scope || 'phiên');
+          setAuthSessionStatus('Đã đăng nhập phiên (' + label + ') — hết hạn lúc ' + formatExpiryTime(authSession.expiresAt) + '.', 'ok');
+          const remainMs = Date.parse(authSession.expiresAt) - Date.now();
+          if (Number.isFinite(remainMs) && remainMs > 0) {
+            sessionExpiryTimer = setTimeout(handleSessionExpired, Math.min(remainMs, 2147483000));
+          } else if (Number.isFinite(remainMs)) {
+            handleSessionExpired();
+          }
+          return;
+        }
+        if (authSession.expired) {
+          setAuthSessionStatus('Phiên đăng nhập đã hết hạn. Vui lòng nhập token và bấm "Đăng nhập" lại.', 'warn');
+        } else if (!authSession.sessionConfigured) {
+          setAuthSessionStatus('Server chưa cấu hình AUTH_SESSION_SECRET cho phiên đăng nhập.', 'warn');
+        } else {
+          setAuthSessionStatus('Chưa đăng nhập phiên.', '');
+        }
+      }
 
       function readAccessToken() {
         const raw = provisionTokenEl ? String(provisionTokenEl.value || '').trim() : '';
@@ -832,18 +915,120 @@
         return { token: token, valid: true };
       }
 
+      function formatRateLimitError(res, data) {
+        const hdr = res && res.headers && typeof res.headers.get === 'function' ? res.headers.get('Retry-After') : '';
+        const secs = (data && Number.isFinite(data.retryAfterSeconds)) ? data.retryAfterSeconds : (Number(hdr) || 0);
+        return secs > 0
+          ? 'Quá nhiều yêu cầu. Vui lòng thử lại sau ' + secs + ' giây.'
+          : 'Quá nhiều yêu cầu. Vui lòng thử lại sau.';
+      }
+
       function formatAuthError(data, scopeLabel, retryHint) {
+        if (data && data.code === 'session_expired') {
+          return 'Phiên đăng nhập đã hết hạn. Vui lòng nhập token (' + scopeLabel + ') và bấm "Đăng nhập" lại.';
+        }
         if (data && data.code === 'auth_not_configured') {
           return 'Gateway chưa cấu hình token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN).';
+        }
+        if (data && data.code === 'session_not_configured') {
+          return 'Server chưa cấu hình AUTH_SESSION_SECRET cho đăng nhập phiên.';
         }
         return 'Cần token xác thực (' + scopeLabel + ') hợp lệ để ' + retryHint;
       }
 
       function authHeaders(extra) {
-        const headers = Object.assign({}, extra || {});
+        const headers = Object.assign({ 'X-Requested-With': 'mrbit-web' }, extra || {});
         const parsed = readAccessToken();
         if (parsed.valid && parsed.token) headers.Authorization = 'Bearer ' + parsed.token;
         return headers;
+      }
+
+      async function refreshAuthSession() {
+        try {
+          const res = await fetch('/api/auth/session', {
+            method: 'GET',
+            credentials: 'same-origin'
+          });
+          if (!res || !res.ok) return;
+          const data = await readJsonSafe(res);
+          if (data && typeof data === 'object') applySessionState(data);
+        } catch (_) {
+          // Ignore status refresh failure on offline load or minimal harnesses.
+        }
+      }
+
+      async function handleAuthLogin() {
+        const parsed = readAccessToken();
+        if (!parsed.valid) {
+          setAuthSessionStatus('Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return;
+        }
+        if (!parsed.token) {
+          setAuthSessionStatus('Nhập token xác thực trước khi bấm "Đăng nhập".', 'warn');
+          return;
+        }
+        if (btnAuthLogin) btnAuthLogin.disabled = true;
+        setAuthSessionStatus('Đang xác thực và tạo phiên HttpOnly...', '');
+        try {
+          const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'mrbit-web'
+            },
+            body: JSON.stringify({ token: parsed.token, scope: 'auto' })
+          });
+          const data = await readJsonSafe(res);
+          if (res.status === 429) {
+            setAuthSessionStatus(formatRateLimitError(res, data), 'warn');
+            return;
+          }
+          if (res.status === 401) {
+            setAuthSessionStatus('Token xác thực không hợp lệ. Kiểm tra lại và thử lại.', 'warn');
+            return;
+          }
+          if (!res.ok) {
+            setAuthSessionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'đăng nhập phiên.'), 'err');
+            return;
+          }
+          if (provisionTokenEl) provisionTokenEl.value = '';
+          applySessionState({
+            authenticated: true,
+            scope: data.scope,
+            expiresAt: data.expiresAt,
+            expired: false,
+            sessionConfigured: true
+          });
+          handleDetect();
+        } catch (err) {
+          setAuthSessionStatus('Không thể kết nối đăng nhập phiên: ' + err.message, 'err');
+        } finally {
+          if (btnAuthLogin) btnAuthLogin.disabled = false;
+        }
+      }
+
+      async function handleAuthLogout() {
+        if (btnAuthLogout) btnAuthLogout.disabled = true;
+        try {
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'mrbit-web' }
+          });
+        } catch (_) {
+          // Still clear local UI state on network error.
+        } finally {
+          if (btnAuthLogout) btnAuthLogout.disabled = false;
+        }
+        clearSessionExpiryTimer();
+        authSession = Object.assign({}, authSession, { authenticated: false, scope: null, expiresAt: null, expired: false });
+        if (btnAuthLogout) btnAuthLogout.hidden = true;
+        if (provisionTokenEl) provisionTokenEl.value = '';
+        invalidateProvision();
+        resetQuick();
+        stopConversation(false);
+        setAuthSessionStatus('Đã đăng xuất khỏi phiên.', '');
       }
 
       function setProvisionStatus(message, level) {
@@ -1114,13 +1299,19 @@
         try {
           const res = await fetch('/api/device/detect', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(collectDevicePayload())
           });
           const data = await readJsonSafe(res);
           if (requestId !== provisionRequestId) return;
           if (res.status === 401) {
-            setProvisionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'nhận diện. Nhập token rồi bấm "Nhận diện lại".'), 'warn');
+            if (data && data.code === 'session_expired') handleSessionExpired();
+            setProvisionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'nhận diện. Đăng nhập phiên rồi bấm "Nhận diện lại".'), 'warn');
+            return;
+          }
+          if (res.status === 429) {
+            setProvisionStatus(formatRateLimitError(res, data), 'warn');
             return;
           }
           if (!res.ok) {
@@ -1149,13 +1340,19 @@
         try {
           const claimRes = await fetch('/api/provision/claim', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(collectDevicePayload())
           });
           const claimData = await readJsonSafe(claimRes);
           if (requestId !== provisionRequestId) return;
           if (claimRes.status === 401) {
-            setProvisionStatus(formatAuthError(claimData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'cấp claim. Kiểm tra token rồi thử lại. Không có bí mật nào được trả.'), 'warn');
+            if (claimData && claimData.code === 'session_expired') handleSessionExpired();
+            setProvisionStatus(formatAuthError(claimData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'cấp claim. Kiểm tra token hoặc đăng nhập lại. Không có bí mật nào được trả.'), 'warn');
+            return;
+          }
+          if (claimRes.status === 429) {
+            setProvisionStatus(formatRateLimitError(claimRes, claimData), 'warn');
             return;
           }
           if (!claimRes.ok) {
@@ -1168,13 +1365,19 @@
           }
           const profileRes = await fetch('/api/provision/profile', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: authHeaders({ 'Content-Type': 'application/json', 'X-Claim-Token': claimData.claimCode }),
             body: JSON.stringify({ claim: claimData.claimCode })
           });
           const profileData = await readJsonSafe(profileRes);
           if (requestId !== provisionRequestId) return;
           if (profileRes.status === 401) {
-            setProvisionStatus(formatAuthError(profileData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'tải gói nạp. Kiểm tra token rồi thử lại.'), 'warn');
+            if (profileData && profileData.code === 'session_expired') handleSessionExpired();
+            setProvisionStatus(formatAuthError(profileData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'tải gói nạp. Kiểm tra token hoặc đăng nhập lại.'), 'warn');
+            return;
+          }
+          if (profileRes.status === 429) {
+            setProvisionStatus(formatRateLimitError(profileRes, profileData), 'warn');
             return;
           }
           if (!profileRes.ok) {
@@ -1920,6 +2123,7 @@
         try {
           const res = await fetch('/api/conversation/turn', {
             method: 'POST',
+            credentials: 'same-origin',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(payload),
             signal: request ? request.signal : undefined
@@ -1936,7 +2140,18 @@
           }
           if (res.status === 401) {
             stopConversation(false);
-            setConvStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dùng hội thoại. Nhập ở mục "Token xác thực" bên dưới rồi thử lại.'), 'warn');
+            if (data && data.code === 'session_expired') handleSessionExpired();
+            setConvStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dùng hội thoại. Đăng nhập ở mục "Phiên xác thực" bên dưới rồi thử lại.'), 'warn');
+            return;
+          }
+          if (res.status === 403 && (data.code === 'insufficient_scope' || data.code === 'csrf_denied')) {
+            stopConversation(false);
+            setConvStatus(data.error || 'Phiên hiện tại không có quyền dùng hội thoại.', 'warn');
+            return;
+          }
+          if (res.status === 429) {
+            stopConversation(false);
+            setConvStatus(formatRateLimitError(res, data), 'warn');
             return;
           }
           if (!res.ok) {
@@ -2051,6 +2266,8 @@
       });
       updateConvMicButton();
 
+      if (btnAuthLogin) btnAuthLogin.addEventListener('click', handleAuthLogin);
+      if (btnAuthLogout) btnAuthLogout.addEventListener('click', handleAuthLogout);
       if (btnDetect) btnDetect.addEventListener('click', handleDetect);
       if (btnClaim) btnClaim.addEventListener('click', handleClaim);
       if (provisionTokenEl) {
@@ -2064,9 +2281,11 @@
       if (typeof window.addEventListener === 'function') {
         window.addEventListener('pagehide', function () {
           if (provisionTokenEl) provisionTokenEl.value = '';
+          clearSessionExpiryTimer();
           invalidateProvision();
         });
       }
+      refreshAuthSession();
       handleDetect();
     })();
   </script>
