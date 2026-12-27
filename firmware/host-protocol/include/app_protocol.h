@@ -25,7 +25,8 @@ typedef struct {
   void (*state)(void *ctx, app_state_t state);
 } app_callbacks_t;
 
-#define APP_TEXT_MAX 768
+/* 2048 byte: đủ cho 2000 ký tự ASCII + null terminator mà vẫn an toàn trên stack MCU. */
+#define APP_TEXT_MAX 2048
 
 typedef struct {
   app_state_t state;

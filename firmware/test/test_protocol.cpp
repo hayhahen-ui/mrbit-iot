@@ -3,6 +3,7 @@
 #include <cstring>
 #include <string>
 
+#include "config.h"
 #include "protocol.h"
 #include "ws_protocol.h"
 
@@ -188,6 +189,8 @@ int main() {
       return turn.receive(std::string(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":)") +
                           frames + R"(,"turn_timeout_ms":)" + deadline + R"(,"audio_params":)" + valid);
     };
+    CHECK(cfg::kGatewayMaxAudioFrames == 3000);
+    CHECK(cfg::kGatewayTurnTimeoutMaxMs == 29500);
     CHECK(limits("3000", "25000") == Event::Hello);
     CHECK(turn.maxFrames == 3000 && turn.deadlineMs == 25000);
     CHECK(!turn.start(false, "ko").empty());

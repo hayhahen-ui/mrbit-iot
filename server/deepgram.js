@@ -1,6 +1,23 @@
 'use strict';
 
 const WebSocket = require('ws');
+const {
+  AUDIO,
+  FRAME_BYTES,
+  PCM_BYTES_PER_SEC,
+  WS_MAX_AUDIO_SECONDS_MAX,
+  SPEECH_TIMEOUT_MS_MIN,
+  SPEECH_TIMEOUT_MS_DEFAULT,
+  DEEPGRAM_KEEPALIVE_MS_MIN,
+  DEEPGRAM_KEEPALIVE_MS_DEFAULT,
+  DEEPGRAM_KEEPALIVE_MS_MAX,
+  DEEPGRAM_MAX_BUFFERED_BYTES_DEFAULT,
+  DEEPGRAM_MAX_REPLAY_BYTES_MAX,
+  DEEPGRAM_MAX_RESULT_BYTES,
+  DURATION_EPS_SEC,
+  validateAudioDuration,
+  finalTailToleranceSec
+} = require('./limits');
 
 function validateApiKey(raw) {
   if (typeof raw !== 'string') return null;
@@ -11,16 +28,74 @@ function validateApiKey(raw) {
   return trimmed;
 }
 
+const HAN_CHAR_RE = /\p{Script=Han}/u;
+const TOKEN_RE = /\p{Script=Han}|[^\s\p{Script=Han}]+/gu;
+const EDGE_PUNCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
+
+function tokenizeForOverlap(text) {
+  const tokens = [];
+  for (const match of text.matchAll(TOKEN_RE)) {
+    const raw = match[0];
+    const norm = raw.normalize('NFC').replace(EDGE_PUNCT_RE, '').toLowerCase();
+    if (!norm) continue;
+    tokens.push({ norm, end: match.index + raw.length });
+  }
+  return tokens;
+}
+
+// Merge two partially overlapping ASR segments only when the tail of `left`
+// matches the head of `right` on normalized word/CJK tokens. Returning null
+// keeps conflicting or unrelated partial overlaps rejected as ambiguous_final.
+function mergeOverlappingText(left, right) {
+  const leftTokens = tokenizeForOverlap(left);
+  const rightTokens = tokenizeForOverlap(right);
+  if (!leftTokens.length || !rightTokens.length) return null;
+  const maxOverlap = Math.min(leftTokens.length, rightTokens.length);
+  for (let k = maxOverlap; k >= 1; k--) {
+    let match = true;
+    for (let i = 0; i < k; i++) {
+      if (leftTokens[leftTokens.length - k + i].norm !== rightTokens[i].norm) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      const tail = right.slice(rightTokens[k - 1].end);
+      return left + tail;
+    }
+  }
+  // Fallback guard for non-whitespace CJK strings if tokenization somehow saw
+  // a single combined run containing Han characters.
+  if (HAN_CHAR_RE.test(left) && HAN_CHAR_RE.test(right)) {
+    const lChars = Array.from(left.normalize('NFC'));
+    const rChars = Array.from(right.normalize('NFC'));
+    const maxChars = Math.min(lChars.length, rChars.length);
+    for (let k = maxChars; k >= 1; k--) {
+      let match = true;
+      for (let i = 0; i < k; i++) {
+        if (lChars[lChars.length - k + i] !== rChars[i]) {
+          match = false;
+          break;
+        }
+      }
+      if (match && HAN_CHAR_RE.test(rChars[k - 1])) {
+        return left + rChars.slice(k).join('');
+      }
+    }
+  }
+  return null;
+}
+
 // One streaming session per PTT turn, with KeepAlive, bounded backpressure,
 // single mid-turn reconnect with PCM replay, and strict Metadata/duration verification.
 function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) {
   const cleanKey = validateApiKey(key);
-  const safeTimeout = Math.max(50, Math.floor(Number(timeout) || 20000));
-  const keepAliveMs = Math.min(8000, Math.max(25, Math.floor(Number(options.keepAliveMs) || 4000)));
-  const maxBufferedBytes = Math.max(640, Math.floor(Number(options.maxBufferedBytes) || 512 * 1024));
-  const maxReplayBytes = Math.min(60 * 32000, Math.max(640,
-    Math.floor(Number(options.maxReplayBytes) || 60 * 32000)));
-  const maxChunks = Math.ceil(maxReplayBytes / 640);
+  const safeTimeout = Math.max(SPEECH_TIMEOUT_MS_MIN, Math.floor(Number(timeout) || SPEECH_TIMEOUT_MS_DEFAULT));
+  const keepAliveMs = Math.min(DEEPGRAM_KEEPALIVE_MS_MAX, Math.max(DEEPGRAM_KEEPALIVE_MS_MIN, Math.floor(Number(options.keepAliveMs) || DEEPGRAM_KEEPALIVE_MS_DEFAULT)));
+  const maxBufferedBytes = Math.max(FRAME_BYTES, Math.floor(Number(options.maxBufferedBytes) || DEEPGRAM_MAX_BUFFERED_BYTES_DEFAULT));
+  const maxReplayBytes = Math.min(DEEPGRAM_MAX_REPLAY_BYTES_MAX, Math.max(FRAME_BYTES,
+    Math.floor(Number(options.maxReplayBytes) || DEEPGRAM_MAX_REPLAY_BYTES_MAX)));
+  const maxChunks = Math.ceil(maxReplayBytes / FRAME_BYTES);
   const maxReconnects = Number.isInteger(options.maxReconnects) ? Math.max(0, options.maxReconnects) : 1;
   const reconnectBaseMs = Math.max(0, Math.floor(Number(options.reconnectBaseMs) || 0));
   let reconnectTimer = null;
@@ -84,7 +159,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
   let timer = setTimeout(() => {
     noReconnect = true;
     fail('stream_timeout');
-  }, safeTimeout + 60000);
+  }, safeTimeout + WS_MAX_AUDIO_SECONDS_MAX * 1000);
   timer.unref?.();
 
   function clearKeepAlive() {
@@ -220,8 +295,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
     // (e.g. 0.1 + 0.2 and 0.3) cannot create a spurious overlap.
     const timed = Number.isFinite(msg.start) && msg.start >= 0 &&
       Number.isFinite(msg.duration) && msg.duration >= 0;
-    const start = timed ? Math.round(msg.start * 16000) : null;
-    const end = timed ? Math.max(start + 1, Math.round((msg.start + msg.duration) * 16000)) : null;
+    const start = timed ? Math.round(msg.start * AUDIO.sample_rate) : null;
+    const end = timed ? Math.max(start + 1, Math.round((msg.start + msg.duration) * AUDIO.sample_rate)) : null;
     if (timed) {
       if (!Number.isSafeInteger(end)) return fail('ambiguous_final');
       // An empty, timed final can acknowledge silence without replacing speech.
@@ -229,25 +304,62 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
     }
     if (!text) return;
     let insert = finals.length;
+    let nextText = text;
+    let nextStart = start;
+    let nextEnd = end;
+    const removeIndices = [];
     if (timed) {
-      // A cumulative revision supersedes *every* range it contains. Keep its
-      // first arrival position if untimed segments prevent a chronological sort.
-      for (let i = finals.length - 1; i >= 0; --i) {
+      let leftIdx = -1;
+      let rightIdx = -1;
+      for (let i = 0; i < finals.length; i++) {
         const old = finals[i];
         if (old.start === null || end <= old.start || start >= old.end) continue;
         if (old.start <= start && old.end >= end) {
           if (old.start === start && old.end === end && old.text !== text) return fail('ambiguous_final');
           return; // duplicate or late subset of a longer final
         }
-        if (start > old.start || end < old.end) return fail('ambiguous_final');
-        finalBytes -= Buffer.byteLength(old.text);
-        finals.splice(i, 1);
-        insert = i;
+        if (start <= old.start && end >= old.end) {
+          // A cumulative revision supersedes *every* range it contains.
+          removeIndices.push(i);
+        } else if (old.start < start && old.end < end) {
+          leftIdx = i;
+        } else if (old.start > start && old.end > end) {
+          rightIdx = i;
+        } else {
+          return fail('ambiguous_final');
+        }
+      }
+      if (leftIdx !== -1) {
+        const left = finals[leftIdx];
+        const merged = mergeOverlappingText(left.text, nextText);
+        if (merged === null) return fail('ambiguous_final');
+        nextText = merged;
+        nextStart = left.start;
+        removeIndices.push(leftIdx);
+      }
+      if (rightIdx !== -1) {
+        const right = finals[rightIdx];
+        const merged = mergeOverlappingText(nextText, right.text);
+        if (merged === null) return fail('ambiguous_final');
+        nextText = merged;
+        nextEnd = right.end;
+        removeIndices.push(rightIdx);
       }
     }
-    finalBytes += Buffer.byteLength(text);
-    if (finals.length >= maxChunks || finalBytes > 64 * 1024) return fail('result_limit');
-    finals.splice(insert, 0, { start, end, text });
+    let removedBytes = 0;
+    for (const idx of removeIndices) {
+      removedBytes += Buffer.byteLength(finals[idx].text);
+      if (idx < insert) insert = idx;
+    }
+    const nextFinalBytes = finalBytes - removedBytes + Buffer.byteLength(nextText);
+    const nextCount = finals.length - removeIndices.length;
+    if (nextCount >= maxChunks || nextFinalBytes > DEEPGRAM_MAX_RESULT_BYTES) return fail('result_limit');
+    if (removeIndices.length) {
+      removeIndices.sort((a, b) => b - a);
+      for (const idx of removeIndices) finals.splice(idx, 1);
+    }
+    finalBytes = nextFinalBytes;
+    finals.splice(insert, 0, { start: nextStart, end: nextEnd, text: nextText });
   }
 
   function connectSocket() {
@@ -335,19 +447,20 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
         if (!stopping || !closeSent) return;
         if (!Number.isFinite(msg.duration)) return fail('missing_metadata');
         // Only Metadata measures audio received. Even a one-frame loss fails.
-        const expectedSec = socketSentBytes / 32000;
-        if (expectedSec > 0 && (msg.duration <= 0 || Math.abs(msg.duration - expectedSec) > 0.005)) {
-          return fail('duration_short', { expectedSec, actualSec: msg.duration });
+        const expectedSec = socketSentBytes / PCM_BYTES_PER_SEC;
+        const durCheck = validateAudioDuration(expectedSec, msg.duration);
+        if (!durCheck.ok) {
+          return fail(durCheck.reason, { expectedSec, actualSec: msg.duration, toleranceSec: durCheck.toleranceSec });
         }
         if (finals.length && finals.every(part => part.start !== null)) {
           finals.sort((a, b) => a.start - b.start);
           // Speech can end before PCM. Allow one trailing frame plus clock
           // rounding, capped proportionally for very short clips. Mixed timing
           // has no reliable endpoint, so preserve arrival order and skip this test.
-          const speechEnd = finalEnd / 16000;
-          const tailTolerance = 0.005 + Math.min(0.020, expectedSec * 0.1);
-          if (speechEnd + tailTolerance < expectedSec) {
-            return fail('incomplete_final', { expectedSec, speechEnd });
+          const speechEnd = finalEnd / AUDIO.sample_rate;
+          const tailTolerance = finalTailToleranceSec(expectedSec);
+          if (speechEnd + tailTolerance + DURATION_EPS_SEC < expectedSec) {
+            return fail('incomplete_final', { expectedSec, speechEnd, toleranceSec: tailTolerance });
           }
         }
         onSuccess?.();
@@ -435,7 +548,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
 }
 
 // Devin-compatible factory: breaker + backoff reconnect over Anti openDeepgram.
-function createDeepgram(Socket = WebSocket, keepAliveMs = 4000) {
+function createDeepgram(Socket = WebSocket, keepAliveMs = DEEPGRAM_KEEPALIVE_MS_DEFAULT) {
   let retryAt = 0;
   return {
     open(key, language, timeout) {

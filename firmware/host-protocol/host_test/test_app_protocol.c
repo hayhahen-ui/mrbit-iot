@@ -239,6 +239,31 @@ int main(void) {
   app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":500}", 121100);
   CHECK(a.max_turn_ms == 10000U);
 
+  /* Giới hạn cấu hình đồng bộ với gateway và ws_frame.h. */
+  CHECK(AUDIO_GATEWAY_MAX_FRAMES == 3000U);
+  CHECK(WS_TEXT_MAX == 32768);
+  CHECK(APP_TEXT_MAX == 2048);
+
+  /* session_turn_limit, session_renewal_failed, turn_capacity đều trả về IDLE và xóa active_turn_id. */
+  app_ptt(&a, 1, 130000);
+  CHECK(a.state == APP_STATE_LISTENING);
+  app_on_text(&a, "{\"type\":\"error\",\"code\":\"session_turn_limit\"}", 130100);
+  CHECK(a.state == APP_STATE_IDLE);
+  CHECK(a.active_turn_id[0] == '\0');
+
+  app_ptt(&a, 1, 131000);
+  CHECK(a.state == APP_STATE_LISTENING);
+  app_on_text(&a, "{\"type\":\"error\",\"code\":\"session_renewal_failed\"}", 131100);
+  CHECK(a.state == APP_STATE_IDLE);
+  CHECK(a.active_turn_id[0] == '\0');
+
+  app_ptt(&a, 1, 132000);
+  app_ptt(&a, 0, 132100);
+  CHECK(a.state == APP_STATE_AWAITING);
+  app_on_text(&a, "{\"type\":\"error\",\"code\":\"turn_capacity\"}", 132200);
+  CHECK(a.state == APP_STATE_IDLE);
+  CHECK(a.active_turn_id[0] == '\0');
+
   /* app_init với ngôn ngữ sai -> mặc định vi -> en. */
   reset();
   app_init(&a, &a.cb, "zz", "qq");

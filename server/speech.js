@@ -3,9 +3,14 @@
 const { languageInfo } = require('./languages');
 const { openDeepgram, validateApiKey } = require('./deepgram');
 const { createEdgeVoice, classifyEdgeError } = require('./edge');
-
-const AUDIO = Object.freeze({ format: 'pcm16', sample_rate: 16000, channels: 1, frame_duration: 20 });
-const FRAME_BYTES = (AUDIO.sample_rate * 2 * AUDIO.frame_duration) / 1000;
+const {
+  AUDIO,
+  FRAME_BYTES,
+  SPEECH_TIMEOUT_MS_MIN,
+  SPEECH_TIMEOUT_MS_DEFAULT,
+  SPEECH_TIMEOUT_MS_MAX,
+  DEEPGRAM_TIMEOUT_MS_DEFAULT
+} = require('./limits');
 const MAX_RESPONSE = 8 * 1024 * 1024;
 
 // AC-energy silence gate (Devin graft): DC offset / silence must not
@@ -201,7 +206,7 @@ function createSpeech({
 
   const keys = resolveKeys(env, onInvalidKey);
   const status = getSpeechStatus(env, { asr, tts });
-  const timeout = Math.floor(Math.min(90000, Math.max(50, Number(env.SPEECH_TIMEOUT_MS) || 20000)));
+  const timeout = Math.floor(Math.min(SPEECH_TIMEOUT_MS_MAX, Math.max(SPEECH_TIMEOUT_MS_MIN, Number(env.SPEECH_TIMEOUT_MS) || SPEECH_TIMEOUT_MS_DEFAULT)));
   const breaker = createDeepgramBreaker({ env, now, warn });
 
   function budgetLeft(deadlineAt) {
@@ -335,7 +340,7 @@ function createSpeech({
         ? Math.floor(dgBudget * 0.65)
         : dgBudget;
       const dgCap = Math.floor(Number(env.DEEPGRAM_TIMEOUT_MS) || 0);
-      finishMs = Math.min(finishMs, dgCap > 0 ? dgCap : 2500);
+      finishMs = Math.min(finishMs, dgCap > 0 ? dgCap : DEEPGRAM_TIMEOUT_MS_DEFAULT);
       const transcript = await stream.finish(signal, finishMs);
       if (transcript) return transcript;
       if (!keys.groqKey) {

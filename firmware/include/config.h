@@ -69,11 +69,19 @@ constexpr size_t kMicRingSamples = 4096;  // 256 ms dem mic -> WSS
 constexpr size_t kAmpRingSamples = 4096;  // 256 ms dem result -> loa
 
 // Dong bo hang so timeout / keepalive / gioi han ghi am voi Gateway /ws/audio:
-// - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), firmware gioi han PTT 30s (1500 frame)
-//   va tu cap theo max_frames trong goi hello cua server.
-// - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (<30s), firmware cho toi da 28s (<30s) roi gui abort.
-// - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 45s.
-constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 55s)
+// - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), toi da 60s (3000 frame);
+//   firmware gioi han PTT 30s (1500 frame) va tu cap theo max_frames trong goi hello cua server.
+// - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (toi da 29.5s < 30s), firmware cho toi da 28s (<30s) roi gui abort.
+// - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 30s.
+constexpr unsigned long kGatewayMaxAudioSeconds = 60;
+constexpr unsigned kGatewayMaxAudioFrames =
+    static_cast<unsigned>(kGatewayMaxAudioSeconds * (1000 / kFrameMs));  // 3000 frame
+constexpr unsigned long kGatewayTurnTimeoutDefaultMs = 25000;
+constexpr unsigned long kGatewayTurnTimeoutMaxMs = 29500;
+constexpr unsigned kMaxTurnsPerSession = 100;
+constexpr size_t kMaxTextChars = 2000;
+
+constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 55s/60s)
 constexpr size_t kDefaultMaxFrames = kMaxRecordMs / kFrameMs;  // 1500 frame
 constexpr unsigned long kRecordTailMs = 180;          // giu tail ~150-200ms sau khi nha PTT truoc khi xa DMA/framer
 constexpr unsigned long kHelloTimeoutMs = 8000;       // cho phan hoi hello sau HTTP 101
@@ -103,6 +111,10 @@ constexpr const char* kTargetLang = "ko";  // MVP Viet <-> Han; server chap nhan
 
 static_assert(kFrameSamples == 320, "PCM16 20ms @16kHz = 320 mau");
 static_assert(kFrameBytes == 640, "PCM16 20ms @16kHz = 640 byte");
+static_assert(kGatewayMaxAudioFrames == 3000, "gateway cap 60s @ 20ms = 3000 frame");
+static_assert(kDefaultMaxFrames <= kGatewayMaxAudioFrames, "PTT firmware khong vuot tran gateway");
+static_assert(kGatewayTurnTimeoutDefaultMs <= kGatewayTurnTimeoutMaxMs && kGatewayTurnTimeoutMaxMs < 30000,
+              "gateway turn deadline phai < 30s");
 static_assert((kMicRingSamples & (kMicRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert((kAmpRingSamples & (kAmpRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert(kRecordTailMs >= 150 && kRecordTailMs <= 200, "tail giu sau nha PTT phai 150..200ms");

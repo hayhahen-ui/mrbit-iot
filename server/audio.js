@@ -4,7 +4,38 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { crc32 } = require('node:zlib');
 const { createTurnReplay } = require('./turn-replay');
 const { randomUUID } = require('node:crypto');
-const { AUDIO, FRAME_BYTES, createSpeech, validateApiKey } = require('./speech');
+const {
+  AUDIO,
+  FRAME_BYTES,
+  MAX_TEXT_LENGTH,
+  WS_FRAMES_PER_SECOND,
+  WS_MAX_CONNECTIONS_DEFAULT,
+  WS_MAX_CONNECTIONS_MAX,
+  WS_MAX_AUDIO_SECONDS_MIN,
+  WS_MAX_AUDIO_SECONDS_DEFAULT,
+  WS_MAX_AUDIO_SECONDS_MAX,
+  WS_PCM_IDLE_MS_MIN,
+  WS_PCM_IDLE_MS_DEFAULT,
+  WS_PCM_IDLE_MS_MAX,
+  WS_MAX_FRAME_BYTES_DEFAULT,
+  WS_MAX_FRAME_BYTES_MAX,
+  WS_HEARTBEAT_MS_MIN,
+  WS_HEARTBEAT_MS_DEFAULT,
+  WS_HEARTBEAT_MS_MAX,
+  WS_MAX_TURNS_PER_SESSION_MIN,
+  WS_MAX_TURNS_PER_SESSION_DEFAULT,
+  WS_MAX_TURNS_PER_SESSION_MAX,
+  WS_TURN_TIMEOUT_MS_MIN,
+  WS_TURN_TIMEOUT_MS_DEFAULT,
+  WS_TURN_TIMEOUT_MS_MAX,
+  WS_DRAIN_TIMEOUT_MS_MIN,
+  WS_DRAIN_TIMEOUT_MS_DEFAULT,
+  WS_DRAIN_TIMEOUT_MS_MAX,
+  WS_STRAY_PCM_DROP_MS_MIN,
+  WS_STRAY_PCM_DROP_MS_DEFAULT,
+  WS_STRAY_PCM_DROP_MS_MAX
+} = require('./limits');
+const { createSpeech, validateApiKey } = require('./speech');
 const { normalizeLanguage, languageInfo } = require('./languages');
 const { reject, upgrade } = require('./websocket');
 const { createTradeService } = require('./trade');
@@ -17,7 +48,7 @@ const validToken = tok =>
   !/[\r\n\t\0-\x1F\x7F]/.test(tok) &&
   !tok.includes(',') && tok.trim() !== 'CHANGE_ME' &&
   /^[\x21-\x7E]{8,256}$/.test(tok.trim());
-const textOK = text => typeof text === 'string' && text.trim() && text.length <= 2000;
+const textOK = text => typeof text === 'string' && text.trim() && text.length <= MAX_TEXT_LENGTH;
 
 function validAudioParams(ap) {
   return ap === undefined || (ap !== null && typeof ap === 'object' && !Array.isArray(ap) &&
@@ -87,7 +118,8 @@ function secureUpgrade(req, env) {
 }
 
 function createDeviceGateway(options) {
-  const { env, authorize, makeLimiter, clientKey, now, translate, takeTranslation } = options;
+  const { env, authorize, makeLimiter, clientKey, now, translate, takeTranslation, onSessionRenew } = options;
+  const log = typeof options.logger === 'function' ? options.logger : null;
   const replay = createTurnReplay({ now });
   const speech = createSpeech(options);
   const trade = createTradeService(options);
@@ -102,23 +134,25 @@ function createDeviceGateway(options) {
   const sessions = new Set();
   const pendingWrites = new Set();
 
-  const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
-  const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
-  const pcmIdleMs = Math.min(30000, Math.max(50, Math.floor(Number(env.WS_PCM_IDLE_MS) || 15000)));
-  const limit = Math.min(65536, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || 16384)));
-  const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
-  const maxTurns = Math.min(1000, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || 100)));
+  const maxConnections = Math.min(WS_MAX_CONNECTIONS_MAX, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || WS_MAX_CONNECTIONS_DEFAULT));
+  const seconds = Math.min(WS_MAX_AUDIO_SECONDS_MAX, Math.max(WS_MAX_AUDIO_SECONDS_MIN, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || WS_MAX_AUDIO_SECONDS_DEFAULT)));
+  const pcmIdleMs = Math.min(WS_PCM_IDLE_MS_MAX, Math.max(WS_PCM_IDLE_MS_MIN, Math.floor(Number(env.WS_PCM_IDLE_MS) || WS_PCM_IDLE_MS_DEFAULT)));
+  const limit = Math.min(WS_MAX_FRAME_BYTES_MAX, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || WS_MAX_FRAME_BYTES_DEFAULT)));
+  const heartbeatMs = Math.min(WS_HEARTBEAT_MS_MAX, Math.max(WS_HEARTBEAT_MS_MIN, Number(env.WS_HEARTBEAT_MS) || WS_HEARTBEAT_MS_DEFAULT));
+  const maxTurns = Math.min(WS_MAX_TURNS_PER_SESSION_MAX, Math.max(WS_MAX_TURNS_PER_SESSION_MIN, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || WS_MAX_TURNS_PER_SESSION_DEFAULT)));
   // Total per-turn processing deadline strictly < 30s (default 25s, hard ceiling 29.5s)
-  const turnTimeoutMs = Math.min(29500, Math.max(50, Math.floor(Number(env.WS_TURN_TIMEOUT_MS || env.WS_TURN_DEADLINE_MS) || 25000)));
-  const drainTimeoutMs = Math.min(29500, Math.max(20, Math.floor(Number(env.WS_DRAIN_TIMEOUT_MS) || 5000)));
+  const turnTimeoutMs = Math.min(WS_TURN_TIMEOUT_MS_MAX, Math.max(WS_TURN_TIMEOUT_MS_MIN, Math.floor(Number(env.WS_TURN_TIMEOUT_MS || env.WS_TURN_DEADLINE_MS) || WS_TURN_TIMEOUT_MS_DEFAULT)));
+  const drainTimeoutMs = Math.min(WS_DRAIN_TIMEOUT_MS_MAX, Math.max(WS_DRAIN_TIMEOUT_MS_MIN, Math.floor(Number(env.WS_DRAIN_TIMEOUT_MS) || WS_DRAIN_TIMEOUT_MS_DEFAULT)));
   const asrStageMs = Math.floor(Number(env.ASR_TIMEOUT_MS) || 0);
   const translateStageMs = Math.floor(Number(env.WS_TRANSLATE_MS) || 0);
   const ttsStageMs = Math.floor(Number(env.WS_TTS_MS) || 0);
-  const strayDropMs = Math.min(10000, Math.max(50, Math.floor(Number(env.WS_STRAY_PCM_DROP_MS) || 2000)));
+  const strayDropMs = Math.min(WS_STRAY_PCM_DROP_MS_MAX, Math.max(WS_STRAY_PCM_DROP_MS_MIN, Math.floor(Number(env.WS_STRAY_PCM_DROP_MS) || WS_STRAY_PCM_DROP_MS_DEFAULT)));
 
   let draining = false;
   let drainPromise = null;
   let turnSeq = 0; // server turn ids unique across sessions (Devin shutdown rows)
+  let sessionRenewals = 0;
+  let sessionRenewalFailures = 0;
 
   function trackWrite(promise) {
     const tracked = Promise.resolve(promise).finally(() => pendingWrites.delete(tracked));
@@ -300,12 +334,26 @@ function createDeviceGateway(options) {
       const usage = countAudio(frameCount, turnId);
       let text;
       try {
-        const asrDeadlineAt = asrStageMs > 0 ? Math.min(deadlineAt, performance.now() + asrStageMs) : deadlineAt;
+        const asrRemaining = Math.floor(deadlineAt - performance.now());
+        if (asrRemaining <= 25) {
+          const timeoutErr = new Error('turn_timeout');
+          timeoutErr.turnTimeout = true;
+          throw timeoutErr;
+        }
+        const effectiveAsrMs = asrStageMs > 0 ? Math.min(asrRemaining, asrStageMs) : asrRemaining;
+        const asrClampedToDeadline = asrStageMs > asrRemaining;
+        const asrDeadlineAt = performance.now() + effectiveAsrMs;
         const recognizePromise = asrStageMs > 0
-          ? stage(signal, asrStageMs, speech.status.asrProvider === 'groq' ? 'groq' : 'asr',
+          ? stage(signal, effectiveAsrMs, speech.status.asrProvider === 'groq' ? 'groq' : 'asr',
               (child) => speech.recognize(pcm, source, child, live, { deadlineAt, asrDeadlineAt }))
               .catch((err) => {
-                if (err?.message === 'groq_timeout' || err?.message === 'asr_timeout') err.stageCode = err.message;
+                if (err?.message === 'groq_timeout' || err?.message === 'asr_timeout') {
+                  if (asrClampedToDeadline || performance.now() >= deadlineAt) {
+                    err.turnTimeout = true;
+                  } else {
+                    err.stageCode = err.message;
+                  }
+                }
                 throw err;
               })
           : speech.recognize(pcm, source, signal, live, { deadlineAt });
@@ -319,7 +367,7 @@ function createDeviceGateway(options) {
         throw err;
       }
       if (!isCurrent()) return;
-      if (text.length > 2000) return error(ws, 'transcript_too_long', turnMeta);
+      if (text.length > MAX_TEXT_LENGTH) return error(ws, 'transcript_too_long', turnMeta);
       send(ws, { type: 'stt', text, source, locale: languageInfo(source).locale, ...turnMeta });
       const state = (st, extra) => send(ws, { type: 'tts', state: st, ...turnMeta, ...extra });
       if (!text) return state('skipped', { reason: 'empty_transcript' });
@@ -331,6 +379,7 @@ function createDeviceGateway(options) {
         throw err;
       }
 
+      const transClampedToDeadline = translateStageMs > transRemaining;
       let result;
       try {
         result = await stage(signal, translateStageMs > 0 ? Math.min(transRemaining, translateStageMs) : transRemaining, 'translation', (child) => translate({
@@ -342,10 +391,15 @@ function createDeviceGateway(options) {
         }));
       } catch (err) {
         if (!isCurrent()) return;
-        if (err?.message === 'translation_timeout' && translateStageMs > 0 && performance.now() < deadlineAt) {
+        if (err?.message === 'translation_timeout' && translateStageMs > 0 && !transClampedToDeadline && performance.now() < deadlineAt) {
           return error(ws, 'translation_timeout', turnMeta);
         }
         if (performance.now() >= deadlineAt) {
+          const timeoutErr = new Error('turn_timeout');
+          timeoutErr.turnTimeout = true;
+          throw timeoutErr;
+        }
+        if (err?.message === 'translation_timeout' && transClampedToDeadline) {
           const timeoutErr = new Error('turn_timeout');
           timeoutErr.turnTimeout = true;
           throw timeoutErr;
@@ -379,9 +433,16 @@ function createDeviceGateway(options) {
       if (!matched || !speech.status.ttsConfigured) {
         state('skipped', { reason: !matched ? 'unmatched' : 'tts_not_configured' });
       } else {
+        const ttsRemaining = Math.floor(deadlineAt - performance.now());
+        if (ttsRemaining <= 25) {
+          const timeoutErr = new Error('turn_timeout');
+          timeoutErr.turnTimeout = true;
+          throw timeoutErr;
+        }
+        const ttsClampedToDeadline = ttsStageMs > ttsRemaining;
         try {
           const out = ttsStageMs > 0
-            ? await stage(signal, ttsStageMs, 'tts', (child) => speech.synthesize(translation, target, child, { deadlineAt }))
+            ? await stage(signal, Math.min(ttsRemaining, ttsStageMs), 'tts', (child) => speech.synthesize(translation, target, child, { deadlineAt }))
             : await speech.synthesize(translation, target, signal, { deadlineAt });
           if (!isCurrent()) return;
           if (!out.length || out.length % 2) throw new Error('invalid_pcm');
@@ -410,11 +471,11 @@ function createDeviceGateway(options) {
           }
         } catch (err) {
           if (!isCurrent()) return;
-          if (err?.message === 'tts_timeout' && ttsStageMs > 0 && performance.now() < deadlineAt) {
+          if (err?.message === 'tts_timeout' && ttsStageMs > 0 && !ttsClampedToDeadline && performance.now() < deadlineAt) {
             onTtsState(false);
             return state('skipped', { reason: 'tts_timeout' });
           }
-          if (err?.turnTimeout || performance.now() >= deadlineAt) {
+          if (err?.turnTimeout || (err?.message === 'tts_timeout' && ttsClampedToDeadline) || performance.now() >= deadlineAt) {
             const timeoutErr = new Error('turn_timeout');
             timeoutErr.turnTimeout = true;
             throw timeoutErr;
@@ -526,7 +587,7 @@ function createDeviceGateway(options) {
       wsHandle = ws;
       try {
         if (Buffer.isBuffer(payload) && frames) {
-          if (payload.length !== FRAME_BYTES || frames.length >= seconds * 50) {
+          if (payload.length !== FRAME_BYTES || frames.length >= seconds * WS_FRAMES_PER_SECOND) {
             const badTurn = activeTurnId;
             abort(true);
             return error(
@@ -559,7 +620,7 @@ function createDeviceGateway(options) {
                 return;
               }
               turnReserved = true;
-              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: seconds * 50 * FRAME_BYTES });
+              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: seconds * WS_FRAMES_PER_SECOND * FRAME_BYTES });
             }
           }
           stream?.send(payload);
@@ -671,35 +732,93 @@ function createDeviceGateway(options) {
             // Only renew at an idle, validated v6 start, before any PCM or quota
             // reservation. Empty and aborted starts also occupy the bounded ID set.
             const renew = clientVersion >= 6 && (turns >= maxTurns || seenClientTurns.size >= maxTurns * 2);
+            let nextSession = session_id;
+            let nextRetiredThrough = retiredThrough;
+            let prunedNumericIds = null;
+            let prunedOpaqueIds = null;
             if (renew) {
-              // Firmware IDs increase across sessions on this socket. Retire
-              // their whole prefix, but keep opaque IDs since they have no order.
+              nextSession = randomUUID();
+              // Compute candidate pruning without mutating live state until the
+              // renewal hook and replay reservation both succeed.
+              prunedNumericIds = [];
               for (const id of seenClientTurns) {
                 const sequence = sequenceOf(id);
                 if (sequence === null) continue;
-                retiredThrough = Math.max(retiredThrough, sequence);
-                seenClientTurns.delete(id);
+                nextRetiredThrough = Math.max(nextRetiredThrough, sequence);
+                prunedNumericIds.push(id);
+              }
+              const sequence = sequenceOf(parsedTurn.value);
+              if (sequence !== null && sequence <= nextRetiredThrough) {
+                return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
+              }
+              const remainingCount = seenClientTurns.size - prunedNumericIds.length;
+              if (remainingCount >= maxTurns * 2) {
+                // Prune oldest opaque (non-numeric) tombstones so >= 2 * maxTurns
+                // opaque IDs cannot permanently brick a v6 session.
+                prunedOpaqueIds = [];
+                const toDrop = remainingCount - Math.max(0, maxTurns - 1);
+                for (const id of seenClientTurns) {
+                  if (sequenceOf(id) !== null) continue;
+                  prunedOpaqueIds.push(id);
+                  if (prunedOpaqueIds.length >= toDrop) break;
+                }
+              }
+              if (typeof onSessionRenew === 'function') {
+                let hookResult;
+                try {
+                  hookResult = onSessionRenew({
+                    deviceId,
+                    previousSessionId: session_id,
+                    nextSessionId: nextSession,
+                    turns,
+                    maxTurns,
+                    source: from,
+                    target: to
+                  });
+                } catch (_) {
+                  sessionRenewalFailures += 1;
+                  log?.(`[ws] session_renew failed device=${deviceId} reason=hook_error`);
+                  return error(ws, 'session_renewal_failed', { status: 503, turn_id: parsedTurn.value });
+                }
+                if (hookResult === false || (hookResult && typeof hookResult === 'object' && hookResult.ok === false)) {
+                  sessionRenewalFailures += 1;
+                  log?.(`[ws] session_renew failed device=${deviceId} reason=hook_rejected`);
+                  return error(ws, 'session_renewal_failed', { status: 503, turn_id: parsedTurn.value });
+                }
+              }
+            } else {
+              const sequence = sequenceOf(parsedTurn.value);
+              if (sequence !== null && sequence <= retiredThrough) {
+                return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
+              }
+              if (parsedTurn.present && seenClientTurns.size >= maxTurns * 2) {
+                return error(ws, 'session_turn_limit', { status: 429 });
               }
             }
-            const sequence = sequenceOf(parsedTurn.value);
-            if (sequence !== null && sequence <= retiredThrough) {
-              return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
-            }
-            if (parsedTurn.present && seenClientTurns.size >= maxTurns * 2) {
-              return error(ws, 'session_turn_limit', { status: 429 });
-            }
-            const nextSession = renew ? randomUUID() : session_id;
             if (bootId) {
               claim = replay.reserve(deviceId, bootId, parsedTurn.value, nextSession);
-              if (!claim) return error(ws, 'turn_capacity', { status: 503, turn_id: parsedTurn.value });
+              if (!claim) {
+                if (renew) {
+                  sessionRenewalFailures += 1;
+                  log?.(`[ws] session_renew failed device=${deviceId} reason=turn_capacity`);
+                }
+                return error(ws, 'turn_capacity', { status: 503, turn_id: parsedTurn.value });
+              }
             } else {
               // A legacy board may restart its sequence at 1 on each boot.
               replay.invalidate(deviceId);
             }
             if (claim?.owner !== false) {
               if (renew) {
+                retiredThrough = nextRetiredThrough;
+                for (const id of prunedNumericIds) seenClientTurns.delete(id);
+                if (prunedOpaqueIds) {
+                  for (const id of prunedOpaqueIds) seenClientTurns.delete(id);
+                }
                 session_id = nextSession;
                 turns = 0;
+                sessionRenewals += 1;
+                log?.(`[ws] session_renew ok device=${deviceId} session=${session_id} retired_through=${retiredThrough}`);
               }
               if (parsedTurn.present) seenClientTurns.add(parsedTurn.value);
             }
@@ -734,7 +853,7 @@ function createDeviceGateway(options) {
             target,
             audio_params: AUDIO,
             ...(pcmAck ? { pcm_ack: 1 } : {}),
-            max_frames: seconds * 50,
+            max_frames: seconds * WS_FRAMES_PER_SECOND,
             turn_timeout_ms: turnTimeoutMs,
             heartbeat_ms: heartbeatMs
           });
@@ -916,7 +1035,7 @@ function createDeviceGateway(options) {
     async function drain({ timeoutMs = drainTimeoutMs } = {}) {
       if (drainPromise) return drainPromise;
       draining = true;
-      const waitLimit = Math.max(10, Math.min(29500, Math.floor(Number(timeoutMs) || drainTimeoutMs)));
+      const waitLimit = Math.max(10, Math.min(WS_DRAIN_TIMEOUT_MS_MAX, Math.floor(Number(timeoutMs) || drainTimeoutMs)));
 
       drainPromise = (async () => {
         const busyWaiters = [];
@@ -993,6 +1112,8 @@ function createDeviceGateway(options) {
       journalAuthConfigured: Boolean(tokens.size || journalKey),
       asrConfigured: speech.status.asrConfigured,
       ttsConfigured: speech.status.ttsConfigured,
+      sessionRenewals,
+      sessionRenewalFailures,
       ...trade.getStatus()
     })
   };
