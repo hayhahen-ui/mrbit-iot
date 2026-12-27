@@ -185,6 +185,30 @@ int main() {
     CHECK(pr.error());
     CHECK(std::string(pr.errorText()) == "invalid_opcode");
   }
+  // Oversized text frame (> 32768) -> text_too_large.
+  {
+    wsframe::ServerFrameParser pr;
+    const uint8_t frame[] = {0x81, 0x7E, 0x80, 0x01};  // 32769
+    pr.feed(frame, 4);
+    CHECK(pr.error());
+    CHECK(std::string(pr.errorText()) == "text_too_large");
+  }
+  // Oversized binary frame (> 65536) -> frame_too_large.
+  {
+    wsframe::ServerFrameParser pr;
+    const uint8_t frame[] = {0x82, 0x7F, 0, 0, 0, 0, 0, 1, 0, 1};  // 65537
+    pr.feed(frame, 10);
+    CHECK(pr.error());
+    CHECK(std::string(pr.errorText()) == "frame_too_large");
+  }
+  // 64-bit MSB set -> frame_too_large.
+  {
+    wsframe::ServerFrameParser pr;
+    const uint8_t frame[] = {0x82, 0x7F, 0x80, 0, 0, 0, 0, 1, 0, 0};
+    pr.feed(frame, 10);
+    CHECK(pr.error());
+    CHECK(std::string(pr.errorText()) == "frame_too_large");
+  }
 
   if (gFail) {
     std::printf("test_ws_frame: %d failure(s)\n", gFail);

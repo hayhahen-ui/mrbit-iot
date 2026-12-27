@@ -1167,6 +1167,16 @@ function setSecurityHeaders(res) {
   res.setHeader('X-XSS-Protection', '0');
 }
 
+function resolveRequestId(req, body) {
+  const fromHeader = typeof req?.headers?.['x-request-id'] === 'string' ? req.headers['x-request-id'].trim() : '';
+  const fromBody = body && typeof body.requestId === 'string' ? body.requestId.trim() : '';
+  const valid = (v) => /^[A-Za-z0-9_.:-]{1,64}$/.test(v);
+  return {
+    headerId: valid(fromHeader) ? fromHeader : (valid(fromBody) ? fromBody : null),
+    bodyId: valid(fromBody) ? fromBody : null
+  };
+}
+
 function positiveInt(value, fallback) {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
@@ -1345,7 +1355,13 @@ function isAuthorizedWithTokens(req, tokens) {
 
 function isAuthorized(req, env) {
   const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
-  return isAuthorizedWithTokens(req, expected ? [expected] : []);
+  const requireAuth =
+    String(env.NODE_ENV || '').trim().toLowerCase() === 'production' ||
+    /^(1|true|yes|on)$/i.test(String(env.TRANSLATE_REQUIRE_AUTH || '').trim());
+  if (!expected || expected === 'CHANGE_ME') {
+    return requireAuth ? false : true;
+  }
+  return isAuthorizedWithTokens(req, [expected]);
 }
 
 function getAccessTokens(env) {
@@ -1616,6 +1632,7 @@ function createServer({
 
   const devices = createDeviceGateway({
     env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, now,
+    trustProxyHops,
     authorize: isAuthorizedWithTokens,
     clientKey: req => getClientKey(req, trustProxyHops),
     makeLimiter: max => createRateLimiter({
@@ -1951,6 +1968,7 @@ function createServer({
         if (res.destroyed || res.writableEnded) return;
         return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
       }
+      const reqId = resolveRequestId(req, body);
       const device = detectDevice(buildDetectionInput(req, body));
       const provisioning = buildProvisioningProposal(device, env);
       return sendJson(
@@ -1960,9 +1978,10 @@ function createServer({
           device,
           provisioning,
           claimRequired: true,
+          ...(reqId.bodyId ? { requestId: reqId.bodyId } : {}),
           note: 'Response này không chứa bí mật WiFi/SIM/eSIM; dùng claim + profile sau xác thực.'
         },
-        { ...rateHeaders, 'Cache-Control': 'no-store' }
+        { ...rateHeaders, ...(reqId.headerId ? { 'X-Request-Id': reqId.headerId } : {}), 'Cache-Control': 'no-store' }
       );
     }
 
@@ -2015,6 +2034,7 @@ function createServer({
         if (res.destroyed || res.writableEnded) return;
         return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
       }
+      const reqId = resolveRequestId(req, body);
       const device = detectDevice(buildDetectionInput(req, body));
       const claim = provisionService.createClaim(device);
       return sendJson(
@@ -2026,9 +2046,10 @@ function createServer({
           expiresAt: claim.expiresAt,
           ttlSeconds: claim.ttlSeconds,
           device,
+          ...(reqId.bodyId ? { requestId: reqId.bodyId } : {}),
           note: 'Mã claim chỉ dùng một lần; lưu hash phía server, không lưu token gốc.'
         },
-        { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+        { ...rateHeaders, ...(reqId.headerId ? { 'X-Request-Id': reqId.headerId } : {}), 'Cache-Control': 'no-store', Pragma: 'no-cache' }
       );
     }
 
@@ -2277,6 +2298,8 @@ function createServer({
         }, rateHeaders);
       }
 
+      const reqId = resolveRequestId(req, body);
+      const convHeaders = reqId.headerId ? { ...rateHeaders, 'X-Request-Id': reqId.headerId } : rateHeaders;
       let result;
       try {
         result = await translateText(
@@ -2284,7 +2307,7 @@ function createServer({
           { env, fetchImpl, registry: modelRegistry, freeModelLimiter }
         );
       } catch (err) {
-        return sendProviderErrorResponse(res, err, rateHeaders);
+        return sendProviderErrorResponse(res, err, convHeaders);
       }
       return sendJson(
         res,
@@ -2311,9 +2334,10 @@ function createServer({
           nextListenLang: target,
           partnerLang,
           partnerLangSuggested: null,
-          hintLang
+          hintLang,
+          ...(reqId.bodyId ? { requestId: reqId.bodyId } : {})
         },
-        rateHeaders
+        convHeaders
       );
     }
 
@@ -2439,6 +2463,8 @@ function createServer({
         source = detection.language;
       }
 
+      const reqId = resolveRequestId(req, body);
+      const translateHeaders = reqId.headerId ? { ...rateHeaders, 'X-Request-Id': reqId.headerId } : rateHeaders;
       let result;
       try {
         result = await translateText(
@@ -2446,7 +2472,7 @@ function createServer({
           { env, fetchImpl, registry: modelRegistry, freeModelLimiter }
         );
       } catch (err) {
-        return sendProviderErrorResponse(res, err, rateHeaders);
+        return sendProviderErrorResponse(res, err, translateHeaders);
       }
       if (detection) {
         return sendJson(
@@ -2457,12 +2483,18 @@ function createServer({
             detectedSource: detection.language,
             confidence: detection.confidence,
             needsConfirmation: false,
-            alternatives: (detection.alternatives || []).map((item) => item.language)
+            alternatives: (detection.alternatives || []).map((item) => item.language),
+            ...(reqId.bodyId ? { requestId: reqId.bodyId } : {})
           },
-          rateHeaders
+          translateHeaders
         );
       }
-      return sendJson(res, 200, result, rateHeaders);
+      return sendJson(
+        res,
+        200,
+        reqId.bodyId ? { ...result, requestId: reqId.bodyId } : result,
+        translateHeaders
+      );
     }
 
     return sendJson(res, 404, { error: 'Không tìm thấy đường dẫn' });

@@ -608,22 +608,37 @@
         next();
       }
 
+      let activeTranslateRequestId = 0;
+      let activeTranslateAbort = null;
+
       async function requestTranslation(text, source, target) {
         const clean = (text || '').trim();
         if (!clean) {
           setStatus('Chưa có nội dung để dịch.', 'warn');
           return;
         }
+        const requestId = 'tr-' + (++activeTranslateRequestId);
+        if (activeTranslateAbort) {
+          try { activeTranslateAbort.abort(); } catch (_) {}
+        }
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        activeTranslateAbort = controller;
         transcriptEl.textContent = clean;
         setStatus('Đang dịch...', '');
 
         try {
+          const headers = authHeaders({ 'Content-Type': 'application/json' });
+          headers['X-Request-Id'] = requestId;
           const res = await fetch('/translate', {
             method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ text: clean, source: source, target: target })
+            headers: headers,
+            body: JSON.stringify({ text: clean, source: source, target: target }),
+            signal: controller ? controller.signal : undefined
           });
+          if (requestId !== 'tr-' + activeTranslateRequestId) return;
           const data = await res.json();
+          if (requestId !== 'tr-' + activeTranslateRequestId) return;
+          if (activeTranslateAbort === controller) activeTranslateAbort = null;
           if (!res.ok) {
             setStatus('Lỗi: ' + (data.error || res.status), 'err');
             return;
@@ -651,6 +666,8 @@
             speakText(translated, target);
           }
         } catch (err) {
+          if (requestId !== 'tr-' + activeTranslateRequestId) return;
+          if (controller && controller.signal && controller.signal.aborted) return;
           setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
         }
       }
@@ -1027,15 +1044,22 @@
         provisionOutputEl.appendChild(simBox);
       }
 
+      let activeProvisionRequestId = 0;
+
       async function handleDetect() {
+        const requestId = 'prov-' + (++activeProvisionRequestId);
         setProvisionStatus('Đang nhận diện thiết bị...', '');
         try {
+          const headers = authHeaders({ 'Content-Type': 'application/json' });
+          headers['X-Request-Id'] = requestId;
           const res = await fetch('/api/device/detect', {
             method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            headers: headers,
             body: JSON.stringify(collectDevicePayload())
           });
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           const data = await readJsonSafe(res);
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           if (res.status === 401) {
             setProvisionStatus('Cần token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN) để nhận diện. Nhập token rồi bấm "Nhận diện lại".', 'warn');
             return;
@@ -1050,19 +1074,25 @@
             ? 'WiFi: ' + data.provisioning.wifi.status + ', APN: ' + data.provisioning.sim.apn.status + ', eSIM: ' + data.provisioning.sim.esim.status + '.'
             : ''), 'ok');
         } catch (err) {
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           setProvisionStatus('Không thể kết nối API nhận diện: ' + err.message, 'err');
         }
       }
 
       async function handleClaim() {
+        const requestId = 'prov-' + (++activeProvisionRequestId);
         setProvisionStatus('Đang xin mã claim và tải gói nạp...', '');
         try {
+          const claimHeaders = authHeaders({ 'Content-Type': 'application/json' });
+          claimHeaders['X-Request-Id'] = requestId;
           const claimRes = await fetch('/api/provision/claim', {
             method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            headers: claimHeaders,
             body: JSON.stringify(collectDevicePayload())
           });
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           const claimData = await readJsonSafe(claimRes);
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           if (!claimRes.ok) {
             setProvisionStatus('Không cấp được claim: ' + (claimData.error || claimRes.status) + '. Không có bí mật nào được trả.', 'err');
             return;
@@ -1071,12 +1101,16 @@
             setProvisionStatus('Phản hồi claim thiếu mã claim.', 'err');
             return;
           }
+          const profileHeaders = authHeaders({ 'Content-Type': 'application/json', 'X-Claim-Token': claimData.claimCode });
+          profileHeaders['X-Request-Id'] = requestId;
           const profileRes = await fetch('/api/provision/profile', {
             method: 'POST',
-            headers: authHeaders({ 'Content-Type': 'application/json', 'X-Claim-Token': claimData.claimCode }),
+            headers: profileHeaders,
             body: JSON.stringify({ claim: claimData.claimCode })
           });
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           const profileData = await readJsonSafe(profileRes);
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           if (!profileRes.ok) {
             setProvisionStatus('Claim không hợp lệ hoặc đã hết hạn: ' + (profileData.error || profileRes.status), 'err');
             return;
@@ -1084,6 +1118,7 @@
           renderProfileBundle(profileData);
           setProvisionStatus('Đã claim hợp lệ. Gói nạp sẵn sàng; làm theo hướng dẫn từng nền tảng bên dưới.', 'ok');
         } catch (err) {
+          if (requestId !== 'prov-' + activeProvisionRequestId) return;
           setProvisionStatus('Không thể kết nối API nạp: ' + err.message, 'err');
         }
       }
@@ -1822,6 +1857,8 @@
         });
       }
 
+      let convRequestSeq = 0;
+
       async function handleConversationTurn(text, hintLang) {
         const clean = String(text || '').trim();
         if (!clean) {
@@ -1835,6 +1872,8 @@
         conv.forcedLang = null;
         conv.accumulated = '';
         conv.interimText = '';
+        const requestId = 'conv-' + (++convRequestSeq);
+        conv.activeRequestId = requestId;
         const request = typeof AbortController === 'function' ? new AbortController() : null;
         conv.request = request;
         conv.busy = true;
@@ -1843,7 +1882,7 @@
         clearConvCandidates();
         setConvStatus('Đang dịch...', '');
 
-        const payload = { text: clean, partnerLang: partnerEl.value };
+        const payload = { text: clean, partnerLang: partnerEl.value, requestId: requestId };
         if (hintLang) payload.hintLang = hintLang;
         try {
           const res = await fetch('/api/conversation/turn', {
@@ -1852,8 +1891,9 @@
             body: JSON.stringify(payload),
             signal: request ? request.signal : undefined
           });
+          if (conv.activeRequestId !== requestId) return;
           const data = await readJsonSafe(res);
-          if (conv.request !== request || partnerEl.value !== payload.partnerLang) return;
+          if (conv.activeRequestId !== requestId || conv.request !== request || partnerEl.value !== payload.partnerLang) return;
           conv.request = null;
           conv.busy = false;
           if (res.status === 422 && data.needsConfirmation) {
@@ -1884,7 +1924,8 @@
           addConversationBubble(data, clean);
           speakAndResume(data.translatedText, data.target, data.nextListenLang);
         } catch (err) {
-          if (request.signal.aborted) return;
+          if (conv.activeRequestId !== requestId) return;
+          if (request && request.signal && request.signal.aborted) return;
           stopConversation(false);
           setConvStatus('Không thể xử lý lượt dịch. Hãy thử lại.', 'err');
         }

@@ -26,37 +26,109 @@ function normalizeTurnId(raw) {
   return { present: true, invalid: true, value: null };
 }
 
+function parseExpiryMs(raw) {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, expiresAt: null };
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw <= 0) return { ok: false, expiresAt: null };
+    return { ok: true, expiresAt: raw < 1e12 ? raw * 1000 : raw };
+  }
+  const s = String(raw).trim();
+  if (!s) return { ok: true, expiresAt: null };
+  if (/^\d{10}$/.test(s)) return { ok: true, expiresAt: Number(s) * 1000 };
+  if (/^\d{13}$/.test(s)) return { ok: true, expiresAt: Number(s) };
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(s)) {
+    const ms = Date.parse(s);
+    if (Number.isFinite(ms)) return { ok: true, expiresAt: ms };
+  }
+  return { ok: false, expiresAt: null };
+}
+
 function deviceTokens(env, injected) {
   const tokens = new Map();
+  const seenTokens = new Set();
+  const adminTokens = new Set(
+    [env.TRANSLATE_ACCESS_TOKEN, env.PROVISION_ACCESS_TOKEN, env.JOURNAL_ACCESS_TOKEN]
+      .filter(t => typeof t === 'string' && t.trim())
+      .map(t => t.trim())
+  );
+
+  function addEntry(id, rawTok, rawExp) {
+    if (!validId(id) || id === '*') return;
+    if (!validToken(rawTok)) return;
+    const tok = rawTok.trim();
+    if (adminTokens.has(tok) || seenTokens.has(tok)) return;
+    const exp = parseExpiryMs(rawExp);
+    if (!exp.ok) return;
+    seenTokens.add(tok);
+    tokens.set(id, { token: tok, expiresAt: exp.expiresAt });
+  }
+
   const raw = injected ?? env.DEVICE_TOKENS;
   if (typeof raw === 'string') {
     if (!/[\r\n\0]/.test(raw)) {
-      for (const pair of raw.split(',')) {
-        const i = pair.indexOf(':');
-        if (i > 0) {
-          const id = pair.slice(0, i).trim();
-          const rawTok = pair.slice(i + 1);
-          if (validToken(rawTok)) tokens.set(id, rawTok.trim());
+      const trimmed = raw.trim();
+      if (trimmed.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            for (const [k, v] of Object.entries(parsed)) {
+              if (typeof v === 'string') addEntry(k, v, null);
+              else if (v && typeof v === 'object') addEntry(k, v.token, v.expiresAt ?? v.exp);
+            }
+          }
+        } catch (_) {
+          // ignore malformed JSON
+        }
+      } else {
+        for (const pair of raw.split(',')) {
+          const i = pair.indexOf(':');
+          if (i > 0) {
+            const id = pair.slice(0, i).trim();
+            const rest = pair.slice(i + 1).trim();
+            const at = rest.lastIndexOf('@');
+            if (at > 0) {
+              addEntry(id, rest.slice(0, at), rest.slice(at + 1));
+            } else {
+              addEntry(id, rest, null);
+            }
+          }
         }
       }
     }
   } else if (raw) {
     for (const [k, v] of raw instanceof Map ? raw : Object.entries(raw)) {
-      if (validToken(v)) tokens.set(k, v.trim());
+      if (typeof v === 'string') addEntry(k, v, null);
+      else if (v && typeof v === 'object') addEntry(k, v.token, v.expiresAt ?? v.exp);
     }
   }
   if (!injected && !raw && validToken(env.DEVICE_TOKEN)) {
     const devId = typeof env.DEVICE_ID === 'string' ? env.DEVICE_ID.trim() : '';
-    tokens.set(devId || '*', env.DEVICE_TOKEN.trim());
-  }
-  for (const [id, token] of tokens) {
-    if ((!validId(id) && id !== '*') || !validToken(token)) tokens.delete(id);
+    addEntry(devId, env.DEVICE_TOKEN, env.DEVICE_TOKEN_EXPIRES_AT);
   }
   return tokens;
 }
 
+function isTruthyFlag(val) {
+  return /^(1|true|yes|on)$/i.test(String(val || '').trim());
+}
+
+function isEncryptedWsRequest(req, trustProxyHops = 0) {
+  if (req.socket && req.socket.encrypted === true) return true;
+  if (trustProxyHops > 0) {
+    const raw = req.headers['x-forwarded-proto'];
+    if (typeof raw === 'string' && raw.trim()) {
+      const chain = raw.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+      const idx = chain.length - trustProxyHops;
+      if (idx >= 0 && (chain[idx] === 'https' || chain[idx] === 'wss')) return true;
+    }
+  }
+  return false;
+}
+
 function createDeviceGateway(options) {
   const { env, authorize, makeLimiter, clientKey, now, translate, takeTranslation } = options;
+  const trustProxyHops = Math.max(0, Math.floor(Number(options.trustProxyHops ?? env.TRUST_PROXY_HOPS) || 0));
+  const requireWss = String(env.NODE_ENV || '').trim().toLowerCase() === 'production' || isTruthyFlag(env.WS_REQUIRE_WSS);
   const speech = createSpeech(options);
   const trade = createTradeService(options);
   const tokens = deviceTokens(env, options.deviceTokens);
@@ -72,6 +144,7 @@ function createDeviceGateway(options) {
   const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
   const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
   const limit = Math.min(65536, Math.max(FRAME_BYTES, Number(env.WS_MAX_FRAME_BYTES) || 16384));
+  const textLimit = Math.min(limit, 16384);
   const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
   const maxTurns = Math.min(1000, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || 100)));
   // Total per-turn processing deadline strictly < 30s (default 25s, hard ceiling 29.5s)
@@ -93,12 +166,18 @@ function createDeviceGateway(options) {
   }
 
   function authenticate(req, allowJournal = false) {
-    const id = req.headers['device-id'] ?? req.headers['x-device-id'];
+    const hDev = req.headers['device-id'];
+    const hXDev = req.headers['x-device-id'];
+    if (hDev !== undefined && hXDev !== undefined && String(hDev) !== String(hXDev)) {
+      return { status: 401, code: 'unauthorized' };
+    }
+    const id = hDev ?? hXDev;
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
-    const expected = tokens.get(id) ?? tokens.get('*');
-    if (!validId(id) || !expected || !authorize(req, [expected])) return { status: 401, code: 'unauthorized' };
-    return { id };
+    const entry = tokens.get(id);
+    if (!validId(id) || !entry || !authorize(req, [entry.token])) return { status: 401, code: 'unauthorized' };
+    if (entry.expiresAt !== null && now() >= entry.expiresAt) return { status: 401, code: 'token_expired' };
+    return { id, expiresAt: entry.expiresAt };
   }
 
   async function journalHttp(req, url, send, read) {
@@ -129,7 +208,7 @@ function createDeviceGateway(options) {
     }
   }
 
-  function session(deviceId, ip) {
+  function session(deviceId, ip, expiresAt = null) {
     const session_id = randomUUID();
     let ready = false, frames = null, job = null, turns = 0;
     let stream = null;
@@ -494,6 +573,11 @@ function createDeviceGateway(options) {
           error(ws, 'rate_limited', { status: 429, retryAfter: rate.retryAfterSeconds });
           return ws.close(1008);
         }
+        if (expiresAt !== null && now() >= expiresAt) {
+          abort(true);
+          error(ws, 'token_expired');
+          return ws.close(1008);
+        }
         if (Buffer.isBuffer(payload)) return error(ws, 'not_listening');
 
         let msg;
@@ -671,6 +755,7 @@ function createDeviceGateway(options) {
     const ctrl = {
       receive,
       limit,
+      textLimit,
       heartbeatMs,
       setWs(ws) {
         wsHandle = ws;
@@ -714,6 +799,9 @@ function createDeviceGateway(options) {
       socket.setTimeout(5000, () => socket.destroy());
       if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
       if (req.url !== WS_PATH) return reject(socket, 404, 'not_found');
+      if (requireWss && !isEncryptedWsRequest(req, trustProxyHops)) {
+        return reject(socket, 403, 'wss_required');
+      }
       const ip = clientKey(req);
       const rate = upgrades.take(ip, now());
       if (!rate.allowed || sockets.size >= maxConnections) {
@@ -724,7 +812,7 @@ function createDeviceGateway(options) {
       }
       const auth = authenticate(req);
       if (auth.status) return reject(socket, auth.status, auth.code);
-      const sess = session(auth.id, ip);
+      const sess = session(auth.id, ip, auth.expiresAt ?? null);
       const ws = upgrade(req, socket, head, sess);
       if (ws) {
         sess.setWs(ws);
