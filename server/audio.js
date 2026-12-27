@@ -424,6 +424,13 @@ function createDeviceGateway(options) {
 
       processTurn(ws, pcm, current.signal, live, turnId, epoch, deadlineAt, (active) => {
         ttsStarted = active;
+        if (active && turnId) {
+          if (seenTurnIds.size >= 512) {
+            const oldest = seenTurnIds.values().next().value;
+            seenTurnIds.delete(oldest);
+          }
+          seenTurnIds.add(turnId);
+        }
       })
         .catch((err) => {
           if (timeoutHandled) return;
@@ -605,15 +612,8 @@ function createDeviceGateway(options) {
           if (msg.type === 'listen') {
             const parsedTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
             if (parsedTurn.invalid || (clientVersion >= 6 && !parsedTurn.present)) return error(ws, 'invalid_turn_id');
-            if (parsedTurn.present) {
-              if (seenTurnIds.has(parsedTurn.value)) {
-                return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
-              }
-              if (seenTurnIds.size >= 512) {
-                const oldest = seenTurnIds.values().next().value;
-                seenTurnIds.delete(oldest);
-              }
-              seenTurnIds.add(parsedTurn.value);
+            if (parsedTurn.present && !frames && seenTurnIds.has(parsedTurn.value)) {
+              return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
             }
             source = from;
             target = to;
