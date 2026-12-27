@@ -1443,6 +1443,7 @@ test('PWA conversation: stale success and rejection are ignored without AbortCon
   pending[2].resolve(translation('new result'));
   await waitUntil(() => ui.elements.get('conv-log').children.length === 1, 'one current bubble');
   assert.deepEqual(ui.utterances.map(x => x.text), ['new result']);
+  ui.utterances[0].onend();
 });
 
 test('translate fails closed when cross-language provider echoes the source text', async () => {
