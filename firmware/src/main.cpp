@@ -456,7 +456,7 @@ void pumpControlMessages(uint32_t now) {
         enterTurnFault("invalid_hello", now, false);
         return;
       }
-      gServerMaxFrames = voice.maxFrames < cfg::kDefaultMaxFrames ? voice.maxFrames : cfg::kDefaultMaxFrames;
+      gServerMaxFrames = voice.maxFrames;
       Serial.printf("[wss] hello ack max_frames=%u\n", static_cast<unsigned>(gServerMaxFrames));
       continue;
     }
@@ -595,7 +595,9 @@ void runFsm(uint32_t now) {
         enterFault("ws_lost_reply", now);
         break;
       }
-      if (fsm.waitTimedOut(now, cfg::kResultTimeoutMs)) {
+      const unsigned long serverWait = voice.deadlineMs + cfg::kResultGraceMs;
+      const unsigned long resultWait = serverWait > cfg::kResultTimeoutMs ? serverWait : cfg::kResultTimeoutMs;
+      if (fsm.waitTimedOut(now, resultWait)) {
         // Het timeout cho ket qua -> gui abort len gateway de huy luot treo.
         sendAbortForActiveTurn();
         enterTurnFault("result_timeout", now, false);

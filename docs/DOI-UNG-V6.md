@@ -18,7 +18,7 @@ Base: `hayhahen-ui/mrbit-iot` main `6d33d2b` (v5.0.0, 120 test). Chưa push/merg
 
 - **Nền gateway: GPT** — test nhiều nhất (138), journal JSONL bền không xóa dữ liệu (đúng luật kho đầy dừng ghi), auth từng thiết bị, rate-limit 3 lớp, `provision.py`.
 - **Nội bộ v6:** heartbeat ping khung RFC6455 `WS_HEARTBEAT_MS=30000`, mất pong 1 nhịp đóng 1001 (ghép vào `server/websocket.js`); firmware ES3C28P đầy đủ làm nền `firmware/` (ES8311/TFT/touch/PTT/NVS/TLS, cấm GPIO35/36/37, không setInsecure).
-- **Grok:** `WS_MAX_TURNS_PER_SESSION=100` chống phiên chạy vô hạn (ghép vào `server/audio.js`); checklist flash `docs/ES3C28P_FLASH_CHECKLIST.md`.
+- **Grok:** `WS_MAX_TURNS_PER_SESSION=100` (ban đầu là trần cứng; hiện làm mới cửa sổ lượt mà không ngắt WSS); checklist flash `docs/ES3C28P_FLASH_CHECKLIST.md`.
 - **ML AI dở:** pure-C protocol layer + host-test vào `firmware/host-protocol/` — chạy thật 248 checks (ws_proto 85, json_lite 27, app_protocol 68, ui_model 22, board_pins 46), 0 fail.
 - **Notion:** ý rotate journal theo dung lượng được ghi nhận nhưng **không lấy** cơ chế xóa archive cũ nhất (trái luật không tự xóa dữ liệu); journal GPT đã archive segment không xóa. Firmware Notion cố định vi→ko nên không lấy làm nền.
 - Thêm 1 test ghép heartbeat + turn-limit. Version 6.0.0.
@@ -33,5 +33,5 @@ Base: `hayhahen-ui/mrbit-iot` main `6d33d2b` (v5.0.0, 120 test). Chưa push/merg
 
 - Chưa nạp/chạy bo ES3C28P thật: chiều màn MADCTL, trục cảm ứng, chiều I2S DO/DI lô Diymore, mic gain/volume.
 - Cần key ASR/TTS thật + `DEVICE_TOKENS` trên Render trước khi mở WSS production; journal JSONL trên Render ephemeral cần persistent disk/DB.
-- WSS giới hạn 55s/lượt (GPT) — nghe liên tục phía web giữ nguyên, thiết bị PTT từng lượt.
+- WSS PTT mặc định 55s/lượt; giao thức hiện hỗ trợ tối đa 60s / 3.000 khung. Nghe liên tục bằng Web Speech không dùng giới hạn WSS.
 - Chưa OTA; provisioning qua serial `firmware/provision.py` + NVS.

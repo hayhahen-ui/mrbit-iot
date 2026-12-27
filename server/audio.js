@@ -2,7 +2,8 @@
 
 const { setTimeout: wait } = require('node:timers/promises');
 const { randomUUID } = require('node:crypto');
-const { AUDIO, FRAME_BYTES, createSpeech, validateApiKey } = require('./speech');
+const { createSpeech, validateApiKey } = require('./speech');
+const { AUDIO, FRAME_BYTES, MAX_AUDIO_SECONDS } = require('./audio-format');
 const { normalizeLanguage, languageInfo } = require('./languages');
 const { reject, upgrade } = require('./websocket');
 const { createTradeService } = require('./trade');
@@ -90,7 +91,8 @@ function createDeviceGateway(options) {
   const pendingWrites = new Set();
 
   const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
-  const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
+  const seconds = Math.min(MAX_AUDIO_SECONDS, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
+  const maxFrames = seconds * 1000 / AUDIO.frame_duration;
   const pcmIdleMs = Math.min(30000, Math.max(50, Math.floor(Number(env.WS_PCM_IDLE_MS) || 15000)));
   const limit = Math.min(65536, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || 16384)));
   const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
@@ -158,7 +160,8 @@ function createDeviceGateway(options) {
     let ready = false, frames = null, job = null, turns = 0;
     let stream = null;
     let pcmIdleTimer = null;
-    const seenClientTurns = new Set();
+    let seenClientTurns = new Set();
+    let previousClientTurns = new Set();
     let turnEpoch = 0, activeTurnId = null, turnReserved = false;
     let dropBinaryUntil = 0;
     let wsHandle = null;
@@ -487,7 +490,7 @@ function createDeviceGateway(options) {
       wsHandle = ws;
       try {
         if (Buffer.isBuffer(payload) && frames) {
-          if (payload.length !== FRAME_BYTES || frames.length >= seconds * 50) {
+          if (payload.length !== FRAME_BYTES || frames.length >= maxFrames) {
             const badTurn = activeTurnId;
             abort(true);
             return error(
@@ -514,7 +517,7 @@ function createDeviceGateway(options) {
             if (speech.streaming) {
               if (!turnReserved && !reserveTurn(ws)) { countAudio(1, activeTurnId).catch(() => {}); return; }
               turnReserved = true;
-              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: seconds * 50 * FRAME_BYTES });
+              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: maxFrames * FRAME_BYTES });
             }
           }
           watchPcm(ws);
@@ -627,13 +630,16 @@ function createDeviceGateway(options) {
           if (msg.type === 'listen') {
             const parsedTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
             if (parsedTurn.invalid || (clientVersion >= 6 && !parsedTurn.present)) return error(ws, 'invalid_turn_id');
-            if (parsedTurn.present && seenClientTurns.has(parsedTurn.value)) {
+            if (parsedTurn.present && (seenClientTurns.has(parsedTurn.value) || previousClientTurns.has(parsedTurn.value))) {
               return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
             }
-            // Even aborted/empty explicit IDs cannot be reused on this socket.
-            // Bound bookkeeping independently of the processing-quota counter.
-            if (parsedTurn.present && seenClientTurns.size >= maxTurns * 2) {
-              return error(ws, 'session_turn_limit', { status: 429 });
+            // Renew only between turns. Keep the authenticated transport, language
+            // pair, epoch and in-flight journal writes; retain the previous ID window
+            // so retries/late controls do not replay a turn at the boundary.
+            if (turns >= maxTurns || seenClientTurns.size >= maxTurns * 2) {
+              previousClientTurns = seenClientTurns;
+              seenClientTurns = new Set();
+              turns = 0;
             }
             if (parsedTurn.present) seenClientTurns.add(parsedTurn.value);
             source = from;
@@ -657,7 +663,7 @@ function createDeviceGateway(options) {
             source,
             target,
             audio_params: AUDIO,
-            max_frames: seconds * 50,
+            max_frames: maxFrames,
             turn_timeout_ms: turnTimeoutMs,
             heartbeat_ms: heartbeatMs
           });
@@ -713,12 +719,7 @@ function createDeviceGateway(options) {
     }
 
     function reserveTurn(ws) {
-      if (++turns > maxTurns) {
-        clearPcmIdle();
-        frames = null;
-        error(ws, 'session_turn_limit', { status: 429 });
-        return false;
-      }
+      turns += 1;
       const quota = takeTranslation(ip);
       if (quota.allowed) return true;
       clearPcmIdle();

@@ -545,7 +545,7 @@
               </li>
               <li class="subnode">
                 <div class="subnode-head"><span>Chu trình khung âm thanh PCM16 20ms</span><span class="subnode-tag">16kHz / 640B</span></div>
-                <p>Sau <code>WSS 101</code>, bo gửi <code>hello</code> (v6) nhận <code>max_frames=1500</code> (30s) &amp; deadline <code>25s</code>. Khi thu: tắt cứng ampli → gửi <code>listen.start</code> → stream khung <code>640 byte</code> → nhả nút giữ tail <code>180ms</code> + xả sạch DMA/ring (<code>drainAndFlushTurn</code>) → <code>listen.stop</code>.</p>
+                <p>Sau <code>WSS 101</code>, bo gửi <code>hello</code> (v6) nhận <code>max_frames=2750</code> (55s mặc định, trần 3000 khung / 60s) &amp; deadline xử lý độc lập <code>25s</code> mặc định. Khi thu: tắt cứng ampli → gửi <code>listen.start</code> → stream khung <code>640 byte</code> → nhả nút giữ tail <code>180ms</code> + xả sạch DMA/ring (<code>drainAndFlushTurn</code>) → <code>listen.stop</code>.</p>
               </li>
               <li class="subnode">
                 <div class="subnode-head"><span>Phát kết quả &amp; Fail-safe <code>matched:false</code></span><span class="subnode-tag">WS2812B GPIO42</span></div>

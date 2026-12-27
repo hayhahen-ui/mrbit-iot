@@ -69,12 +69,14 @@ constexpr size_t kMicRingSamples = 4096;  // 256 ms dem mic -> WSS
 constexpr size_t kAmpRingSamples = 4096;  // 256 ms dem result -> loa
 
 // Dong bo hang so timeout / keepalive / gioi han ghi am voi Gateway /ws/audio:
-// - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), firmware gioi han PTT 30s (1500 frame)
-//   va tu cap theo max_frames trong goi hello cua server.
-// - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (<30s), firmware cho toi da 28s (<30s) roi gui abort.
+// - Gateway mac dinh 55s, tran 60s (3000 frame). Firmware dung max_frames da thuong luong.
+// - Deadline xu ly rieng voi thu am: gateway 50..29500ms (mac dinh 25s).
 // - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 45s.
-constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 55s)
-constexpr size_t kDefaultMaxFrames = kMaxRecordMs / kFrameMs;  // 1500 frame
+constexpr unsigned long kMaxRecordMs = 60000;
+constexpr size_t kDefaultMaxFrames = kMaxRecordMs / kFrameMs;  // 3000 frame
+constexpr unsigned long kMinServerResultMs = 50;
+constexpr unsigned long kMaxServerResultMs = 29500;
+constexpr unsigned long kResultGraceMs = 250;
 constexpr unsigned long kRecordTailMs = 180;          // giu tail ~150-200ms sau khi nha PTT truoc khi xa DMA/framer
 constexpr unsigned long kHelloTimeoutMs = 8000;       // cho phan hoi hello sau HTTP 101
 constexpr unsigned long kResultTimeoutMs = 28000;     // <30s (gateway turn deadline 25s); het han -> gui abort
@@ -106,7 +108,8 @@ static_assert(kFrameBytes == 640, "PCM16 20ms @16kHz = 640 byte");
 static_assert((kMicRingSamples & (kMicRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert((kAmpRingSamples & (kAmpRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert(kRecordTailMs >= 150 && kRecordTailMs <= 200, "tail giu sau nha PTT phai 150..200ms");
-static_assert(kResultTimeoutMs < 30000, "timeout cho ket qua phai < 30s");
+static_assert(kResultTimeoutMs < 30000 && kMaxServerResultMs + kResultGraceMs < 30000,
+              "timeout cho ket qua phai < 30s");
 static_assert(kWsConnectTimeoutMs < kWatchdogTimeoutMs && kWsUpgradeTimeoutMs < kWatchdogTimeoutMs,
               "timeout tung chang WSS phai < WDT de tranh reboot loop khi Render cold-start");
 static_assert(kPingIntervalMs < kWsTimeoutMs, "WS ping interval phai nho hon heartbeat gateway");

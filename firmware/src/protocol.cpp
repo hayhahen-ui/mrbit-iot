@@ -1,7 +1,9 @@
 #include "protocol.h"
+#include "config.h"
 
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 namespace proto {
 namespace {
@@ -190,6 +192,7 @@ bool jsonGetUint(const std::string& json, const char* key, unsigned long* out) {
   unsigned long val = 0;
   while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') {
     const unsigned digit = static_cast<unsigned>(json[pos] - '0');
+    if (val > (std::numeric_limits<unsigned long>::max() - digit) / 10UL) return false;
     val = val * 10UL + digit;
     ++pos;
   }
@@ -400,9 +403,9 @@ bool compatibleAudio(const std::string& json) {
          jsonGetUint(params, "channels", &channels) && channels == 1 &&
          jsonGetUint(params, "frame_duration", &frameMs) && frameMs == 20;
 }
-unsigned numField(const std::string& json, const char* key) {
+unsigned long numField(const std::string& json, const char* key) {
   unsigned long v = 0;
-  return jsonGetUint(json, key, &v) ? static_cast<unsigned>(v) : 0;
+  return jsonGetUint(json, key, &v) ? v : 0;
 }
 }  // namespace
 
@@ -439,11 +442,14 @@ Event VoiceTurn::receive(const std::string& json) {
         !jsonGetString(json, "target", &lang) || lang != target) {
       error = "incompatible_hello"; return Event::Error;
     }
-    maxFrames = numField(json, "max_frames");
-    deadlineMs = numField(json, "turn_timeout_ms");
-    if (!maxFrames || !deadlineMs || deadlineMs >= 30000 || maxFrames > deadlineMs / 20 + 1500) {
-      maxFrames = 0; error = "invalid_limits"; return Event::Error;
+    const auto frames = numField(json, "max_frames");
+    const auto deadline = numField(json, "turn_timeout_ms");
+    if (!frames || frames > cfg::kDefaultMaxFrames ||
+        deadline < cfg::kMinServerResultMs || deadline > cfg::kMaxServerResultMs) {
+      maxFrames = 0; deadlineMs = 0; error = "invalid_limits"; return Event::Error;
     }
+    maxFrames = static_cast<unsigned>(frames);
+    deadlineMs = static_cast<unsigned>(deadline);
     phase = Phase::Ready; return Event::Hello;
   }
   if (type == "journal" || type == "shadow" || type == "pong") return Event::Ignore;

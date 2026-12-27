@@ -95,10 +95,16 @@ int main(void) {
   CHECK(g.sent_count == 1);
   CHECK(app_can_stream_audio(&a) == 0);
 
-  app_on_text(&a, "{\"type\":\"hello\",\"version\":5,\"max_frames\":2750}", 60);
+  app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":3001}", 55);
+  CHECK(a.connected == 0);
+  app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":3000.1}", 56);
+  CHECK(a.connected == 0);
+  app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":18446744073709554616}", 57);
+  CHECK(a.connected == 0);
+  app_on_text(&a, "{\"type\":\"hello\",\"version\":5,\"max_frames\":3000}", 60);
   CHECK(a.connected == 1);
   CHECK(a.state == APP_STATE_IDLE);
-  CHECK(a.max_turn_ms == AUDIO_MAX_TURN_MS);
+  CHECK(a.max_turn_ms == 60000U);
   CHECK(app_can_stream_audio(&a) == 0);
 
   /* PTT nhấn -> listen start kèm source/target/turn_id/audio_params; nhả -> listen stop kèm turn_id. */
@@ -171,7 +177,7 @@ int main(void) {
   CHECK(a.state == APP_STATE_LISTENING);
   CHECK(a.turn_count == 1);
 
-  /* Giới hạn 30 s: tick tự gửi listen stop cho t3. */
+  /* Giới hạn 60 s: tick tự gửi listen stop cho t3. */
   g.sent_count = 0;
   app_tick(&a, 5000 + AUDIO_MAX_TURN_MS - 1);
   CHECK(g.sent_count == 0);

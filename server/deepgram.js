@@ -1,6 +1,48 @@
 'use strict';
 
 const WebSocket = require('ws');
+const { AUDIO, FRAME_BYTES, PCM_BYTES_PER_SECOND, MAX_AUDIO_SECONDS } = require('./audio-format');
+
+const FRAME_SEC = AUDIO.frame_duration / 1000;
+const TIME_EPSILON_SEC = 1e-9; // Floating-point roundoff, far below one PCM sample.
+const MAX_REPLAY_BYTES = MAX_AUDIO_SECONDS * PCM_BYTES_PER_SECOND;
+
+// Find the longest suffix of the timed, overlapping output that matches the
+// prefix of this final. A prefix table bounds the work even on repeated words.
+function finalOverlap(output, words, start) {
+  let begin = output.length;
+  while (begin > 0 && output.length - begin < words.length &&
+      output[begin - 1].end > start + TIME_EPSILON_SEC) begin--;
+  if (begin === output.length) return 0;
+  const prefix = new Array(words.length).fill(0);
+  for (let i = 1, n = 0; i < words.length; i++) {
+    while (n && words[i].key !== words[n].key) n = prefix[n - 1];
+    if (words[i].key === words[n].key) n++;
+    prefix[i] = n;
+  }
+  let n = 0;
+  for (let i = begin; i < output.length; i++) {
+    while (n && output[i].key !== words[n]?.key) n = prefix[n - 1];
+    if (output[i].key === words[n]?.key) n++;
+  }
+  return n;
+}
+
+function mergeFinals(finals) {
+  if (finals.every(part => part.start !== null)) finals.sort((a, b) => a.start - b.start);
+  const output = [];
+  for (const { words, start, end } of finals) {
+    // Untimed parts and touching/disjoint spans cannot establish overlap.
+    const overlap = start !== null && end > start + TIME_EPSILON_SEC
+      ? finalOverlap(output, words, start) : 0;
+    for (let i = 0; i < overlap; i++) {
+      const existing = output[output.length - overlap + i];
+      existing.end = Math.max(existing.end, end);
+    }
+    for (let i = overlap; i < words.length; i++) output.push({ ...words[i], end });
+  }
+  return output.map(word => word.text).join(' ');
+}
 
 function validateApiKey(raw) {
   if (typeof raw !== 'string') return null;
@@ -17,10 +59,10 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
   const cleanKey = validateApiKey(key);
   const safeTimeout = Math.max(50, Math.floor(Number(timeout) || 20000));
   const keepAliveMs = Math.min(8000, Math.max(25, Math.floor(Number(options.keepAliveMs) || 4000)));
-  const maxBufferedBytes = Math.max(640, Math.floor(Number(options.maxBufferedBytes) || 512 * 1024));
-  const maxReplayBytes = Math.min(60 * 32000, Math.max(640,
-    Math.floor(Number(options.maxReplayBytes) || 60 * 32000)));
-  const maxChunks = Math.ceil(maxReplayBytes / 640);
+  const maxBufferedBytes = Math.max(FRAME_BYTES, Math.floor(Number(options.maxBufferedBytes) || 512 * 1024));
+  const maxReplayBytes = Math.min(MAX_REPLAY_BYTES, Math.max(FRAME_BYTES,
+    Math.floor(Number(options.maxReplayBytes) || MAX_REPLAY_BYTES)));
+  const maxChunks = Math.ceil(maxReplayBytes / FRAME_BYTES);
   const maxReconnects = Number.isInteger(options.maxReconnects) ? Math.max(0, options.maxReconnects) : 1;
   const reconnectBaseMs = Math.max(0, Math.floor(Number(options.reconnectBaseMs) || 0));
   let reconnectTimer = null;
@@ -46,8 +88,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
     model: 'nova-3',
     language,
     encoding: 'linear16',
-    sample_rate: '16000',
-    channels: '1',
+    sample_rate: String(AUDIO.sample_rate),
+    channels: String(AUDIO.channels),
     // PTT turn: no server endpointing/interim chopping (Devin graft).
     endpointing: 'false',
     interim_results: 'false'
@@ -62,7 +104,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
   let flushTimer = null;
   let closeSent = false;
   const finals = [];
-  const finalOffsets = new Set();
+  const finalOffsets = new Map();
   let finalBytes = 0;
   let finalCoveredSec = 0;
   let sawFinalTiming = false;
@@ -297,17 +339,28 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
         if (msg.is_final) {
           const timed = Number.isFinite(msg.start) && msg.start >= 0 &&
             Number.isFinite(msg.duration) && msg.duration >= 0;
-          // Without a timestamp there is no stable segment identity. Preserve
-          // repeated speech rather than guessing that equal text is a duplicate.
-          if (text && (!timed || !finalOffsets.has(msg.start))) {
-            finalBytes += Buffer.byteLength(text);
-            if (finals.length >= maxChunks || finalBytes > 64 * 1024) return fail('result_limit');
-            finals.push({ text, start: timed ? msg.start : null });
-            if (timed) finalOffsets.add(msg.start);
+          const end = timed ? msg.start + msg.duration : null;
+          const existing = timed ? finalOffsets.get(msg.start) : undefined;
+          if (text && (!existing || (timed && end > existing.end + TIME_EPSILON_SEC))) {
+            const words = text.split(/\s+/u).map(text => ({ text, key: text.normalize() }));
+            // At the same offset keep the first final, except for a strictly
+            // longer timed cumulative extension with an identical word prefix.
+            if (!existing || (words.length > existing.words.length &&
+                existing.words.every((w, i) => w.key === words[i].key))) {
+              const bytes = Buffer.byteLength(text);
+              finalBytes += bytes - (existing?.bytes ?? 0);
+              if ((!existing && finals.length >= maxChunks) || finalBytes > 64 * 1024) return fail('result_limit');
+              if (existing) Object.assign(existing, { words, end, bytes });
+              else {
+                const part = { words, start: timed ? msg.start : null, end, bytes };
+                finals.push(part);
+                if (timed) finalOffsets.set(msg.start, part);
+              }
+            }
           }
           if (timed) {
             sawFinalTiming = true;
-            finalCoveredSec = Math.max(finalCoveredSec, msg.start + msg.duration);
+            finalCoveredSec = Math.max(finalCoveredSec, end);
           }
         }
         return;
@@ -316,25 +369,21 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
       if (msg.type === 'Metadata') {
         if (!stopping || !closeSent) return;
         if (!Number.isFinite(msg.duration)) return fail('missing_metadata');
-        if (typeof msg.duration === 'number' && Number.isFinite(msg.duration)) {
-          const expectedSec = socketSentBytes / 32000;
-          // Detect truncated stream where processed audio duration is substantially shorter than sent PCM
-          if (
-            expectedSec > 0 &&
-            (msg.duration <= 0 || Math.abs(msg.duration - expectedSec) > Math.max(0.05, expectedSec * 0.5) ||
-             (sawFinalTiming && finalCoveredSec + 0.005 < expectedSec * 0.9))
-          ) {
-            noReconnect = true;
-            fail('duration_short', { expectedSec: Number(expectedSec.toFixed(3)), actualSec: msg.duration });
-            return;
-          }
+        const expectedSec = socketSentBytes / PCM_BYTES_PER_SECOND;
+        // PCM16 mono at 16 kHz: a 640-byte frame is 320 samples / 20 ms.
+        // Allow one frame of boundary jitter, not a percentage of Metadata.
+        // Keep the 90% final coverage gate and reduce its slack on tiny turns
+        // so a one-frame final cannot validate a two-frame recording.
+        const finalSlack = Math.min(FRAME_SEC, expectedSec / 4);
+        if (expectedSec > 0 && (msg.duration <= 0 ||
+            Math.abs(msg.duration - expectedSec) > FRAME_SEC + TIME_EPSILON_SEC ||
+            (sawFinalTiming && finalCoveredSec + finalSlack + TIME_EPSILON_SEC < expectedSec * 0.9))) {
+          noReconnect = true;
+          fail('duration_short', { expectedSec: Number(expectedSec.toFixed(3)), actualSec: msg.duration });
+          return;
         }
-        if (stopping) {
-          onSuccess?.();
-          // Only reorder if every segment can be placed on the timeline.
-          if (finals.every(part => part.start !== null)) finals.sort((a, b) => a.start - b.start);
-          settle(finals.map(part => part.text).join(' '));
-        }
+        onSuccess?.();
+        settle(mergeFinals(finals));
         return;
       }
 

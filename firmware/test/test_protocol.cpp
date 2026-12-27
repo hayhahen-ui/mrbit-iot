@@ -183,6 +183,33 @@ int main() {
     CHECK(turn.error == "turn_timeout");
   }
 
+  {
+    using proto::Event;
+    auto ack = [](const char* frames, const char* deadline) {
+      return std::string(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":)") + frames +
+          R"(,"turn_timeout_ms":)" + deadline +
+          R"(,"audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})";
+    };
+    for (const char* deadline : {"50", "25000", "29500"}) {
+      proto::VoiceTurn turn;
+      turn.hello("ko");
+      CHECK(turn.receive(ack("3000", deadline)) == Event::Hello);
+      CHECK(turn.maxFrames == 3000);
+      CHECK(!turn.start(false, "ko").empty());
+      CHECK(turn.stop(3001).empty());
+      CHECK(!turn.stop(3000).empty());
+    }
+    for (const auto& limits : {ack("3001", "29500"), ack("4294970296", "25000"),
+                               ack("18446744073709554616", "25000"), ack("0", "25000"),
+                               ack("3000", "29501"), ack("3000", "49")}) {
+      proto::VoiceTurn turn;
+      turn.hello("ko");
+      CHECK(turn.receive(limits) == Event::Error);
+      CHECK(turn.error == "invalid_limits");
+      CHECK(turn.maxFrames == 0);
+    }
+  }
+
   if (gFail) {
     std::printf("test_protocol: %d failure(s)\n", gFail);
     return 1;
