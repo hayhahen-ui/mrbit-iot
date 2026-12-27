@@ -128,13 +128,23 @@ int main() {
     CHECK(pr.opcode() == wsframe::kBinary);
     CHECK(pr.payloadRemaining() == 256);
   }
-  // 64-bit length.
+  // Oversized binary rejected from the header alone.
   {
     wsframe::ServerFrameParser pr;
     const uint8_t frame[] = {0x82, 0x7F, 0, 0, 0, 0, 0, 1, 0, 0};  // 65536
     CHECK(pr.feed(frame, 10) == 10);
-    CHECK(pr.headerReady());
-    CHECK(pr.payloadRemaining() == 65536);
+    CHECK(pr.error());
+    CHECK(!pr.headerReady());
+  }
+  {
+    wsframe::ServerFrameParser pr;
+    const uint8_t maxBinary[] = {0x82, 126, 0x10, 0x00};
+    CHECK(pr.feed(maxBinary, sizeof(maxBinary)) == sizeof(maxBinary));
+    CHECK(pr.headerReady() && pr.payloadRemaining() == 4096);
+    pr.reset();
+    const uint8_t oversized[] = {0x81, 126, 0x80, 0x01};
+    CHECK(pr.feed(oversized, sizeof(oversized)) == sizeof(oversized));
+    CHECK(pr.error());
   }
   // Close len 2.
   {

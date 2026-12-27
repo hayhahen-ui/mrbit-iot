@@ -33,7 +33,7 @@ async function service(t, { env = {}, ...options } = {}) {
   let server, port;
   async function restart() {
     if (server) await new Promise(resolve => server.close(resolve));
-    server = createServer(config);
+    server = createServer({ secureDeviceTransport: () => true, ...config });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     port = server.address().port;
   }
@@ -853,8 +853,10 @@ test('Firmware v6 requires IDs and rejects stale controls without ending the act
   }
   assert.equal((await ws.next()).type, 'stt');
   assert.equal((await ws.next()).state, 'skipped');
-  ws.send({ ...start, turn_id: 'a' }, { ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'b' });
+  ws.send({ ...start, turn_id: 'a' }, { ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'b' },
+    { ...stop, turn_id: 'a' });
   assert.equal((await ws.next()).code, 'invalid_turn_id');
+  assert.equal((await ws.next()).code, 'stale_turn');
   assert.equal((await ws.next()).code, 'frame_count_mismatch');
   assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
 });
@@ -1005,6 +1007,7 @@ test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t =
   assert.equal((await ws.next()).type, 'hello');
   const ping = await ws.next();
   assert.equal(ping.op, 9);
+  ws.raw(frame(ping.payload, 10));
   ws.send(start, pcm, stop);
   let msg = await ws.next();
   while (msg.op === 9) msg = await ws.next();
@@ -1013,4 +1016,44 @@ test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t =
   msg = await ws.next();
   while (msg.op === 9) msg = await ws.next();
   assert.equal(msg.code, 'session_turn_limit');
+});
+
+test('device upgrade defaults to WSS-only and rejects an untrusted forwarded header', async t => {
+  const s = await service(t, { secureDeviceTransport: undefined });
+  assert.equal((await s.connect()).status, 403);
+  assert.equal((await s.connect({ 'X-Forwarded-Proto': 'https' })).status, 403);
+});
+
+test('trusted TLS proxy only accepts exact HTTPS and device credentials stay scoped', async t => {
+  const s = await service(t, { secureDeviceTransport: undefined, env: {
+    WS_TRUST_TLS_PROXY: '1', DEVICE_TOKENS: 'board:device-test-token,other:browser-test-token',
+    TRANSLATE_ACCESS_TOKEN: 'browser-test-token'
+  } });
+  const auth = (id, token) => ({ 'Device-Id': id, Authorization: `Bearer ${token}` });
+  const https = { 'X-Forwarded-Proto': 'https' };
+  assert.equal((await s.connect({ 'X-Forwarded-Proto': 'https, http' }, '/ws/audio', auth('board', 'device-test-token'))).status, 403);
+  assert.equal((await s.connect(https, '/ws/audio', auth('other', 'browser-test-token'))).status, 401);
+  assert.equal((await s.connect({ ...https, 'X-Device-Id': 'other' }, '/ws/audio', auth('board', 'device-test-token'))).status, 401);
+  const ws = await s.connect(https, '/ws/audio', auth('board', 'device-test-token'));
+  assert.equal(ws.status, 101);
+  ws.send(hello);
+  assert.equal((await ws.next()).type, 'hello');
+  const health = await (await s.request('/healthz')).json();
+  assert.deepEqual(health.funnel, { upgradeSeen: 4, secure: 3, authenticated: 1, upgraded: 1,
+    hello: 1, asr: 0, translated: 0, tts: 0 });
+  assert.doesNotMatch(JSON.stringify(health.funnel), /token|board/);
+});
+
+test('WebSocket rejects a message over the hard size limit and closes on missed correlated pong', async t => {
+  const s = await service(t, { env: { WS_MAX_FRAME_BYTES: '640', WS_HEARTBEAT_MS: '60' } });
+  const oversized = await s.connect();
+  oversized.raw(frame(Buffer.alloc(641), 2));
+  assert.equal((await oversized.next()).payload.readUInt16BE(0), 1009);
+  const silent = await s.connect();
+  const ping = await silent.next();
+  assert.equal(ping.op, 9);
+  silent.raw(frame(Buffer.alloc(0), 10));
+  const closed = await silent.next();
+  assert.equal(closed.op, 8);
+  assert.equal(closed.payload.readUInt16BE(0), 1001);
 });

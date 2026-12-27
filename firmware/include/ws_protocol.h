@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include "kaizen_policy.h"
 
 namespace wsproto {
 
@@ -32,6 +33,7 @@ struct ReconnectBackoff {
   unsigned long stableMs = 30000;
   unsigned long currentMs = 5000;
   unsigned long lastAttemptMs = 0;
+  unsigned long delayMs = 5000;
   unsigned long connectedAtMs = 0;
   bool hasAttempted = false;
   bool isOpen = false;
@@ -42,7 +44,7 @@ struct ReconnectBackoff {
     baseMs = base;
     maxMs = maxVal;
     stableMs = stable;
-    currentMs = base;
+    currentMs = delayMs = base;
     lastAttemptMs = 0;
     connectedAtMs = 0;
     hasAttempted = false;
@@ -54,7 +56,7 @@ struct ReconnectBackoff {
   bool canAttempt(unsigned long nowMs) const {
     if (isOpen) return false;
     if (!hasAttempted) return true;
-    return (nowMs - lastAttemptMs) >= currentMs;
+    return (nowMs - lastAttemptMs) >= delayMs;
   }
 
   void onAttemptStart(unsigned long nowMs) {
@@ -76,6 +78,14 @@ struct ReconnectBackoff {
     helloAcked = false;
     stabilized = false;
     advanceBackoff();
+    delayMs = currentMs;
+  }
+
+  void onConnectFail(unsigned long now, uint32_t entropy) {
+    onConnectFail();
+    lastAttemptMs = now;
+    hasAttempted = true;
+    delayMs = kaizen::jitter(currentMs, entropy);
   }
 
   void onConnected(unsigned long nowMs) {
@@ -112,6 +122,13 @@ struct ReconnectBackoff {
     if (!wasStable) {
       advanceBackoff();
     }
+    delayMs = currentMs;
+  }
+
+  void onDisconnect(unsigned long now, uint32_t entropy) {
+    if (!isOpen) return;
+    onDisconnect(now);
+    delayMs = kaizen::jitter(currentMs, entropy);
   }
 };
 

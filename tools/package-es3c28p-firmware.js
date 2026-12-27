@@ -2,11 +2,13 @@
 'use strict';
 
 const fs = require('fs');
+const { createHash } = require('node:crypto');
 const os = require('os');
 const path = require('path');
 const {
   ES3C28P_EXPECTED_PARTS,
   sha256Hex,
+  readFirmwarePart,
   buildEs3c28pManifest,
   verifyFirmwarePackage
 } = require('../server/es3c28p-firmware');
@@ -30,7 +32,8 @@ function packageEs3c28pFirmware({
   outDir = path.join(__dirname, '..', 'web', 'firmware', 'es3c28p'),
   bootApp0Path = null,
   version = null,
-  generatedAt = null
+  generatedAt = null,
+  textApp = path.resolve(outDir) === path.join(__dirname, '..', 'web', 'firmware', 'es3c28p')
 } = {}) {
   let pkgVersion = version;
   if (!pkgVersion) {
@@ -59,7 +62,7 @@ function packageEs3c28pFirmware({
   };
 
   for (const [key, srcPath] of Object.entries(sources)) {
-    if (!fs.existsSync(srcPath)) {
+    if (!fs.existsSync(srcPath) && !(key === 'app' && fs.existsSync(srcPath + '.b64'))) {
       throw new Error(`Thiếu tệp build cho ${key}: ${srcPath} (hãy chạy: pio run -d firmware -e es3c28p)`);
     }
   }
@@ -72,9 +75,14 @@ function packageEs3c28pFirmware({
   for (const spec of ES3C28P_EXPECTED_PARTS) {
     const src = sources[spec.name];
     const dst = path.join(outDir, spec.path);
-    const buf = fs.readFileSync(src);
-    if (path.resolve(src) !== path.resolve(dst)) {
+    const buf = spec.name === 'app' ? readFirmwarePart(buildDir, spec.path) : fs.readFileSync(src);
+    if (!buf) throw new Error('Missing firmware image');
+    if (spec.name === 'app' && textApp) {
+      fs.writeFileSync(dst + '.b64', buf.toString('base64'));
+      fs.rmSync(dst, { force: true });
+    } else if (path.resolve(src) !== path.resolve(dst) || !fs.existsSync(dst)) {
       fs.writeFileSync(dst, buf);
+      if (spec.name === 'app') fs.rmSync(dst + '.b64', { force: true });
     }
     const digest = sha256Hex(buf);
     partsMeta.push({
@@ -84,6 +92,7 @@ function packageEs3c28pFirmware({
       offsetHex: spec.offsetHex,
       size: buf.length,
       sha256: digest,
+      md5: createHash('md5').update(buf).digest('hex'),
       role: spec.role
     });
     sumLines.push(`${digest}  ${spec.path}`);

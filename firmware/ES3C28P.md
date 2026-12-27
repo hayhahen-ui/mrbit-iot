@@ -83,16 +83,16 @@ xác nhận bằng đo mic/loa trên bo thật.
   Nút cứng GPIO14/21 dùng song song. Tắt bằng `-DMRBIT_TOUCH_PTT=0`.
   **TODO bo thật:** trục tọa độ có thể hoán đổi/đảo theo MADCTL.
 - **Mạng/bảo mật:** WSS mặc định `wss://mrbit-iot.onrender.com/ws/audio`,
-  TLS verify bằng CA pin (`GATEWAY_CA_PEM` trong `secrets.h` hoặc
+  TLS verify bằng CA pin (CA công khai ghim hoặc
   LittleFS `/certs/gateway_ca.pem`), **không `setInsecure()`**, thiếu CA
   thì không mở WSS. Không API key cloud trên thiết bị; chỉ device token
   riêng từng máy.
 - **Provisioning NVS:** namespace `mrbit`, khóa `wifi_ssid`, `wifi_pass`,
-  `gw_url`, `device_id`, `device_token`; NVS thắng `secrets.h`. Nạp qua
+  `gw_url`, `device_id`, `device_token`; không nhúng thông tin xác thực khi build. Nạp qua
   serial vật lý (USB trực tiếp): gửi từng dòng
   `prov_set wifi_ssid=<SSID>`, `prov_set wifi_pass=<pass>`,
   `prov_set device_token=<token>`, rồi `prov_reboot`. Log chỉ in độ dài,
-  không in giá trị. CA pin vẫn qua `secrets.h`/LittleFS như bản cũ
+  không in giá trị. CA pin công khai mặc định hoặc qua LittleFS
   (TODO: provisioning CA qua serial khi có bo).
 
 ## Build
@@ -115,12 +115,12 @@ vận hành và kiểm tra tại `/guide`. Dùng cổng USB Serial/JTAG tích h�
 
 Để đóng gói lại từ thư mục gốc trên Ubuntu có PlatformIO Core 6.1.18 và
 `ca-certificates`, chạy `python3 firmware/package_web.py`. Kiểm tra và commit
-cả manifest và bốn tệp bin trong `web/es3c28p` khi cập nhật firmware.
+manifest, `SHA256SUMS` và bốn vùng flash trong `web/firmware/es3c28p` khi cập nhật firmware.
 Script dựng env `es3c28p` trong thư mục tạm, bỏ qua hai header cấu hình
 cục bộ và ghim GTS Root R4 cho gateway. Kiểm tra lại CA khi chứng chỉ đổi.
 
-Bản web dùng USB CDC 115200, xác nhận `MRBIT WEB?` rồi nhận JSON như
-`provision.py`. Cả hồ sơ được ghi một lần vào NVS `mrbit-web/profile`.
+Bản web dùng USB CDC 115200, xác nhận `MRBIT?` rồi nhận JSON như
+`provision.py`. Cấu hình được ghi vào NVS `mrbit`.
 Sau khi chuyển từ bản thủ công, nhập lại cấu hình. Nạp lại bản web giữ
 phân vùng NVS. Cần bảo vệ bo và bản sao flash vì NVS mặc định chưa mã hóa.
 Các lệnh `prov_set` và cấu hình CA thủ công áp dụng cho bản tự build bên dưới.
@@ -142,7 +142,7 @@ Các lệnh `prov_set` và cấu hình CA thủ công áp dụng cho bản tự 
 ```
 [boot] board=ES3C28P mic=ES8311
 [audio] ES8311 ready 16kHz MCLK 4.096MHz
-[boot] secrets.h chua cau hinh (CHANGE_ME)        <- nếu chưa provisioning
+[boot] runtime provisioning required        <- nếu chưa provisioning
 [boot] thieu CA pin gateway (...)                  <- nếu chưa nạp CA
 [ws] hello ok session=...
 [turn] start id=t1 dir=vi_to_foreign

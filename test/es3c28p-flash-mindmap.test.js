@@ -14,6 +14,7 @@ const {
   ES3C28P_EXPECTED_PARTS,
   ES3C28P_FLASH_SIZE_BYTES,
   sha256Hex,
+  readFirmwarePart,
   inspectEsp32S3Image,
   inspectPartitionTable16MB,
   verifyFirmwarePackage
@@ -75,7 +76,11 @@ function httpGetBuffer(port, requestPath, method = 'GET') {
 function copyFirmwareDirToTemp() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mrbit-es3c28p-pkg-'));
   for (const entry of fs.readdirSync(FIRMWARE_DIR)) {
-    fs.copyFileSync(path.join(FIRMWARE_DIR, entry), path.join(tmp, entry));
+    if (entry === 'firmware.bin.b64') {
+      fs.writeFileSync(path.join(tmp, 'firmware.bin'), readFirmwarePart(FIRMWARE_DIR, 'firmware.bin'));
+    } else {
+      fs.copyFileSync(path.join(FIRMWARE_DIR, entry), path.join(tmp, entry));
+    }
   }
   return tmp;
 }
@@ -101,7 +106,7 @@ test('ES3C28P package: đủ 4 phân đoạn bootloader/partitions/boot_app0/app
     assert.equal(part.name, name);
     assert.equal(part.path, file);
     assert.equal(part.offset, offset);
-    const raw = fs.readFileSync(path.join(FIRMWARE_DIR, file));
+    const raw = readFirmwarePart(FIRMWARE_DIR, file);
     assert.equal(part.size, raw.length);
     assert.equal(part.sha256, sha256Hex(raw));
   }
@@ -831,4 +836,35 @@ test('UI /mindmap-es3c28p: 5 nhánh tương tác lọc, tìm kiếm, đóng/mở
   checks[2].checked = true;
   checks[0].handler();
   assert.equal(progressEl.textContent, 'Tiến độ phiên: 2/5 mục');
+});
+
+test('legacy download URLs serve exactly the canonical verified SHA package', async () => {
+  const gateway = await startTestGateway();
+  try {
+    assert.equal(fs.existsSync(path.join(ROOT_DIR, 'web/es3c28p/firmware.bin')), false);
+    assert.equal(fs.existsSync(path.join(FIRMWARE_DIR, 'firmware.bin')), false);
+    assert.equal((await httpGetBuffer(gateway.port, '/firmware/es3c28p/firmware.bin.b64')).status, 404);
+    const canonical = await httpGetBuffer(gateway.port, '/firmware/es3c28p/manifest.json');
+    assert.equal(canonical.status, 200);
+    const alias = await httpGetBuffer(gateway.port, '/es3c28p/manifest.json');
+    assert.deepEqual(alias.buffer, canonical.buffer);
+    for (const part of canonical.json.builds[0].parts) {
+      const file = await httpGetBuffer(gateway.port, '/es3c28p/' + part.path);
+      assert.equal(file.headers['x-content-sha256'], part.sha256);
+      assert.equal(sha256Hex(file.buffer), part.sha256);
+    }
+  } finally { await gateway.close(); }
+});
+
+
+test('encoded ES3C28P image rejects ambiguous storage and invalid Base64', () => {
+  const dir = copyFirmwareDirToTemp();
+  try {
+    const raw = path.join(dir, 'firmware.bin');
+    fs.writeFileSync(raw + '.b64', fs.readFileSync(raw).toString('base64'));
+    assert.equal(verifyFirmwarePackage(dir).code, 'ambiguous_artifact');
+    fs.rmSync(raw);
+    fs.appendFileSync(raw + '.b64', '\n');
+    assert.equal(verifyFirmwarePackage(dir).code, 'invalid_artifact_encoding');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

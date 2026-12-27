@@ -2,14 +2,12 @@
 #include <cstddef>
 #include <cstdint>
 
-// secrets.h (gitignored) chua WIFI_SSID/WIFI_PASSWORD/GATEWAY_WSS_URL/DEVICE_TOKEN
-// va tuy chon GATEWAY_CA_PEM. Khong co secrets.h -> dung secrets.example.h (CHANGE_ME)
-// va firmware tu choi ket noi (fail-safe), khong hardcode secret trong ma nguon.
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#include "secrets.example.h"
+// Compile-time credentials and TLS bypasses are forbidden for all targets.
+#if __has_include("secrets.h") || defined(WIFI_SSID) || defined(WIFI_PASSWORD) || \
+    defined(DEVICE_ID) || defined(DEVICE_TOKEN) || defined(MRBIT_ALLOW_INSECURE)
+#error "MRBIT: provision credentials at runtime; insecure builds are forbidden"
 #endif
+#include "secrets.example.h"
 
 // Pinout ESP32-S3 N16R8 — CAM GPIO 35/36/37 (Octal PSRAM) va strapping 0/3/45/46.
 // Doi chieu docs/references/PINOUT_NOTES.md truoc khi sua.

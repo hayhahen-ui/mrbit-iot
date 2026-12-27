@@ -9,6 +9,7 @@ namespace wsframe {
 enum Opcode : uint8_t { kContinuation = 0, kText = 1, kBinary = 2, kClose = 8, kPing = 9, kPong = 10 };
 
 // Translation includes both text and translatedText. Allow UTF-8 and JSON escaping.
+constexpr size_t kMaxBinaryPayload = 4096;
 constexpr size_t kMaxTextPayload = 32768;
 
 std::string base64Encode(const uint8_t* data, size_t n);

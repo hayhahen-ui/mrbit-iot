@@ -47,10 +47,10 @@ function deviceTokens(env, injected) {
   }
   if (!injected && !raw && validToken(env.DEVICE_TOKEN)) {
     const devId = typeof env.DEVICE_ID === 'string' ? env.DEVICE_ID.trim() : '';
-    tokens.set(devId || '*', env.DEVICE_TOKEN.trim());
+    if (validId(devId)) tokens.set(devId, env.DEVICE_TOKEN.trim());
   }
   for (const [id, token] of tokens) {
-    if ((!validId(id) && id !== '*') || !validToken(token)) tokens.delete(id);
+    if (!validId(id) || !validToken(token)) tokens.delete(id);
   }
   return tokens;
 }
@@ -61,6 +61,14 @@ function createDeviceGateway(options) {
   const trade = createTradeService(options);
   const tokens = deviceTokens(env, options.deviceTokens);
   const journalKey = validateApiKey(env.JOURNAL_ACCESS_TOKEN) || '';
+  const otherTokens = new Set([journalKey, env.TRANSLATE_ACCESS_TOKEN, env.PROVISION_ACCESS_TOKEN]
+    .map(value => typeof value === 'string' ? value.trim() : '').filter(Boolean));
+  for (const [id, token] of tokens) if (otherTokens.has(token)) tokens.delete(id);
+  const secureTransport = options.secureTransport ?? (req => req.socket.encrypted === true ||
+    (env.WS_TRUST_TLS_PROXY === '1' && req.headers['x-forwarded-proto'] === 'https'));
+  const funnel = Object.seal({ upgradeSeen: 0, secure: 0, authenticated: 0, upgraded: 0,
+    hello: 0, asr: 0, translated: 0, tts: 0 });
+  const count = stage => { funnel[stage] = Math.min(Number.MAX_SAFE_INTEGER, funnel[stage] + 1); };
   const upgrades = makeLimiter(env.WS_UPGRADE_RATE_LIMIT_PER_MINUTE || env.WS_RATE_LIMIT_PER_MINUTE);
   const controls = makeLimiter(env.WS_RATE_LIMIT_PER_MINUTE);
   const journal = makeLimiter(env.JOURNAL_RATE_LIMIT_PER_MINUTE);
@@ -94,9 +102,11 @@ function createDeviceGateway(options) {
 
   function authenticate(req, allowJournal = false) {
     const id = req.headers['device-id'] ?? req.headers['x-device-id'];
+    if (req.headers['device-id'] && req.headers['x-device-id'] &&
+        req.headers['device-id'] !== req.headers['x-device-id']) return { status: 401, code: 'unauthorized' };
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
-    const expected = tokens.get(id) ?? tokens.get('*');
+    const expected = tokens.get(id);
     if (!validId(id) || !expected || !authorize(req, [expected])) return { status: 401, code: 'unauthorized' };
     return { id };
   }
@@ -242,6 +252,7 @@ function createDeviceGateway(options) {
         throw err;
       }
       if (!isCurrent()) return;
+      count('asr');
       if (text.length > 2000) return error(ws, 'transcript_too_long', turnMeta);
       send(ws, { type: 'stt', text, source, locale: languageInfo(source).locale, ...turnMeta });
       const state = (st, extra) => send(ws, { type: 'tts', state: st, ...turnMeta, ...extra });
@@ -282,6 +293,7 @@ function createDeviceGateway(options) {
         result.provider !== 'none' &&
         Boolean(result.translatedText?.trim()) &&
         text.normalize() !== result.translatedText.trim().normalize();
+      if (matched) count('translated');
       const translation = matched ? result.translatedText : '';
       if (result) {
         send(ws, {
@@ -308,6 +320,7 @@ function createDeviceGateway(options) {
             : await speech.synthesize(translation, target, signal, { deadlineAt });
           if (!isCurrent()) return;
           if (!out.length || out.length % 2) throw new Error('invalid_pcm');
+          count('tts');
           onTtsState(true);
           state('start', { target, locale: languageInfo(target).locale, audio_params: AUDIO });
           // Pace PCM so that an ESP32 with a small DMA buffer can still handle
@@ -535,6 +548,9 @@ function createDeviceGateway(options) {
           const parsedStopTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
           if (parsedStopTurn.invalid) return error(ws, 'invalid_turn_id');
           if (clientVersion >= 6 && !parsedStopTurn.present) return error(ws, 'stale_turn');
+          if (parsedStopTurn.present && parsedStopTurn.value !== activeTurnId) {
+            return error(ws, 'stale_turn', { turn_id: parsedStopTurn.value });
+          }
           if ((msg.frame_count !== undefined && (!Number.isInteger(msg.frame_count) || msg.frame_count !== frames.length)) ||
               (clientVersion >= 6 && msg.frame_count === undefined)) {
             const n = frames.length, id = activeTurnId;
@@ -544,9 +560,6 @@ function createDeviceGateway(options) {
             countAudio(n, id).catch(() => {});
             notifyIfIdle();
             return error(ws, 'frame_count_mismatch', parsedStopTurn.present ? { turn_id: parsedStopTurn.value } : undefined);
-          }
-          if (parsedStopTurn.present && parsedStopTurn.value !== activeTurnId) {
-            return error(ws, 'stale_turn', { turn_id: parsedStopTurn.value });
           }
         }
         if (job) return error(ws, 'busy');
@@ -594,6 +607,7 @@ function createDeviceGateway(options) {
           target = to;
           clientVersion = Number(msg.version) || 0;
           ready = true;
+          count('hello');
           return send(ws, {
             type: 'hello',
             version: 6,
@@ -712,8 +726,11 @@ function createDeviceGateway(options) {
     server.on('upgrade', (req, socket, head) => {
       socket.on('error', () => socket.destroy());
       socket.setTimeout(5000, () => socket.destroy());
-      if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
       if (req.url !== WS_PATH) return reject(socket, 404, 'not_found');
+      count('upgradeSeen');
+      if (!secureTransport(req)) return reject(socket, 403, 'wss_required');
+      count('secure');
+      if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
       const ip = clientKey(req);
       const rate = upgrades.take(ip, now());
       if (!rate.allowed || sockets.size >= maxConnections) {
@@ -724,9 +741,11 @@ function createDeviceGateway(options) {
       }
       const auth = authenticate(req);
       if (auth.status) return reject(socket, auth.status, auth.code);
+      count('authenticated');
       const sess = session(auth.id, ip);
       const ws = upgrade(req, socket, head, sess);
       if (ws) {
+        count('upgraded');
         sess.setWs(ws);
         sockets.add(socket);
         socket.on('close', () => {
@@ -824,6 +843,7 @@ function createDeviceGateway(options) {
       draining,
       deviceAuthConfigured: tokens.size > 0,
       journalAuthConfigured: Boolean(tokens.size || journalKey),
+      funnel: { ...funnel },
       asrConfigured: speech.status.asrConfigured,
       ttsConfigured: speech.status.ttsConfigured,
       ...trade.getStatus()

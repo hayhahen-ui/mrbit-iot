@@ -21,6 +21,8 @@ const {
 } = require('./provision');
 const {
   ALLOWED_FIRMWARE_FILES,
+  sha256Hex,
+  readFirmwarePart,
   verifyFirmwarePackage
 } = require('./es3c28p-firmware');
 
@@ -84,10 +86,7 @@ const DEVICE_FILES = new Map([
   ['/guide', ['guide.html', 'text/html; charset=utf-8']],
   ['/device.css', ['device.css', 'text/css']],
   ['/firmware.js', ['firmware.js', 'text/javascript']],
-  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']],
-  ['/es3c28p/manifest.json', ['es3c28p/manifest.json', 'application/json']],
-  ...['bootloader', 'partitions', 'boot_app0', 'firmware'].map(name =>
-    [`/es3c28p/${name}.bin`, [`es3c28p/${name}.bin`, 'application/octet-stream']])
+  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']]
 ]);
 const PWA_FILES = new Map([
   ['/manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
@@ -1128,6 +1127,7 @@ async function translateText(
     cloudFailed = true;
   }
 
+  signal?.throwIfAborted?.();
   if (fatalProviderError) throw fatalProviderError;
 
   const dictHit = lookupDictionary(cleanText, normSource, normTarget);
@@ -1148,7 +1148,7 @@ async function translateText(
   }
 
   return {
-    translatedText: cleanText,
+    translatedText: '',
     source: normSource,
     target: normTarget,
     provider: 'none',
@@ -1325,6 +1325,13 @@ function sendProviderErrorResponse(res, err, extraHeaders = {}) {
   payload.error = message;
   payload.code = publicCode;
   return sendJson(res, status, payload, headers);
+}
+
+function isUsableTranslation(result, original) {
+  if (result?.matched !== true || typeof result.translatedText !== 'string' ||
+      !result.translatedText.trim() || result.provider === 'none') return false;
+  return result.source === result.target ? result.provider === 'identity' :
+    result.provider !== 'identity' && result.translatedText.trim().normalize('NFC') !== original.trim().normalize('NFC');
 }
 
 function isAuthorizedWithTokens(req, tokens) {
@@ -1578,7 +1585,7 @@ function createServer({
   firmwareEs3c28pDir = FIRMWARE_ES3C28P_DIR,
   espWebToolsDir = ESP_WEB_TOOLS_DIR,
   asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens,
-  now = () => Date.now()
+  now = () => Date.now(), secureDeviceTransport
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
   const rateMaxPerIp = positiveInt(env.TRANSLATE_RATE_LIMIT_MAX, DEFAULT_RATE_MAX_PER_IP);
@@ -1619,6 +1626,7 @@ function createServer({
   const devices = createDeviceGateway({
     env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, now,
     authorize: isAuthorizedWithTokens,
+    secureTransport: secureDeviceTransport,
     clientKey: req => getClientKey(req, trustProxyHops),
     makeLimiter: max => createRateLimiter({
       windowMs: 60000, maxPerIp: positiveInt(max, 30), maxGlobal: rateMaxGlobal, maxKeys: rateMaxKeys
@@ -1800,7 +1808,7 @@ function createServer({
       return sendJson(res, 200, checked);
     }
 
-    if (pathname.startsWith('/firmware/es3c28p/')) {
+    if (pathname.startsWith('/firmware/es3c28p/') || pathname.startsWith('/es3c28p/')) {
       if (method !== 'GET' && method !== 'HEAD') {
         return sendJson(
           res,
@@ -1809,7 +1817,10 @@ function createServer({
           { Allow: 'GET, HEAD' }
         );
       }
-      const fileName = pathname.slice('/firmware/es3c28p/'.length);
+      const fileName = pathname.split('/').at(-1);
+      if (pathname !== '/es3c28p/' + fileName && pathname !== '/firmware/es3c28p/' + fileName) {
+        return sendJson(res, 404, { code: 'file_unavailable' });
+      }
       const contentType = ALLOWED_FIRMWARE_FILES.get(fileName);
       if (!contentType) {
         return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
@@ -1829,8 +1840,12 @@ function createServer({
         return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
       }
       try {
-        const buf = fs.readFileSync(filePath);
         const partMeta = checked.parts.find((p) => p.path === fileName);
+        const buf = partMeta ? readFirmwarePart(rootDir, fileName) : fs.readFileSync(filePath);
+        if (!buf) return sendJson(res, 503, { ok: false, code: 'part_file_missing' });
+        if (partMeta && sha256Hex(buf) !== partMeta.sha256) {
+          return sendJson(res, 503, { ok: false, code: 'part_checksum_mismatch' });
+        }
         const headers = {
           'Content-Type': contentType,
           'Content-Length': String(buf.length),
@@ -2256,12 +2271,15 @@ function createServer({
       } catch (err) {
         return sendProviderErrorResponse(res, err, rateHeaders);
       }
+      if (!isUsableTranslation(result, rawText)) {
+        return sendJson(res, 422, { code: 'translation_unavailable', error: 'Chưa có bản dịch phù hợp', matched: false, translatedText: '', provider: 'none', fallback: result.fallback, source: result.source, target: result.target }, rateHeaders);
+      }
       return sendJson(
         res,
         200,
         {
           originalText: rawText,
-          translatedText: result.matched ? result.translatedText : '',
+          translatedText: result.translatedText,
           source: result.source,
           target: result.target,
           detectedSource,
@@ -2417,6 +2435,9 @@ function createServer({
         );
       } catch (err) {
         return sendProviderErrorResponse(res, err, rateHeaders);
+      }
+      if (!isUsableTranslation(result, rawText)) {
+        return sendJson(res, 422, { code: 'translation_unavailable', error: 'Chưa có bản dịch phù hợp', matched: false, translatedText: '', provider: 'none', fallback: result.fallback, source: result.source, target: result.target }, rateHeaders);
       }
       if (detection) {
         return sendJson(

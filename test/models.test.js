@@ -505,11 +505,11 @@ test('provider=auto: fallback sang provider còn lại khi mọi model provider 
         source: 'en',
         target: 'zh'
       });
-      assert.equal(otherFallback.status, 200);
+      assert.equal(otherFallback.status, 422);
       assert.equal(otherFallback.json.provider, 'none');
       assert.equal(otherFallback.json.matched, false);
       assert.equal(otherFallback.json.fallback, true);
-      assert.equal(otherFallback.json.translatedText, 'hello world');
+      assert.equal(otherFallback.json.translatedText, '');
     } finally {
       await freshGateway.close();
     }
@@ -576,7 +576,7 @@ test('provider=auto: chưa cấu hình key/base → not_configured, không gọi
     const res = await captureWarnings(() =>
       jsonRequest(gateway.port, 'POST', '/translate', { text: 'hello', source: 'en', target: 'zh' })
     );
-    assert.equal(res.result.status, 200);
+    assert.equal(res.result.status, 422);
     assert.equal(res.result.json.provider, 'none');
     assert.equal(res.result.json.fallback, true);
     assert.equal(res.result.json.matched, false);

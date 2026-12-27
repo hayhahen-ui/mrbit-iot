@@ -3,6 +3,8 @@
 #include <NetworkClientSecure.h>
 #include <string>
 #include "config.h"
+#include "link_probe.h"
+#include "kaizen_policy.h"
 #include "ws_frame.h"
 #include "ws_protocol.h"
 
@@ -26,6 +28,8 @@ class WssClient {
   size_t popBinary(uint8_t* dst, size_t cap);
   size_t binaryPending() const { return binCount_; }
   void discardBinary();
+  void allowPlaybackBinary(bool allowed) { binaryAllowed_ = allowed; if (!allowed) discardBinary(); }
+  void sealPlaybackBinary() { binaryAllowed_ = false; }
   void closeNow(const char* reason);
   unsigned long lastActivityMs() const { return lastServerMs_; }
 
@@ -41,7 +45,6 @@ class WssClient {
   bool finishFrame_(unsigned long now);
   bool sendFrame_(uint8_t op, const uint8_t* p, size_t n);
   bool writeAll_(const std::string& bytes);
-  void pushText_(const std::string& s);
   void resetQueues_();
   size_t binSpace_() const;
   size_t binPush_(const uint8_t* p, size_t n);
@@ -49,6 +52,8 @@ class WssClient {
 
   NetworkClientSecure tls_;
   bool configured_ = false;
+  bool fatal_ = false;
+  bool binaryAllowed_ = false;
   String caPem_, deviceId_, token_, host_, path_, cookie_;
   uint16_t port_ = 443;
   ConnState state_ = kIdle;
@@ -57,10 +62,10 @@ class WssClient {
   uint8_t curOpcode_ = 0;
   uint8_t pingBuf_[125] = {0};
   size_t pingLen_ = 0;
-  std::string textQ_[kTextQueueCap];
-  size_t textHead_ = 0, textTail_ = 0, textCount_ = 0;
+  kaizen::RejectQueue<std::string, kTextQueueCap> textQ_;
   uint8_t binBuf_[kBinBufBytes] = {0};
   size_t binHead_ = 0, binTail_ = 0, binCount_ = 0;
-  unsigned long lastServerMs_ = 0, lastPingMs_ = 0;
+  unsigned long lastServerMs_ = 0;
+  LinkProbe probe_;
   wsproto::ReconnectBackoff backoff_;
 };
