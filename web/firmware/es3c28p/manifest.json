@@ -30,7 +30,7 @@
       37
     ],
     "hardwareVerified": false,
-    "generatedAt": "2026-12-26T02:53:27.427Z"
+    "generatedAt": "2026-12-27T06:06:47.213Z"
   },
   "builds": [
     {
@@ -43,6 +43,7 @@
           "offsetHex": "0x0000",
           "size": 20096,
           "sha256": "57be7946f0ada18ae40cb1fa1e6794ac903bd97ccc0de06e0291fd2a93431e84",
+          "md5": "8d772f0abec267d7c05e3504396be45a",
           "role": "Second-stage bootloader ESP32-S3 (ROM nhảy vào 0x0000)"
         },
         {
@@ -52,6 +53,7 @@
           "offsetHex": "0x8000",
           "size": 3072,
           "sha256": "bd0f7954aca2ef7d925ee21aaa1f3dc8822d1d6ce5cbbd26a135e5886bfff6ce",
+          "md5": "118cbdbfce82eb12bbdeb7c59af2fce8",
           "role": "Bảng phân vùng 16MB (default_16MB.csv: nvs, otadata, app0, app1, spiffs, coredump)"
         },
         {
@@ -61,6 +63,7 @@
           "offsetHex": "0xE000",
           "size": 8192,
           "sha256": "f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0",
+          "md5": "e6327541e2dc394ca2c3b3280ac0f39f",
           "role": "Khởi tạo phân vùng otadata trỏ vào app0 (ota_0 @ 0x10000)"
         },
         {
@@ -68,8 +71,9 @@
           "path": "firmware.bin",
           "offset": 65536,
           "offsetHex": "0x10000",
-          "size": 1182448,
-          "sha256": "cde94d7f56ce3e15adcdb6ce9d4be525622ad6845c6953fdcbce601968ed1fd3",
+          "size": 1139408,
+          "sha256": "0abc7a866366520774aa918ea06730001c33d25e51f7cbd6c480022d4dbb145d",
+          "md5": "33579dac3069402db261e7016feab7cd",
           "role": "Ứng dụng MRBIT ES3C28P (ES8311 + ILI9341V + FT6336G + WSS TLS CA)"
         }
       ]

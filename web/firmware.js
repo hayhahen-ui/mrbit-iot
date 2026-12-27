@@ -48,7 +48,8 @@ async function run(action) {
 }
 
 async function download() {
-  const response = await fetch('/es3c28p/manifest.json');
+  const response = await fetch('/firmware/es3c28p/manifest.json');
+  if (!response.ok) throw new Error();
   const manifest = await response.json();
   const build = manifest.builds[0];
   const layout = [
@@ -57,13 +58,13 @@ async function download() {
     ['boot_app0.bin', 0xe000, 0x2000],
     ['firmware.bin', 0x10000, 0x640000]
   ];
-  if (manifest.name !== 'ES3C28P' || manifest.flashSize !== '16MB' ||
+  if (manifest.board?.model !== 'ES3C28P' || manifest.board.flashSize !== '16MB' ||
       build.chipFamily !== 'ESP32-S3' || build.parts.length !== layout.length) throw new Error();
 
   return Promise.all(layout.map(async ([path, address, limit], i) => {
     const part = build.parts[i];
-    if (part.offset !== address || part.path !== path || !/^[a-f0-9]{32}$/.test(part.md5)) throw new Error();
-    const file = await fetch('/es3c28p/' + path);
+    if (part.offset !== address || part.path !== path || !/^[a-f0-9]{64}$/.test(part.sha256) || !/^[a-f0-9]{32}$/.test(part.md5)) throw new Error();
+    const file = await fetch('/firmware/es3c28p/' + path);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (!file.ok || !bytes.length || bytes.length > limit || bytes.length % 4) throw new Error();
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -115,7 +116,7 @@ const events = ['[boot] board=ES3C28P', '[boot] audio init FAILED', '[wifi] retr
   '[wss] connected', '[wss] TLS connect fail', '[wss] hello ack', '[wss] closed',
   '[wss] handshake: bi tu choi', '[turn] start', '[turn] stop', '[turn] done',
   '[tts] skipped', '[fault] wifi_down', '[prov] reboot'];
-const ready = 'MRBIT ES3C28P WEB READY';
+const ready = 'MRBIT ES3C28P READY';
 
 async function monitor(link) {
   const decoder = new TextDecoder();
@@ -187,7 +188,7 @@ async function toggleSerial() {
   display('Đang chờ phản hồi ES3C28P…');
   try {
     for (let attempt = 0; attempt < 12 && !link.closed; attempt++) {
-      if (await exchange(link, 'MRBIT WEB?', ready, 500) === ready && !link.closed) {
+      if (await exchange(link, 'MRBIT?', ready, 500) === ready && !link.closed) {
         session = link;
         display('ES3C28P sẵn sàng. Nhập thông tin ở bước 2.');
         return;
@@ -219,7 +220,7 @@ async function save() {
     return display('DEVICE_TOKEN cần 8–256 ký tự ASCII in được, không có khoảng trắng.');
 
   clearCredentials();
-  if (await exchange(link, 'MRBIT WEB?', ready, 3000) !== ready)
+  if (await exchange(link, 'MRBIT?', ready, 3000) !== ready)
     return display('Chưa xác nhận được bo. Hãy kết nối lại COM.');
   const payload = JSON.stringify({ op: 'provision', deviceId, ssid, password, token });
   if (await exchange(link, payload, 'MRBIT SAVED', 6000) !== 'MRBIT SAVED')

@@ -626,7 +626,7 @@ test('Rate limit riêng cho claim: 429 + Retry-After, XFF chỉ tin khi TRUST_PR
     assert.equal(second.headers['cache-control'], 'no-store');
     assertNoSecrets(second.text);
 
-    const translate = await jsonPost(gateway.port, '/translate', { text: 'xin chào', source: 'vi', target: 'en' });
+    const translate = await jsonPost(gateway.port, '/translate', { text: 'xin chào', source: 'vi', target: 'ko' });
     assert.equal(translate.status, 200, 'rate limit claim không chặn /translate');
   } finally {
     await gateway.close();

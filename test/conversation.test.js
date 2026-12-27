@@ -432,7 +432,7 @@ test('auth bearer cho conversation: thiếu/sai -> 401, đúng -> 200; rate-limi
   }
 });
 
-test('upstream lỗi trong conversation -> fallback 200 giữ contract, không lộ key', async () => {
+test('upstream lỗi trong conversation -> 422 fail-closed, không lộ key', async () => {
   const failing = async () => { throw new Error('upstream down key=river-secret-key-conv'); };
   const gateway = await startGateway({}, failing);
   const originalWarn = console.warn;
@@ -440,12 +440,12 @@ test('upstream lỗi trong conversation -> fallback 200 giữ contract, không l
   console.warn = (...args) => logs.push(args.map(String).join(' '));
   try {
     const res = await jsonPost(gateway.port, { text: VI_TEXT, partnerLang: 'en' });
-    assert.equal(res.status, 200);
-    assert.equal(res.json.detectedSource, 'vi');
+    assert.equal(res.status, 422);
+    assert.equal(res.json.code, 'translation_unavailable');
+    assert.equal(res.json.source, 'vi');
     assert.equal(res.json.target, 'en');
-    assert.equal(res.json.nextListenLang, 'en');
-    assert.equal(res.json.originalText, VI_TEXT);
-    assert.equal(typeof res.json.translatedText, 'string');
+    assert.equal(res.json.originalText, undefined);
+    assert.equal(res.json.translatedText, '');
     assert.equal(res.json.provider, 'none');
     assert.equal(res.json.fallback, true);
     assert.equal(res.json.matched, false);

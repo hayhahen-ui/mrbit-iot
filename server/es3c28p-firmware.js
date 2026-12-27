@@ -79,6 +79,31 @@ function sha256Hex(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+// The application may be stored as canonical Base64 in Git. The manifest and
+// HTTP API always describe and emit the decoded raw bytes. Ambiguous files,
+// oversized encodings and noncanonical text are rejected before any serving.
+function readFirmwarePart(dir, filename) {
+  const spec = ES3C28P_EXPECTED_PARTS.find(part => part.path === filename);
+  if (!spec) return null;
+  const raw = path.join(dir, filename);
+  const encoded = raw + '.b64';
+  const hasRaw = fs.existsSync(raw);
+  const hasEncoded = spec.name === 'app' && fs.existsSync(encoded);
+  if (hasRaw && hasEncoded) throw new Error('ambiguous_artifact');
+  if (hasRaw) {
+    if (fs.statSync(raw).size > spec.maxBytes) throw new Error('part_size_bounds');
+    return fs.readFileSync(raw);
+  }
+  if (!hasEncoded) return null;
+  if (fs.statSync(encoded).size > 4 * Math.ceil(spec.maxBytes / 3)) throw new Error('part_size_bounds');
+  const text = fs.readFileSync(encoded, 'latin1');
+  const bytes = Buffer.from(text, 'base64');
+  if (!bytes.length || bytes.length > spec.maxBytes || bytes.toString('base64') !== text) {
+    throw new Error('invalid_artifact_encoding');
+  }
+  return bytes;
+}
+
 function formatHexOffset(offset) {
   const n = Number(offset);
   if (!Number.isInteger(n) || n < 0) return '0x0';
@@ -250,6 +275,7 @@ function parseSha256Sums(text) {
     if (!match) {
       return { ok: false, error: `SHA256SUMS: dòng sai định dạng: ${line}` };
     }
+    if (map.has(match[2])) return { ok: false, error: 'SHA256SUMS: tên lặp' };
     map.set(match[2], match[1].toLowerCase());
   }
   return { ok: true, map };
@@ -296,6 +322,7 @@ function buildEs3c28pManifest({ version, partsMeta, generatedAt } = {}) {
           offsetHex: p.offsetHex,
           size: p.size,
           sha256: p.sha256,
+        md5: p.md5,
           role: p.role
         }))
       }
@@ -318,7 +345,7 @@ function verifyFirmwarePackage(firmwareDir) {
     return { ok: false, code: 'manifest_invalid_json', error: 'manifest.json không phải JSON hợp lệ' };
   }
 
-  if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.builds) || !manifest.builds.length) {
+  if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.builds) || manifest.builds.length !== 1) {
     return { ok: false, code: 'manifest_invalid_builds', error: 'manifest.json thiếu mảng builds' };
   }
   const build = manifest.builds.find((b) => b && b.chipFamily === ES3C28P_CHIP_FAMILY);
@@ -340,6 +367,9 @@ function verifyFirmwarePackage(firmwareDir) {
       return { ok: false, code: 'sha256sums_invalid', error: parsedSums.error };
     }
     sumsMap = parsedSums.map;
+    if (sumsMap.size !== ES3C28P_EXPECTED_PARTS.length) {
+      return { ok: false, code: 'sha256sums_invalid', error: 'SHA256SUMS: sai số tệp' };
+    }
   } else {
     return { ok: false, code: 'sha256sums_missing', error: 'Thiếu tệp SHA256SUMS đối chiếu checksum' };
   }
@@ -372,11 +402,14 @@ function verifyFirmwarePackage(firmwareDir) {
       return { ok: false, code: 'part_checksum_missing', error: `Thiếu sha256 hợp lệ cho ${expected.path}` };
     }
 
-    const binPath = path.join(dir, expected.path);
-    if (!fs.existsSync(binPath)) {
-      return { ok: false, code: 'part_file_missing', error: `Thiếu tệp nhị phân ${expected.path}` };
+    let buf;
+    try { buf = readFirmwarePart(dir, expected.path); }
+    catch (err) {
+      const code = ['ambiguous_artifact', 'part_size_bounds', 'invalid_artifact_encoding'].includes(err.message)
+        ? err.message : 'part_file_unavailable';
+      return { ok: false, code, error: `Không đọc được ${expected.path}` };
     }
-    const buf = fs.readFileSync(binPath);
+    if (!buf) return { ok: false, code: 'part_file_missing', error: `Thiếu tệp nhị phân ${expected.path}` };
     if (buf.length === 0 || buf.length > expected.maxBytes) {
       return {
         ok: false,
@@ -426,6 +459,11 @@ function verifyFirmwarePackage(firmwareDir) {
         maxEndHex: formatHexOffset(partitionInfo.maxEnd),
         partitionCount: partitionInfo.entries.length
       };
+    }
+
+    const readbackMd5 = crypto.createHash('md5').update(buf).digest('hex');
+    if (part.md5 !== readbackMd5) {
+      return { ok: false, code: 'part_readback_mismatch', error: `Sai giá trị kiểm tra flash cho ${expected.path}` };
     }
 
     verifiedParts.push({
@@ -487,6 +525,7 @@ module.exports = {
   ES3C28P_EXPECTED_PARTS,
   ALLOWED_FIRMWARE_FILES,
   sha256Hex,
+  readFirmwarePart,
   formatHexOffset,
   inspectEsp32S3Image,
   inspectPartitionTable16MB,

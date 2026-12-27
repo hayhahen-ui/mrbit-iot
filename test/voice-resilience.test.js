@@ -73,7 +73,7 @@ async function startHarness(t, { env = {}, ...options } = {}) {
     if (server && server.listening) {
       await new Promise((resolve) => server.close(resolve));
     }
-    server = createServer(config);
+    server = createServer({ secureDeviceTransport: () => true, ...config });
     await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
     port = server.address().port;
   }

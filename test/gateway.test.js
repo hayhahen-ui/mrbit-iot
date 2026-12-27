@@ -532,7 +532,7 @@ for (const providerCase of [
   });
 }
 
-test('fallback không khớp từ điển: trả nguyên văn, provider none, matched false', async () => {
+test('fallback không khớp từ điển: 422 không trả nguyên văn', async () => {
   const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
   try {
     const res = await jsonPost(gateway.port, {
@@ -540,8 +540,9 @@ test('fallback không khớp từ điển: trả nguyên văn, provider none, ma
       source: 'vi',
       target: 'ko'
     });
-    assert.equal(res.status, 200);
-    assert.equal(res.json.translatedText, 'hello world');
+    assert.equal(res.status, 422);
+    assert.equal(res.json.code, 'translation_unavailable');
+    assert.equal(res.json.translatedText, '');
     assert.equal(res.json.provider, 'none');
     assert.equal(res.json.fallback, false);
     assert.equal(res.json.matched, false);
@@ -565,10 +566,10 @@ test('chuẩn hóa alias/BCP-47 hoa/thường và gạch dưới cho cả 5 ngô
     for (const [rawSource, rawTarget, source, target] of cases) {
       const body = { text: 'alias-check unique text', source: rawSource, target: rawTarget };
       const res = await jsonPost(gateway.port, body);
-      assert.equal(res.status, 200, `${rawSource}->${rawTarget}`);
+      assert.equal(res.status, source === target ? 200 : 422, `${rawSource}->${rawTarget}`);
       assert.equal(res.json.source, source, `${rawSource}->${rawTarget}`);
       assert.equal(res.json.target, target, `${rawSource}->${rawTarget}`);
-      assert.equal(res.json.translatedText, body.text, `${rawSource}->${rawTarget}`);
+      assert.equal(res.json.translatedText, source === target ? body.text : '', `${rawSource}->${rawTarget}`);
       assert.equal(res.json.provider, source === target ? 'identity' : 'none');
       assert.equal(res.json.matched, source === target);
     }
@@ -828,7 +829,7 @@ test('Libre map đúng mã vi/ko/en/zh/ru cho các cặp', async () => {
   }
 });
 
-test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh bạch matched=false', async () => {
+test('dictionary chỉ khớp vi<->ko; cặp khác fail-closed 422 matched=false', async () => {
   const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
   try {
     const viKo = await jsonPost(gateway.port, { text: 'xin chào', source: 'vi', target: 'ko' });
@@ -853,11 +854,11 @@ test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh b�
     ];
     for (const payload of otherPairs) {
       const res = await jsonPost(gateway.port, payload);
-      assert.equal(res.status, 200, JSON.stringify(payload));
+      assert.equal(res.status, 422, JSON.stringify(payload));
       assert.equal(res.json.provider, 'none', JSON.stringify(payload));
       assert.equal(res.json.matched, false, JSON.stringify(payload));
       assert.equal(res.json.fallback, false, JSON.stringify(payload));
-      assert.equal(res.json.translatedText, payload.text, JSON.stringify(payload));
+      assert.equal(res.json.translatedText, '', JSON.stringify(payload));
     }
   } finally {
     await gateway.close();
@@ -872,11 +873,11 @@ test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh b�
     const res = await captureWarnings(async () =>
       jsonPost(cloudGateway.port, { text: 'xin chào', source: 'vi_VN', target: 'en-US' })
     );
-    assert.equal(res.result.status, 200);
+    assert.equal(res.result.status, 422);
     assert.equal(res.result.json.provider, 'none');
     assert.equal(res.result.json.matched, false);
     assert.equal(res.result.json.fallback, true);
-    assert.equal(res.result.json.translatedText, 'xin chào');
+    assert.equal(res.result.json.translatedText, '');
     assert.equal(res.result.json.source, 'vi');
     assert.equal(res.result.json.target, 'en');
     assert.match(res.messages.join('\n'), /provider=google fallback reason=http_503/);
@@ -1082,7 +1083,7 @@ test('provider=auto: lỗi xác thực/validate 4xx không fallback model hay pr
   }
 });
 
-function createUiHarness() {
+function createUiHarness({ fetchOverride, abortController } = {}) {
   const elements = new Map();
   const makeElement = (tag, id) => {
     const listeners = {};
@@ -1214,9 +1215,11 @@ function createUiHarness() {
   windowObj.window = windowObj;
 
   const fetchCalls = [];
-  const fetchImpl = async (url) => {
+  const fetchImpl = async (url, options) => {
     const target = String(url);
     fetchCalls.push(target);
+    const overridden = fetchOverride?.(target, options);
+    if (overridden) return overridden;
     if (target === '/api/device/detect') {
       return {
         ok: true,
@@ -1268,6 +1271,7 @@ function createUiHarness() {
       clipboard: null
     },
     fetch: fetchImpl,
+    AbortController: abortController,
     console,
     SpeechSynthesisUtterance: FakeUtterance,
     setTimeout: (fn, ms, ...args) => {
@@ -1395,4 +1399,59 @@ test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái 
   const rec3 = ui.recordings[2];
   assert.equal(rec3.started, true);
   assert.equal(rec3.lang, 'en-US', 'khôi phục đúng ngôn ngữ nghe trước khi phát lại');
+});
+
+function response(data, status = 200) {
+  return { ok: status >= 200 && status < 300, status, json: async () => data };
+}
+
+test('PWA quick: stale success cannot change latest UI/TTS; failed latest clears replay', async () => {
+  const pending = [];
+  const ui = createUiHarness({ fetchOverride: url => url === '/translate'
+    ? new Promise(resolve => pending.push(resolve)) : null });
+  const input = ui.elements.get('manual-text'), button = ui.elements.get('btn-manual');
+  input.value = 'câu cũ'; button.click();
+  input.value = 'câu mới'; button.click();
+  assert.equal(pending.length, 2);
+  const translation = text => response({ source: 'vi', target: 'en', provider: 'dictionary', matched: true, translatedText: text });
+  pending[1](translation('latest result'));
+  await waitUntil(() => ui.elements.get('translation').textContent === 'latest result', 'latest result');
+  pending[0](translation('stale result'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.elements.get('translation').textContent, 'latest result');
+  assert.deepEqual(ui.utterances.map(x => x.text), ['latest result']);
+  input.value = 'lỗi'; button.click();
+  pending[2](response({ code: 'translation_unavailable', error: 'no translation' }, 422));
+  await waitUntil(() => ui.elements.get('status').textContent.includes('no translation'), 'fail closed');
+  assert.equal(ui.elements.get('translation').textContent, '');
+  assert.equal(ui.utterances.length, 1);
+});
+
+test('PWA conversation: stale success and rejection are ignored without AbortController', async () => {
+  const pending = [];
+  const ui = createUiHarness({ fetchOverride: url => url === '/api/conversation/turn'
+    ? new Promise((resolve, reject) => pending.push({resolve, reject})) : null });
+  const input = ui.elements.get('conv-manual'), button = ui.elements.get('btn-conv-send');
+  for (const text of ['câu một', 'câu hai', 'câu ba']) { input.value = text; button.click(); }
+  assert.equal(pending.length, 3);
+  const translation = text => response({ source: 'vi', target: 'en', detectedSource: 'vi', nextListenLang: 'en',
+    speaker: 'self', provider: 'dictionary', matched: true, translatedText: text });
+  pending[0].resolve(translation('stale result'));
+  pending[1].reject(new Error('stale failure'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.elements.get('conv-log').children.length, 0);
+  pending[2].resolve(translation('new result'));
+  await waitUntil(() => ui.elements.get('conv-log').children.length === 1, 'one current bubble');
+  assert.deepEqual(ui.utterances.map(x => x.text), ['new result']);
+});
+
+test('translate fails closed when cross-language provider echoes the source text', async () => {
+  const gateway = await startGateway({ TRANSLATE_PROVIDER: 'google', GOOGLE_TRANSLATE_API_KEY: 'test-key-123' },
+    async () => Response.json({ data: { translations: [{ translatedText: 'plain text' }] } }));
+  try {
+    const res = await jsonPost(gateway.port, { text: 'plain text', source: 'en', target: 'ko' });
+    assert.equal(res.status, 422);
+    assert.equal(res.json.code, 'translation_unavailable');
+    assert.equal(res.json.translatedText, '');
+  } finally { await gateway.close(); }
 });

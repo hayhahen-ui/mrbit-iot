@@ -68,7 +68,7 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
     'Sec-WebSocket-Accept: ' + computeWsAccept(key) + '\r\n\r\n');
   let ended = false, pending = Buffer.alloc(0);
   let parts = [], kind = 0, bytes = 0;
-  let heartbeat = null, alive = true;
+  let heartbeat = null, probe = null;
   function cleanup() {
     if (ended) return;
     ended = true;
@@ -85,7 +85,9 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
   }
   function send(op, data) {
     if (ended || !socket.writable) return false;
-    if (socket.writableLength > 128 * 1024) {
+    const size = Buffer.isBuffer(data) ? data.length : Buffer.byteLength(data);
+    const payloadLimit = op === 1 ? 32768 : op === 2 ? 4096 : 125;
+    if (size > payloadLimit || socket.writableLength + size + 10 > 128 * 1024) {
       close(1009);
       return false;
     }
@@ -137,7 +139,10 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
         return close(code);
       }
       if (op === 9) { send(10, payload); continue; }
-      if (op === 10) { alive = true; continue; }
+      if (op === 10) {
+        if (probe?.equals(payload)) probe = null;
+        continue;
+      }
       if (op) kind = op;
       parts.push(payload);
       bytes += size;
@@ -156,9 +161,9 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
   if (heartbeatMs > 0) {
     heartbeat = setInterval(() => {
       if (ended) return;
-      if (!alive) return close(1001);
-      alive = false;
-      send(9, Buffer.alloc(0));
+      if (probe) return close(1001);
+      probe = crypto.randomBytes(8);
+      send(9, probe);
     }, heartbeatMs);
     heartbeat.unref?.();
   }
