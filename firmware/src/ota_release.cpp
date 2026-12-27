@@ -10,6 +10,7 @@
 #include <mbedtls/md.h>
 #include <mbedtls/pk.h>
 #include <nvs.h>
+#include <psa/crypto.h>
 #include <sdkconfig.h>
 
 #include "ota_plan.h"
@@ -80,13 +81,14 @@ const mbedtls_md_info_t* sha256() { return mbedtls_md_info_from_type(MBEDTLS_MD_
 
 bool verifyManifest(const uint8_t* manifest, size_t len, const uint8_t* sig, size_t sigLen) {
   uint8_t digest[32];
-  if (!sha256() || mbedtls_md(sha256(), manifest, len, digest) != 0) return false;
+  if (psa_crypto_init() != PSA_SUCCESS || !sha256() ||
+      mbedtls_md(sha256(), manifest, len, digest) != 0) return false;
   mbedtls_pk_context key;
   mbedtls_pk_init(&key);
   const bool ok = mbedtls_pk_parse_public_key(&key, reinterpret_cast<const uint8_t*>(kOtaSigningPublicKeyPem),
-      std::strlen(kOtaSigningPublicKeyPem) + 1) == 0 && mbedtls_pk_can_do(&key, MBEDTLS_PK_ECDSA) &&
-      mbedtls_pk_get_bitlen(&key) >= 256 &&
-      mbedtls_pk_verify(&key, MBEDTLS_MD_SHA256, digest, sizeof(digest), sig, sigLen) == 0;
+      std::strlen(kOtaSigningPublicKeyPem) + 1) == 0 && mbedtls_pk_get_bitlen(&key) >= 256 &&
+      mbedtls_pk_verify_ext(MBEDTLS_PK_SIGALG_ECDSA, &key, MBEDTLS_MD_SHA256,
+                            digest, sizeof(digest), sig, sigLen) == 0;
   mbedtls_pk_free(&key);
   return ok;
 }
