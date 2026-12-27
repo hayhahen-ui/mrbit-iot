@@ -887,25 +887,38 @@ function splitByRegexKeepDelimiter(text, delimRegex) {
   return merged;
 }
 
+const zhWords = new Intl.Segmenter('zh', { granularity: 'word' });
+const zhGraphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' });
+
+// Convert a code-point limit to a UTF-16 slice index without cutting a word
+// (or, for an oversized word, a grapheme such as a joined emoji).
+function zhBreakOffset(text, chars, limit) {
+  const prefix = chars.slice(0, limit).join('');
+  const minimum = chars.slice(0, Math.floor(limit / 2)).join('').length;
+  const space = prefix.search(/\s\S*$/u);
+  if (space > minimum && zhGraphemes.segment(text).containing(space + 1).index === space + 1) {
+    return space + 1;
+  }
+  const word = zhWords.segment(text).containing(prefix.length);
+  if (word.index > minimum) return word.index;
+  const grapheme = zhGraphemes.segment(text).containing(prefix.length);
+  return grapheme.index || grapheme.segment.length;
+}
+
 function splitZhHard(text, maxChars) {
-  const chars = Array.from(text);
   const out = [];
-  let start = 0;
-  while (start < chars.length) {
-    let end = Math.min(start + maxChars, chars.length);
-    if (end < chars.length) {
-      let ws = -1;
-      for (let i = end - 1; i > start + Math.floor(maxChars / 2); i--) {
-        if (/\s/.test(chars[i])) {
-          ws = i;
-          break;
-        }
-      }
-      if (ws !== -1) end = ws + 1;
+  let remaining = text;
+  while (remaining) {
+    const chars = Array.from(remaining);
+    if (chars.length <= maxChars) {
+      out.push(remaining);
+      break;
     }
-    const slice = chars.slice(start, end).join('').trim();
-    if (slice) out.push(slice);
-    start = end;
+    // Balance the last pair instead of sending a tiny fragment on its own.
+    const limit = chars.length - maxChars < maxChars / 4 ? Math.ceil(chars.length / 2) : maxChars;
+    const end = zhBreakOffset(remaining, chars, limit);
+    out.push(remaining.slice(0, end).trim());
+    remaining = remaining.slice(end).trim();
   }
   return out;
 }
@@ -954,12 +967,20 @@ function splitZhUnit(text, maxChars, tierIndex = 0) {
   return splitZhHard(clean, maxChars);
 }
 
-function splitZhAtBoundary(text) {
+function splitZhAtBoundary(text, failureCode) {
   const clean = String(text || '').trim();
   if (!clean) return [];
   for (const tier of ZH_BOUNDARY_TIERS) {
     const parts = splitByRegexKeepDelimiter(clean, tier);
     if (parts.length > 1) return parts;
+  }
+  // A shorter request can recover an echo, empty translation or size rejection.
+  // Avoid multiplying requests on transport errors and provider outages.
+  const chars = Array.from(clean);
+  const retrySmaller = !failureCode || failureCode === 'empty_response' || failureCode === 'http_413';
+  if (retrySmaller && chars.length > 1) {
+    const cut = zhBreakOffset(clean, chars, Math.ceil(chars.length / 2));
+    if (cut < clean.length) return [clean.slice(0, cut).trim(), clean.slice(cut).trim()];
   }
   return [clean];
 }
@@ -1087,6 +1108,7 @@ async function translateZhViChunked(request, options = {}) {
   let anyCloudFailed = false;
   let rateLimited = false;
   let callsUsed = 0;
+  let remainingChunks = chunks.length;
   let primaryProvider = null;
   let primaryModel = null;
   let maxContextUsed = 0;
@@ -1151,8 +1173,10 @@ async function translateZhViChunked(request, options = {}) {
       callsUsed < ZH_VI_MAX_TOTAL_CALLS &&
       deadline - Date.now() > ZH_VI_MIN_REMAINING_MS
     ) {
-      const subParts = splitZhAtBoundary(chunk);
-      if (subParts.length >= 2 && subParts.length <= ZH_VI_MAX_SUBSPLIT_PARTS) {
+      const subParts = splitZhAtBoundary(chunk, diagnostics.lastFailureCode);
+      // Reserve one attempt for each remaining primary chunk.
+      const spareCalls = ZH_VI_MAX_TOTAL_CALLS - callsUsed - remainingChunks;
+      if (subParts.length >= 2 && subParts.length <= Math.min(spareCalls, ZH_VI_MAX_SUBSPLIT_PARTS)) {
         const subSegments = [];
         const beforeCount = translatedCount;
         const beforeLeaves = totalLeafChunks;
@@ -1173,6 +1197,7 @@ async function translateZhViChunked(request, options = {}) {
   };
 
   for (const chunk of chunks) {
+    remainingChunks -= 1;
     segments.push(...(await translateUnit(chunk, 0)));
   }
 
@@ -1548,7 +1573,12 @@ async function translateCandidate(
     cloudFailed = true;
   }
 
-  if (fatalProviderError) throw fatalProviderError;
+  if (fatalProviderError) {
+    // Only the chunked path can retry a payload-too-large response at a smaller size.
+    if (!diagnostics || fatalProviderError.providerCode !== 'http_413') throw fatalProviderError;
+    lastFailureCode = fatalProviderError.providerCode;
+    cloudFailed = true;
+  }
 
   const dictHit = lookupDictionary(cleanText, normSource, normTarget);
   if (dictHit) {
