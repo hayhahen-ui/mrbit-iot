@@ -859,7 +859,7 @@ test('repack refuses unguarded apps and preserves the published package on rejec
     for (const tmp of [dir, out]) fs.rmSync(tmp, { recursive: true, force: true });
   });
   fs.copyFileSync(path.join(dir, 'bootloader.bin'), path.join(dir, 'firmware.bin'));
-  assert.throws(() => packageEs3c28pFirmware({ buildDir: dir, outDir: out }), /guarded/);
+  assert.throws(() => packageEs3c28pFirmware({ buildDir: dir, outDir: out, bootApp0Path: path.join(dir, 'boot_app0.bin') }), /guarded/);
   assert.equal(verifyFirmwarePackage(out).ok, true);
 });
 
@@ -870,8 +870,27 @@ test('reject extra raw or Base64 images before publishing and serving', t => {
     const extra = path.join(dir, name);
     fs.writeFileSync(extra, 'unexpected');
     assert.equal(verifyFirmwarePackage(dir).code, 'extra_image');
-    assert.throws(() => packageEs3c28pFirmware({ buildDir: FIRMWARE_DIR, outDir: dir }), /Extra firmware/);
+    assert.throws(() => packageEs3c28pFirmware({ buildDir: FIRMWARE_DIR, outDir: dir, bootApp0Path: path.join(FIRMWARE_DIR, 'boot_app0.bin') }), /Extra firmware/);
     fs.unlinkSync(extra);
     assert.equal(verifyFirmwarePackage(dir).ok, true);
   }
+});
+
+test('same release inputs produce identical bytes, manifest and sums regardless of packaging time and output directory', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iot-repro-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const before = process.env.SOURCE_DATE_EPOCH;
+  delete process.env.SOURCE_DATE_EPOCH;
+  t.after(() => { if (before === undefined) delete process.env.SOURCE_DATE_EPOCH; else process.env.SOURCE_DATE_EPOCH = before; });
+  const pack = name => packageEs3c28pFirmware({ buildDir: FIRMWARE_DIR, outDir: path.join(root, name),
+    bootApp0Path: path.join(FIRMWARE_DIR, 'boot_app0.bin') });
+  assert.equal(pack('first').ok, true);
+  t.mock.timers.enable({ apis: ['Date'] });
+  t.mock.timers.setTime(Date.UTC(2030, 0, 1));
+  assert.equal(pack('second').ok, true);
+  for (const name of ['firmware.bin', 'manifest.json', 'SHA256SUMS', 'bootloader.bin', 'partitions.bin', 'boot_app0.bin']) {
+    assert.deepEqual(fs.readFileSync(path.join(root, 'first', name)), fs.readFileSync(path.join(root, 'second', name)));
+  }
+  process.env.SOURCE_DATE_EPOCH = 'not-an-epoch';
+  assert.throws(() => pack('invalid'), /SOURCE_DATE_EPOCH/);
 });
