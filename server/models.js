@@ -375,6 +375,13 @@ function createModelRegistry({
   const cache = new Map();
   const inflight = new Map();
   const cooldowns = new Map();
+  const generations = new Map();
+
+  function nextGeneration(provider) {
+    const gen = (generations.get(provider) || 0) + 1;
+    generations.set(provider, gen);
+    return gen;
+  }
 
   async function loadProvider(provider, request = fetchImpl) {
     const meta = PROVIDER_META[provider];
@@ -455,13 +462,14 @@ function createModelRegistry({
     const cached = cache.get(provider);
     if (!force && cached && cached.expiresAtMs > now()) return cached;
     if (inflight.has(provider) && !force) return inflight.get(provider);
+    const gen = nextGeneration(provider);
     const promise = loadProvider(provider)
       .then((state) => {
-        cache.set(provider, state);
+        if (generations.get(provider) === gen) cache.set(provider, state);
         return state;
       })
       .finally(() => {
-        inflight.delete(provider);
+        if (inflight.get(provider) === promise) inflight.delete(provider);
       });
     inflight.set(provider, promise);
     return promise;
@@ -553,7 +561,9 @@ function createModelRegistry({
   }
 
   function invalidate() {
+    for (const provider of PROVIDER_ORDER) nextGeneration(provider);
     cache.clear();
+    inflight.clear();
   }
 
   async function getAutoPlan(turn) {
@@ -562,10 +572,11 @@ function createModelRegistry({
       const cached = cache.get(provider);
       if (turn && (!cached || cached.expiresAtMs <= now())) {
         // Never share an abortable discovery request with a different turn.
+        const gen = generations.get(provider) || 0;
         turn.signal.throwIfAborted();
         states[provider] = await loadProvider(provider, turn.fetchImpl);
         turn.signal.throwIfAborted();
-        cache.set(provider, states[provider]);
+        if ((generations.get(provider) || 0) === gen) cache.set(provider, states[provider]);
       } else {
         states[provider] = await getProviderState(provider);
       }

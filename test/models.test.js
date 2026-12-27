@@ -4,8 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
 const path = require('node:path');
-const { createServer } = require('../server/gateway');
-const { isNonChatModel, rankModels, parsePriorityList } = require('../server/models');
+const { createServer, translateText } = require('../server/gateway');
+const { isNonChatModel, rankModels, parsePriorityList, createModelRegistry } = require('../server/models');
 
 const WEB_INDEX = path.join(__dirname, '..', 'web', 'index.html');
 const BASE_ENV = {
@@ -650,4 +650,140 @@ test('GET /api/models trả 405 với method sai; /api/models/refresh thiếu bo
   } finally {
     await gateway.close();
   }
+});
+
+test('provider=river: caller abort ném đúng signal.reason thay vì fallback từ điển', async () => {
+  const ac = new AbortController();
+  const reason = new Error('caller_aborted_river');
+  const warnings = await captureWarnings(async () => {
+    await assert.rejects(
+      () =>
+        translateText(
+          { text: 'xin chào', source: 'vi', target: 'ko', signal: ac.signal },
+          {
+            env: {
+              ...BASE_ENV,
+              TRANSLATE_PROVIDER: 'river',
+              RIVER_API_BASE_URL: RIVER_BASE,
+              RIVER_API_KEY: RIVER_FIXTURE,
+              RIVER_MODEL: 'river-pro'
+            },
+            fetchImpl: (_url, init) =>
+              new Promise((_resolve, reject) => {
+                init.signal.addEventListener('abort', () =>
+                  reject(new DOMException('Aborted', 'AbortError'))
+                );
+                setImmediate(() => ac.abort(reason));
+              })
+          }
+        ),
+      (err) => err === reason
+    );
+  });
+  assert.equal(warnings.messages.length, 0);
+});
+
+test('provider=auto quality=high: caller abort trong lượt revise không đưa model vào cooldown', async () => {
+  const ac = new AbortController();
+  const registry = createModelRegistry({
+    env: autoEnv({ FREEMODEL_API_KEY: '' }),
+    fetchImpl: async (url) => {
+      assert.equal(String(url), `${RIVER_BASE}/models`);
+      return jsonResponse(200, { data: [{ id: 'river-ultra' }] });
+    }
+  });
+  let chatCalls = 0;
+  const warnings = await captureWarnings(async () => {
+    const result = await translateText(
+      { text: 'hello world', source: 'en', target: 'vi', quality: 'high', signal: ac.signal },
+      {
+        env: autoEnv({ FREEMODEL_API_KEY: '' }),
+        registry,
+        fetchImpl: (_url, init) => {
+          chatCalls += 1;
+          if (chatCalls === 1) {
+            return Promise.resolve(
+              jsonResponse(200, { choices: [{ message: { content: 'bản nháp' } }] })
+            );
+          }
+          return new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError'))
+            );
+            setImmediate(() => ac.abort(new Error('caller_aborted_revise')));
+          });
+        }
+      }
+    );
+    assert.equal(result.translatedText, 'bản nháp');
+    assert.equal(result.revised, false);
+  });
+  assert.equal(chatCalls, 2);
+  assert.equal(registry.isCoolingDown('river', 'river-ultra'), false);
+  assert.equal(warnings.messages.length, 0);
+});
+
+test('createModelRegistry: discovery cũ và invalidate không ghi đè cache hoặc xóa inflight mới hơn', async () => {
+  const resolvers = [];
+  const registry = createModelRegistry({
+    env: {
+      RIVER_API_BASE_URL: RIVER_BASE,
+      RIVER_API_KEY: RIVER_FIXTURE
+    },
+    fetchImpl: () =>
+      new Promise((resolve) => {
+        resolvers.push(resolve);
+      })
+  });
+
+  const p1 = registry.getProviderState('river');
+  const p2 = registry.getProviderState('river', { force: true });
+  assert.equal(resolvers.length, 2);
+
+  resolvers[0](jsonResponse(200, { data: [{ id: 'river-stale' }] }));
+  const s1 = await p1;
+  assert.equal(s1.selected, 'river-stale');
+
+  // p1 finishing must not evict p2 from inflight.
+  const p2Shared = registry.getProviderState('river');
+  assert.equal(resolvers.length, 2);
+
+  resolvers[1](jsonResponse(200, { data: [{ id: 'river-fresh' }] }));
+  const [s2, s2Shared] = await Promise.all([p2, p2Shared]);
+  assert.equal(s2.selected, 'river-fresh');
+  assert.equal(s2Shared, s2);
+  assert.equal((await registry.getProviderState('river')).selected, 'river-fresh');
+
+  // Invalidating while a discovery is in flight prevents repopulating stale state.
+  const p3 = registry.getProviderState('river', { force: true });
+  assert.equal(resolvers.length, 3);
+  registry.invalidate();
+  const p4 = registry.getProviderState('river');
+  assert.equal(resolvers.length, 4);
+  resolvers[2](jsonResponse(200, { data: [{ id: 'river-before-invalidate' }] }));
+  await p3;
+  resolvers[3](jsonResponse(200, { data: [{ id: 'river-after-invalidate' }] }));
+  await p4;
+  assert.equal((await registry.getProviderState('river')).selected, 'river-after-invalidate');
+  assert.equal(resolvers.length, 4);
+
+  // An in-flight getAutoPlan(turn) discovery invalidated mid-flight must not overwrite cache.
+  const turnAc = new AbortController();
+  let turnResolve;
+  registry.invalidate();
+  const autoPlanPromise = registry.getAutoPlan({
+    signal: turnAc.signal,
+    fetchImpl: () =>
+      new Promise((resolve) => {
+        turnResolve = resolve;
+      })
+  });
+  registry.invalidate();
+  const p5 = registry.getProviderState('river');
+  assert.equal(resolvers.length, 5);
+  resolvers[4](jsonResponse(200, { data: [{ id: 'river-newest' }] }));
+  await p5;
+  turnResolve(jsonResponse(200, { data: [{ id: 'river-stale-turn' }] }));
+  await autoPlanPromise;
+  assert.equal((await registry.getProviderState('river')).selected, 'river-newest');
 });
