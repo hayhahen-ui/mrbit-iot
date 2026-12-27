@@ -84,26 +84,15 @@ Purpose: convert lessons from the River / GPT BLOCK review cycle into durable re
 
 ## Automated Guardrail Commands
 
+- **Expected-count manifest:** `tools/expected-test-counts.json` (updated only with actual command output evidence).
+- **134 / 50 / 91 check note:** None of `134`, `50`, or `91` is defined as a standalone suite or documented target in this repo/PR history. Closest observed counts: 8 non-voice/non-auth Node files (`134` before `2987295`, `136` now), `test_board_pins` (`46` checks), and `test_app_protocol` (`90` checks).
+
 ```bash
-# 1. Cycle checks (server/ JS require cycles, firmware/host-protocol & firmware/ C/C++ #include cycles)
-#    + learnings doc / PR template integrity check
-node tools/check-learnings-guardrails.js
+# 1. Fast standalone guardrails (cycles, test-file count, env sync, secret scan, docs/PR template)
+npm run check:guardrails
 
-# 2. Full Node test run with TAP capture + exact count reconciliation
-tmp_tap=$(mktemp)
-set -o pipefail
-node --test --test-concurrency=2 --test-timeout=30000 | tee "$tmp_tap"
-node tools/check-learnings-guardrails.js --reconcile-tap "$tmp_tap"
-rm -f "$tmp_tap"
-
-# 3. Firmware C++ and C host-protocol suites + reconciliation
-tmp_cpp=$(mktemp)
-tmp_c=$(mktemp)
-bash firmware/test/run_host_tests.sh | tee "$tmp_cpp"
-make -C firmware/host-protocol/host_test test | tee "$tmp_c"
-make -C firmware/host-protocol/host_test clean
-node tools/check-learnings-guardrails.js --reconcile-cpp "$tmp_cpp" --reconcile-c "$tmp_c"
-rm -f "$tmp_cpp" "$tmp_c"
+# 2. Full CI gate (runs Node suite, C++ host tests, C host-protocol tests, and manifest reconciliation)
+npm run check:ci
 ```
 
 ---

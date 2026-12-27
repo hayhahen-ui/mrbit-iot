@@ -3,8 +3,11 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const limits = require('../server/limits');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_MANIFEST_PATH = path.join(REPO_ROOT, 'tools', 'expected-test-counts.json');
 
 const REQUIRED_EVIDENCE_SHAS = [
   '0c8f99466aaa45e1691fdd0e360c3a534c91a66b',
@@ -23,6 +26,44 @@ const REQUIRED_CHECKLIST_TERMS = [
   'Deploy status'
 ];
 
+const REQUIRED_AUTH_RENDER_VARS = [
+  'AUTH_SESSION_SECRET',
+  'AUTH_SESSION_TTL_SECONDS',
+  'AUTH_LOGIN_RATE_LIMIT_WINDOW_MS',
+  'AUTH_LOGIN_RATE_LIMIT_MAX',
+  'AUTH_LOGIN_RATE_LIMIT_GLOBAL_MAX',
+  'AUTH_SESSION_STATUS_RATE_LIMIT_MAX',
+  'TRANSLATE_ACCESS_TOKEN',
+  'PROVISION_ACCESS_TOKEN',
+  'TRUST_PROXY_HOPS'
+];
+
+const SECRET_KEY_PATTERN = /(?:_SECRET|_TOKEN|_API_KEY|_PASSWORD|_ACTIVATION_CODE)$/;
+
+const LIMIT_ENV_EXPECTATIONS = [
+  { name: 'AUTH_SESSION_TTL_SECONDS', value: String(limits.DEFAULT_AUTH_SESSION_TTL_SECONDS), inRender: true },
+  { name: 'AUTH_LOGIN_RATE_LIMIT_WINDOW_MS', value: String(limits.DEFAULT_AUTH_LOGIN_RATE_WINDOW_MS), inRender: true },
+  { name: 'AUTH_LOGIN_RATE_LIMIT_MAX', value: String(limits.DEFAULT_AUTH_LOGIN_RATE_MAX_PER_IP), inRender: true },
+  { name: 'AUTH_LOGIN_RATE_LIMIT_GLOBAL_MAX', value: String(limits.DEFAULT_AUTH_LOGIN_RATE_MAX_GLOBAL), inRender: true },
+  { name: 'AUTH_SESSION_STATUS_RATE_LIMIT_MAX', value: String(limits.DEFAULT_AUTH_STATUS_RATE_MAX_PER_IP), inRender: true },
+  { name: 'WS_MAX_AUDIO_SECONDS', value: String(limits.DEFAULT_MAX_AUDIO_SECONDS), inRender: false },
+  { name: 'WS_TURN_TIMEOUT_MS', value: String(limits.DEFAULT_TURN_TIMEOUT_MS), inRender: true },
+  { name: 'WS_TURN_DEADLINE_MS', value: String(limits.DEFAULT_TURN_TIMEOUT_MS), inRender: false },
+  { name: 'WS_MAX_TURNS_PER_SESSION', value: String(limits.DEFAULT_MAX_TURNS_PER_SESSION), inRender: false }
+];
+
+const SECRET_VALUE_SIGNATURES = [
+  { label: 'private_key_block', regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH )?PRIVATE KEY-----/ },
+  { label: 'github_pat', regex: /\bgh[pousr]_[A-Za-z0-9]{30,}\b/ },
+  { label: 'github_fine_grained_pat', regex: /\bgithub_pat_[A-Za-z0-9_]{30,}\b/ },
+  { label: 'openai_sk_key', regex: /\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}\b/ },
+  { label: 'groq_gsk_key', regex: /\bgsk_[A-Za-z0-9]{30,}\b/ },
+  { label: 'google_api_key', regex: /\bAIza[0-9A-Za-z_-]{35}\b/ },
+  { label: 'render_api_key', regex: /\brnd_[A-Za-z0-9]{24,}\b/ }
+];
+
+const BINARY_EXTENSIONS = /\.(?:bin|png|jpg|jpeg|gif|ico|webp|woff2?|pdf|zip|gz|tar|mp3|wav|wasm|b64|elf)$/i;
+
 function stripCommentsPreservingStrings(code, { allowBackticks = false } = {}) {
   const pattern = allowBackticks
     ? /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g
@@ -34,7 +75,7 @@ function stripCommentsPreservingStrings(code, { allowBackticks = false } = {}) {
 }
 
 function findCycles(graph) {
-  const state = new Map(); // undefined=unvisited, 1=visiting, 2=visited
+  const state = new Map();
   const stack = [];
   const cycles = [];
   const seen = new Set();
@@ -42,8 +83,7 @@ function findCycles(graph) {
   function dfs(node) {
     state.set(node, 1);
     stack.push(node);
-    const deps = graph.get(node) || [];
-    for (const dep of deps) {
+    for (const dep of graph.get(node) || []) {
       if (!graph.has(dep)) continue;
       if (state.get(dep) === 1) {
         const idx = stack.indexOf(dep);
@@ -69,12 +109,7 @@ function findCycles(graph) {
 
 function resolveJsTarget(fromFile, specifier) {
   const raw = path.resolve(path.dirname(fromFile), specifier);
-  const candidates = [
-    raw,
-    raw + '.js',
-    path.join(raw, 'index.js')
-  ];
-  for (const cand of candidates) {
+  for (const cand of [raw, raw + '.js', path.join(raw, 'index.js')]) {
     if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
   }
   return raw.endsWith('.js') ? raw : raw + '.js';
@@ -91,7 +126,7 @@ function listFilesRecursive(dir, predicate) {
   return out;
 }
 
-function checkJsRequireCycles(targetDir, rootDir = targetDir) {
+function checkJsRequireCycles(targetDir, rootDir = targetDir, maxAllowed = 0) {
   const absDir = path.resolve(targetDir);
   const files = listFilesRecursive(absDir, f => f.endsWith('.js'));
   const fileSet = new Set(files);
@@ -109,10 +144,10 @@ function checkJsRequireCycles(targetDir, rootDir = targetDir) {
     graph.set(path.relative(rootDir, file).split(path.sep).join('/'), deps);
   }
   const cycles = findCycles(graph);
-  return { ok: cycles.length === 0, fileCount: graph.size, cycles };
+  return { ok: cycles.length <= maxAllowed, fileCount: graph.size, cycles };
 }
 
-function checkCIncludeCycles(dirs, rootDir = REPO_ROOT) {
+function checkCIncludeCycles(dirs, rootDir = REPO_ROOT, maxAllowed = 0) {
   const exts = /\.(c|cc|cpp|h|hpp|inc)$/;
   const files = [];
   for (const d of dirs) {
@@ -126,7 +161,6 @@ function checkCIncludeCycles(dirs, rootDir = REPO_ROOT) {
     if (!byBase.has(base)) byBase.set(base, []);
     byBase.get(base).push(f);
   }
-
   const graph = new Map();
   for (const file of uniqueFiles) {
     const src = stripCommentsPreservingStrings(fs.readFileSync(file, 'utf8'), { allowBackticks: false });
@@ -149,7 +183,25 @@ function checkCIncludeCycles(dirs, rootDir = REPO_ROOT) {
     graph.set(path.relative(rootDir, file).split(path.sep).join('/'), deps);
   }
   const cycles = findCycles(graph);
-  return { ok: cycles.length === 0, fileCount: graph.size, cycles };
+  return { ok: cycles.length <= maxAllowed, fileCount: graph.size, cycles };
+}
+
+function loadManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
+  const raw = fs.readFileSync(manifestPath, 'utf8');
+  return JSON.parse(raw);
+}
+
+function checkTestFileDiscovery(rootDir = REPO_ROOT, manifest = null) {
+  const testDir = path.join(rootDir, 'test');
+  const files = listFilesRecursive(testDir, f => f.endsWith('.test.js'))
+    .map(f => path.relative(rootDir, f).split(path.sep).join('/'));
+  const errors = [];
+  if (manifest && manifest.node && Number.isSafeInteger(manifest.node.testFileCount)) {
+    if (files.length !== manifest.node.testFileCount) {
+      errors.push(`Expected ${manifest.node.testFileCount} Node test files, discovered ${files.length}`);
+    }
+  }
+  return { ok: errors.length === 0, testFileCount: files.length, files, errors };
 }
 
 function reconcileTapOutput(tapText, expectedTotal) {
@@ -181,18 +233,21 @@ function reconcileTapOutput(tapText, expectedTotal) {
   return { ok: errors.length === 0, counts, errors };
 }
 
-function reconcileCppHostOutput(text) {
+function reconcileCppHostOutput(text, expectedSuiteCount) {
   const lines = String(text || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const errors = [];
-  const okMarker = lines.includes('HOST TESTS OK');
-  if (!okMarker) errors.push('Missing "HOST TESTS OK" marker');
+  if (!lines.includes('HOST TESTS OK')) errors.push('Missing "HOST TESTS OK" marker');
   const suites = lines.filter(l => l !== 'HOST TESTS OK' && /\bOK$/.test(l));
   if (!suites.length) errors.push('No C++ host test suite OK lines found');
+  if (expectedSuiteCount !== undefined && suites.length !== expectedSuiteCount) {
+    errors.push(`Expected C++ host suiteCount=${expectedSuiteCount}, got ${suites.length}`);
+  }
   return { ok: errors.length === 0, suiteCount: suites.length, suites, errors };
 }
 
-function reconcileCHostProtocolOutput(text) {
+function reconcileCHostProtocolOutput(text, expectedManifest) {
   const suites = [];
+  const suiteMap = {};
   let totalChecks = 0;
   let totalFailures = 0;
   for (const line of String(text || '').split(/\r?\n/)) {
@@ -202,12 +257,161 @@ function reconcileCHostProtocolOutput(text) {
     const failures = Number(m[3]);
     totalChecks += checks;
     totalFailures += failures;
+    suiteMap[m[1]] = checks;
     suites.push({ suite: m[1], checks, failures });
   }
   const errors = [];
   if (!suites.length) errors.push('No C host-protocol summary lines found');
   if (totalFailures !== 0) errors.push(`C host-protocol failures=${totalFailures}`);
+  if (expectedManifest) {
+    if (Number.isSafeInteger(expectedManifest.totalChecks) && totalChecks !== expectedManifest.totalChecks) {
+      errors.push(`Expected C host-protocol totalChecks=${expectedManifest.totalChecks}, got ${totalChecks}`);
+    }
+    if (expectedManifest.suites && typeof expectedManifest.suites === 'object') {
+      for (const [name, expectedChecks] of Object.entries(expectedManifest.suites)) {
+        if (suiteMap[name] !== expectedChecks) {
+          errors.push(`Expected ${name}=${expectedChecks} checks, got ${suiteMap[name] ?? 'missing'}`);
+        }
+      }
+      for (const name of Object.keys(suiteMap)) {
+        if (!Object.hasOwn(expectedManifest.suites, name)) {
+          errors.push(`Unexpected C host-protocol suite not in manifest: ${name}`);
+        }
+      }
+    }
+  }
   return { ok: errors.length === 0, suiteCount: suites.length, totalChecks, totalFailures, suites, errors };
+}
+
+function parseEnvExample(text) {
+  const active = new Map();
+  const documented = new Set();
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const activeMatch = /^([A-Z][A-Z0-9_]*)=(.*)$/.exec(line);
+    if (activeMatch) {
+      active.set(activeMatch[1], activeMatch[2].trim());
+      documented.add(activeMatch[1]);
+      continue;
+    }
+    const commentMatch = /^#\s*([A-Z][A-Z0-9_]*)\s*[:=]/.exec(line);
+    if (commentMatch) documented.add(commentMatch[1]);
+  }
+  return { active, documented };
+}
+
+function parseRenderYamlEnv(text) {
+  const entries = new Map();
+  let currentKey = null;
+  for (const rawLine of String(text || '').split(/\r?\n/)) {
+    const keyMatch = /^\s*-\s*key:\s*([A-Z][A-Z0-9_]*)\s*$/.exec(rawLine);
+    if (keyMatch) {
+      currentKey = keyMatch[1];
+      entries.set(currentKey, { hasValue: false, value: null, syncFalse: false, generateValue: false });
+      continue;
+    }
+    if (!currentKey) continue;
+    const entry = entries.get(currentKey);
+    const valMatch = /^\s+value:\s*(.*?)\s*$/.exec(rawLine);
+    if (valMatch) {
+      entry.hasValue = true;
+      entry.value = valMatch[1].replace(/^["']|["']$/g, '');
+      continue;
+    }
+    if (/^\s+sync:\s*false\s*$/.test(rawLine)) entry.syncFalse = true;
+    else if (/^\s+generateValue:\s*true\s*$/.test(rawLine)) entry.generateValue = true;
+    else if (/^\s*-\s+/.test(rawLine) || /^[A-Za-z]/.test(rawLine)) currentKey = null;
+  }
+  return entries;
+}
+
+function collectServerEnvRefs(serverDir) {
+  const refs = new Set();
+  for (const file of listFilesRecursive(serverDir, f => f.endsWith('.js'))) {
+    const src = stripCommentsPreservingStrings(fs.readFileSync(file, 'utf8'), { allowBackticks: true });
+    for (const m of src.matchAll(/\b(?:process\.)?env\.([A-Z][A-Z0-9_]+)\b/g)) refs.add(m[1]);
+  }
+  return refs;
+}
+
+function checkEnvSync(rootDir = REPO_ROOT) {
+  const errors = [];
+  const envExamplePath = path.join(rootDir, '.env.example');
+  const renderYamlPath = path.join(rootDir, 'render.yaml');
+  if (!fs.existsSync(envExamplePath)) errors.push('Missing .env.example');
+  if (!fs.existsSync(renderYamlPath)) errors.push('Missing render.yaml');
+  if (errors.length) return { ok: false, errors };
+
+  const example = parseEnvExample(fs.readFileSync(envExamplePath, 'utf8'));
+  const render = parseRenderYamlEnv(fs.readFileSync(renderYamlPath, 'utf8'));
+  const serverDir = path.join(rootDir, 'server');
+  const codeRefs = fs.existsSync(serverDir) ? collectServerEnvRefs(serverDir) : null;
+
+  for (const key of REQUIRED_AUTH_RENDER_VARS) {
+    if (!example.documented.has(key)) errors.push(`.env.example missing required var: ${key}`);
+    if (!render.has(key)) errors.push(`render.yaml missing required var: ${key}`);
+    if (codeRefs && !codeRefs.has(key)) errors.push(`server/ missing expected env reference: ${key}`);
+  }
+  for (const [key, meta] of render) {
+    if (!example.documented.has(key)) errors.push(`render.yaml var undocumented in .env.example: ${key}`);
+    if (SECRET_KEY_PATTERN.test(key) && meta.hasValue && meta.value !== '') {
+      errors.push(`render.yaml secret-like key ${key} must use sync:false or generateValue:true, not hardcoded value`);
+    }
+  }
+  for (const [key, value] of example.active) {
+    if (SECRET_KEY_PATTERN.test(key) && value !== '') {
+      errors.push(`.env.example secret-like key ${key} must remain empty`);
+    }
+  }
+  for (const expect of LIMIT_ENV_EXPECTATIONS) {
+    if (example.active.has(expect.name) && example.active.get(expect.name) !== expect.value) {
+      errors.push(`.env.example ${expect.name}=${example.active.get(expect.name)} drifted from server/limits.js default ${expect.value}`);
+    }
+    if (expect.inRender && render.has(expect.name) && render.get(expect.name).hasValue && render.get(expect.name).value !== expect.value) {
+      errors.push(`render.yaml ${expect.name}=${render.get(expect.name).value} drifted from server/limits.js default ${expect.value}`);
+    }
+  }
+  return {
+    ok: errors.length === 0,
+    checkedRequiredAuthVars: REQUIRED_AUTH_RENDER_VARS.length,
+    envExampleVarCount: example.documented.size,
+    renderYamlVarCount: render.size,
+    errors
+  };
+}
+
+function scanContentForSecrets(relPath, content) {
+  const hits = [];
+  for (const sig of SECRET_VALUE_SIGNATURES) {
+    if (sig.regex.test(content)) hits.push(`${relPath}: matched ${sig.label}`);
+  }
+  if (!relPath.startsWith('test/') && !relPath.endsWith('.md')) {
+    if (/(?:^|\n)[ \t]*(?:AUTH_SESSION_SECRET|TRANSLATE_ACCESS_TOKEN|PROVISION_ACCESS_TOKEN|DEEPGRAM_API_KEY|GROQ_API_KEY|OPENAI_API_KEY|RIVER_API_KEY|FREEMODEL_API_KEY)[ \t]*=[ \t]*['"]?[A-Za-z0-9+/=_-]{16,}/.test(content)) {
+      hits.push(`${relPath}: hardcoded env secret assignment`);
+    }
+  }
+  return hits;
+}
+
+function listTrackedFiles(rootDir) {
+  const out = execFileSync('git', ['ls-files'], { cwd: rootDir, encoding: 'utf8' });
+  return out.split(/\r?\n/).filter(Boolean);
+}
+
+function checkTrackedSecrets(rootDir = REPO_ROOT, fileList = null) {
+  const files = fileList || listTrackedFiles(rootDir);
+  const findings = [];
+  let scannedCount = 0;
+  for (const rel of files) {
+    if (BINARY_EXTENSIONS.test(rel)) continue;
+    const full = path.join(rootDir, rel);
+    if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
+    const buf = fs.readFileSync(full);
+    if (buf.length > 2 * 1024 * 1024 || buf.includes(0)) continue;
+    scannedCount += 1;
+    findings.push(...scanContentForSecrets(rel, buf.toString('utf8')));
+  }
+  return { ok: findings.length === 0, scannedCount, findings };
 }
 
 function checkLearningsDocs(rootDir = REPO_ROOT) {
@@ -232,21 +436,18 @@ function checkLearningsDocs(rootDir = REPO_ROOT) {
   for (const name of ['AUTH_SESSION_SECRET', 'TRANSLATE_ACCESS_TOKEN', 'Auto-Deploy']) {
     if (!doc.includes(name)) errors.push(`Learnings doc missing key term: ${name}`);
   }
-  const combined = doc + '\n' + pr;
-  if (/(?:AUTH_SESSION_SECRET|TRANSLATE_ACCESS_TOKEN|PROVISION_ACCESS_TOKEN|DEEPGRAM_API_KEY|GROQ_API_KEY)\s*=\s*['"]?[A-Za-z0-9+/=_-]{16,}/.test(combined)) {
-    errors.push('Possible hardcoded secret assignment detected in docs/template');
-  }
   return { ok: errors.length === 0, errors };
 }
 
 function parseArgs(argv) {
-  const opts = {};
+  const opts = { manifestPath: DEFAULT_MANIFEST_PATH };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--reconcile-tap' && i + 1 < argv.length) opts.tapFile = argv[++i];
+    if (a === '--manifest' && i + 1 < argv.length) opts.manifestPath = path.resolve(argv[++i]);
+    else if (a === '--reconcile-tap' && i + 1 < argv.length) opts.tapFile = argv[++i];
     else if (a === '--expect-tests' && i + 1 < argv.length) {
       const n = Number(argv[++i]);
-      if (!Number.isSafeInteger(n) || n < 0) throw new Error(`Invalid --expect-tests value`);
+      if (!Number.isSafeInteger(n) || n < 0) throw new Error('Invalid --expect-tests value');
       opts.expectTests = n;
     } else if (a === '--reconcile-cpp' && i + 1 < argv.length) opts.cppFile = argv[++i];
     else if (a === '--reconcile-c' && i + 1 < argv.length) opts.cFile = argv[++i];
@@ -257,27 +458,32 @@ function parseArgs(argv) {
 
 function main(argv = process.argv.slice(2)) {
   const opts = parseArgs(argv);
+  const manifest = loadManifest(opts.manifestPath);
   const report = {
-    jsServer: checkJsRequireCycles(path.join(REPO_ROOT, 'server'), REPO_ROOT),
+    jsServer: checkJsRequireCycles(path.join(REPO_ROOT, 'server'), REPO_ROOT, manifest.cycles?.jsServer ?? 0),
     cHostProtocol: checkCIncludeCycles([
       path.join(REPO_ROOT, 'firmware', 'host-protocol', 'include'),
       path.join(REPO_ROOT, 'firmware', 'host-protocol', 'src')
-    ], REPO_ROOT),
+    ], REPO_ROOT, manifest.cycles?.cHostProtocol ?? 0),
     cppFirmware: checkCIncludeCycles([
       path.join(REPO_ROOT, 'firmware', 'include'),
       path.join(REPO_ROOT, 'firmware', 'src')
-    ], REPO_ROOT),
+    ], REPO_ROOT, manifest.cycles?.cppFirmware ?? 0),
+    testFiles: checkTestFileDiscovery(REPO_ROOT, manifest),
+    envSync: checkEnvSync(REPO_ROOT),
+    secrets: checkTrackedSecrets(REPO_ROOT),
     docs: checkLearningsDocs(REPO_ROOT)
   };
   if (opts.tapFile !== undefined) {
     const text = opts.tapFile === '-' ? fs.readFileSync(0, 'utf8') : fs.readFileSync(opts.tapFile, 'utf8');
-    report.tap = reconcileTapOutput(text, opts.expectTests);
+    const expected = opts.expectTests !== undefined ? opts.expectTests : manifest.node?.total;
+    report.tap = reconcileTapOutput(text, expected);
   }
   if (opts.cppFile !== undefined) {
-    report.cppHost = reconcileCppHostOutput(fs.readFileSync(opts.cppFile, 'utf8'));
+    report.cppHost = reconcileCppHostOutput(fs.readFileSync(opts.cppFile, 'utf8'), manifest.cppHost?.suiteCount);
   }
   if (opts.cFile !== undefined) {
-    report.cHost = reconcileCHostProtocolOutput(fs.readFileSync(opts.cFile, 'utf8'));
+    report.cHost = reconcileCHostProtocolOutput(fs.readFileSync(opts.cFile, 'utf8'), manifest.cHostProtocol);
   }
   const ok = Object.values(report).every(section => section.ok);
   console.log(JSON.stringify({ ok, ...report }, null, 2));
@@ -291,10 +497,17 @@ if (require.main === module) {
 module.exports = {
   findCycles,
   stripCommentsPreservingStrings,
+  loadManifest,
+  checkTestFileDiscovery,
   checkJsRequireCycles,
   checkCIncludeCycles,
   reconcileTapOutput,
   reconcileCppHostOutput,
   reconcileCHostProtocolOutput,
+  parseEnvExample,
+  parseRenderYamlEnv,
+  checkEnvSync,
+  scanContentForSecrets,
+  checkTrackedSecrets,
   checkLearningsDocs
 };

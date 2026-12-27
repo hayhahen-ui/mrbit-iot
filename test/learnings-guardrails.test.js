@@ -123,3 +123,95 @@ test('guardrail: learnings doc and PR template contain required SHAs and review 
   const res = checkLearningsDocs(REPO_ROOT);
   assert.equal(res.ok, true, res.errors.join('; '));
 });
+
+test('guardrail: expected-count manifest enforces Node file count, C++ suite count, and C per-suite checks', () => {
+  const {
+    loadManifest,
+    checkTestFileDiscovery
+  } = require('../tools/check-learnings-guardrails');
+  const manifest = loadManifest(path.join(REPO_ROOT, 'tools', 'expected-test-counts.json'));
+  const filesOk = checkTestFileDiscovery(REPO_ROOT, manifest);
+  assert.equal(filesOk.ok, true, filesOk.errors.join('; '));
+
+  const filesDrift = checkTestFileDiscovery(REPO_ROOT, { node: { testFileCount: manifest.node.testFileCount + 1 } });
+  assert.equal(filesDrift.ok, false);
+  assert.match(filesDrift.errors[0], /Expected \d+ Node test files/);
+
+  const cppMismatch = reconcileCppHostOutput('test_fsm: OK\nHOST TESTS OK\n', 12);
+  assert.equal(cppMismatch.ok, false);
+  assert.match(cppMismatch.errors[0], /suiteCount=12, got 1/);
+
+  const realC = [
+    'test_ws_proto: 85 checks, 0 failures',
+    'test_json_lite: 27 checks, 0 failures',
+    'test_app_protocol: 90 checks, 0 failures',
+    'test_ui_model: 22 checks, 0 failures',
+    'test_board_pins: 46 checks, 0 failures'
+  ].join('\n');
+  assert.equal(reconcileCHostProtocolOutput(realC, manifest.cHostProtocol).ok, true);
+
+  const c91Mismatch = reconcileCHostProtocolOutput(realC, {
+    totalChecks: 270,
+    suites: { ...manifest.cHostProtocol.suites, test_app_protocol: 91 }
+  });
+  assert.equal(c91Mismatch.ok, false);
+  assert.match(c91Mismatch.errors[0], /test_app_protocol=91 checks, got 90/);
+});
+
+test('guardrail: env sync passes on real repo and fails on missing auth vars, hardcoded secrets, or limit drift', () => {
+  const { checkEnvSync } = require('../tools/check-learnings-guardrails');
+  const real = checkEnvSync(REPO_ROOT);
+  assert.equal(real.ok, true, real.errors.join('; '));
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mrbit-env-sync-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'server'));
+    const envExample = fs.readFileSync(path.join(REPO_ROOT, '.env.example'), 'utf8');
+    const renderYaml = fs.readFileSync(path.join(REPO_ROOT, 'render.yaml'), 'utf8');
+    fs.writeFileSync(path.join(dir, 'server', 'sample.js'), [
+      'AUTH_SESSION_SECRET',
+      'AUTH_SESSION_TTL_SECONDS',
+      'AUTH_LOGIN_RATE_LIMIT_WINDOW_MS',
+      'AUTH_LOGIN_RATE_LIMIT_MAX',
+      'AUTH_LOGIN_RATE_LIMIT_GLOBAL_MAX',
+      'AUTH_SESSION_STATUS_RATE_LIMIT_MAX',
+      'TRANSLATE_ACCESS_TOKEN',
+      'PROVISION_ACCESS_TOKEN',
+      'TRUST_PROXY_HOPS'
+    ].map(k => `void env.${k};`).join('\n'));
+
+    // Missing AUTH_SESSION_SECRET in render.yaml fails
+    fs.writeFileSync(path.join(dir, '.env.example'), envExample);
+    fs.writeFileSync(path.join(dir, 'render.yaml'), renderYaml.replace(/\s+- key: AUTH_SESSION_SECRET\n\s+generateValue: true\n/, '\n'));
+    const missing = checkEnvSync(dir);
+    assert.equal(missing.ok, false);
+    assert.match(missing.errors.join(' '), /render\.yaml missing required var: AUTH_SESSION_SECRET/);
+
+    // Hardcoded secret value in render.yaml fails
+    fs.writeFileSync(path.join(dir, 'render.yaml'), renderYaml.replace('generateValue: true', 'value: "not-allowed"'));
+    const hardcoded = checkEnvSync(dir);
+    assert.equal(hardcoded.ok, false);
+    assert.match(hardcoded.errors.join(' '), /must use sync:false or generateValue:true/);
+
+    // Drifted TTL value in .env.example fails
+    fs.writeFileSync(path.join(dir, 'render.yaml'), renderYaml);
+    fs.writeFileSync(path.join(dir, '.env.example'), envExample.replace('AUTH_SESSION_TTL_SECONDS=1200', 'AUTH_SESSION_TTL_SECONDS=9999'));
+    const drifted = checkEnvSync(dir);
+    assert.equal(drifted.ok, false);
+    assert.match(drifted.errors.join(' '), /AUTH_SESSION_TTL_SECONDS=9999 drifted from server\/limits\.js default 1200/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('guardrail: tracked-file secret scan passes on repo and flags synthetic secret signatures', () => {
+  const { checkTrackedSecrets, scanContentForSecrets } = require('../tools/check-learnings-guardrails');
+  const real = checkTrackedSecrets(REPO_ROOT);
+  assert.equal(real.ok, true, real.findings.join('; '));
+  assert.ok(real.scannedCount >= 40);
+
+  const fakeGh = 'ghp_' + 'A'.repeat(36);
+  assert.ok(scanContentForSecrets('sample.js', `const tok = "${fakeGh}";`).length >= 1);
+  assert.ok(scanContentForSecrets('sample.env', 'AUTH_SESSION_SECRET=' + 'x'.repeat(24)).length >= 1);
+  assert.deepEqual(scanContentForSecrets('test/fixture.js', 'AUTH_SESSION_SECRET=' + 'x'.repeat(24)), []);
+});
