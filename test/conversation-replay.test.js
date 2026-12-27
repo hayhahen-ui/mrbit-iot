@@ -466,3 +466,43 @@ test('starting a new turn clears the prior replay immediately, including while H
   assert.equal(ui.requests.length, 2);
   ui.end();
 });
+
+test('manual speaker selection clears replay before the microphone captures the next turn', async () => {
+  const ui = page('en');
+  await ui.type(words.vi);
+  ui.end();
+  ui.replayLatest();
+  const oldReplay = ui.spoken.at(-1);
+  ui.el('btn-conv-partner').click();
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  assert.equal(ui.synth.speaking, false);
+  assert.equal(ui.mics[0].lang, 'en-US');
+  oldReplay.onend();
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, 2);
+  assert.equal(ui.mics.length, 1);
+  assert.equal(ui.mics[0].aborted, undefined);
+  assert.equal(ui.bubbles.length, 1);
+});
+
+test('the first nonempty automatic recognition result makes the previous translation non-replayable', async () => {
+  const ui = page('en');
+  ui.el('btn-conv-mic').click();
+  ui.mics[0].result(words.vi);
+  ui.advance(3000);
+  await flush();
+  ui.end();
+  const next = ui.mics[1];
+  next.result('   ', false);
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, false);
+  next.result(words.en, false);
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, 1);
+  assert.equal(next.aborted, undefined);
+  next.result(words.en);
+  ui.advance(3000);
+  await flush();
+  assert.equal(ui.requests.length, 2);
+  assert.equal(ui.el('conv-latest-trans').textContent, words.vi);
+});

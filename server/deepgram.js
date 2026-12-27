@@ -61,7 +61,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
   let cursor = 0;
   let flushTimer = null;
   let closeSent = false;
-  const finals = new Map();
+  const finals = [];
+  const finalOffsets = new Set();
   let finalBytes = 0;
   let finalCoveredSec = 0;
   let sawFinalTiming = false;
@@ -113,7 +114,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
     clearKeepAlive();
     clearTimeout(flushTimer);
     chunks.length = 0;
-    finals.clear();
+    finals.length = 0;
+    finalOffsets.clear();
     const ws = socket;
     socket = null;
     resolveResult(text);
@@ -149,7 +151,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
     clearKeepAlive();
     clearTimeout(flushTimer);
     flushTimer = null;
-    finals.clear();
+    finals.length = 0;
+    finalOffsets.clear();
     finalBytes = 0;
     finalCoveredSec = 0;
     sawFinalTiming = false;
@@ -294,13 +297,13 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
         if (msg.is_final) {
           const timed = Number.isFinite(msg.start) && msg.start >= 0 &&
             Number.isFinite(msg.duration) && msg.duration >= 0;
-          // Provider timestamps are scoped to this turn and socket generation.
-          // Don't collapse repeated words at different offsets.
-          const identity = timed ? `offset:${msg.start}` : `untimed:${text}`;
-          if (text && !finals.has(identity)) {
+          // Without a timestamp there is no stable segment identity. Preserve
+          // repeated speech rather than guessing that equal text is a duplicate.
+          if (text && (!timed || !finalOffsets.has(msg.start))) {
             finalBytes += Buffer.byteLength(text);
-            if (finals.size >= maxChunks || finalBytes > 64 * 1024) return fail('result_limit');
-            finals.set(identity, { text, start: timed ? msg.start : Infinity });
+            if (finals.length >= maxChunks || finalBytes > 64 * 1024) return fail('result_limit');
+            finals.push({ text, start: timed ? msg.start : null });
+            if (timed) finalOffsets.add(msg.start);
           }
           if (timed) {
             sawFinalTiming = true;
@@ -328,7 +331,9 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
         }
         if (stopping) {
           onSuccess?.();
-          settle([...finals.values()].sort((a, b) => a.start - b.start).map(part => part.text).join(' '));
+          // Only reorder if every segment can be placed on the timeline.
+          if (finals.every(part => part.start !== null)) finals.sort((a, b) => a.start - b.start);
+          settle(finals.map(part => part.text).join(' '));
         }
         return;
       }

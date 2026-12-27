@@ -1552,6 +1552,8 @@
           conv.interimText = interimText;
           const display = (conv.accumulated + (interimText ? ' ' + interimText : '')).trim();
           if (display) {
+            // An idle auto mic can coexist with replay; new speech cannot.
+            if (convLatestEl.dataset.text) clearLatestConversation();
             convInterimEl.textContent = interimText ? 'Đang nghe: ' + display : 'Đã nghe: ' + display;
             resetSilenceTimer();
           }
@@ -1644,6 +1646,7 @@
         }
         // Barge-in: dừng TTS/ASR hiện tại rồi nghe ngay phía được chọn.
         stopReplay({ restore: false });
+        clearLatestConversation();
         abortCurrentRecognition();
         cancelSpeech();
         abortTurn();

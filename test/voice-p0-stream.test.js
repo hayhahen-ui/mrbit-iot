@@ -106,3 +106,17 @@ test('send detecting a closing transport does not append one PCM frame twice', a
   fresh.message({ type: 'Metadata', duration: 0.04 });
   assert.equal(await result, 'ok');
 });
+
+test('untimed finals keep arrival order and repeated speech; only timestamped duplicates are dropped', async t => {
+  const { sockets, stream } = fixture(t);
+  const [ws] = sockets;
+  ws.open();
+  stream.send(frame(1));
+  const result = stream.finish(new AbortController().signal);
+  ws.message(final('very'));
+  ws.message(final('very'));
+  ws.message(final('good', 0, 0.02));
+  ws.message(final('good', 0, 0.02));
+  ws.message({ type: 'Metadata', duration: 0.02 });
+  assert.equal(await result, 'very very good');
+});
