@@ -4,6 +4,7 @@
 #include <string>
 #include "config.h"
 #include "ws_frame.h"
+#include "heartbeat.h"
 #include "ws_protocol.h"
 
 // WSS client (RFC6455) tren NetworkClientSecure voi CA ghim (setCACert + hostname verify).
@@ -61,6 +62,7 @@ class WssClient {
   size_t textHead_ = 0, textTail_ = 0, textCount_ = 0;
   uint8_t binBuf_[kBinBufBytes] = {0};
   size_t binHead_ = 0, binTail_ = 0, binCount_ = 0;
-  unsigned long lastServerMs_ = 0, lastPingMs_ = 0;
+  unsigned long lastServerMs_ = 0;
+  wsproto::Heartbeat heartbeat_;
   wsproto::ReconnectBackoff backoff_;
 };
