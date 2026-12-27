@@ -3,6 +3,7 @@
 #include <NetworkClientSecure.h>
 #include <string>
 #include "config.h"
+#include "link_probe.h"
 #include "ws_frame.h"
 #include "ws_protocol.h"
 
@@ -61,6 +62,7 @@ class WssClient {
   size_t textHead_ = 0, textTail_ = 0, textCount_ = 0;
   uint8_t binBuf_[kBinBufBytes] = {0};
   size_t binHead_ = 0, binTail_ = 0, binCount_ = 0;
-  unsigned long lastServerMs_ = 0, lastPingMs_ = 0;
+  unsigned long lastServerMs_ = 0;
+  LinkProbe probe_;
   wsproto::ReconnectBackoff backoff_;
 };

@@ -305,8 +305,9 @@ bool WssClient::openConnection_(unsigned long now) {
   pingLen_ = 0;
   resetQueues_();
   state_ = kOpen;
+  now = millis();
   lastServerMs_ = now;
-  lastPingMs_ = now;
+  probe_.reset(now);
   // Chi danh dau da mo TCP/WS; backoff_ chi reset sau khi hello ok + on dinh >= kWsStableSessionMs.
   backoff_.onConnected(now);
   esp_task_wdt_reset();
@@ -322,7 +323,7 @@ void WssClient::handlePayload_(uint8_t op, const uint8_t* p, size_t n, unsigned 
     }
   } else if (op == wsframe::kBinary) {
     binPush_(p, n);  // caller da dam bao con cho (backpressure)
-  } else if (op == wsframe::kPing) {
+  } else if (op == wsframe::kPing || op == wsframe::kPong) {
     if (pingLen_ + n <= sizeof(pingBuf_)) {
       memcpy(pingBuf_ + pingLen_, p, n);
       pingLen_ += n;
@@ -338,6 +339,9 @@ bool WssClient::finishFrame_(unsigned long now) {
     textBuf_.clear();
   } else if (op == wsframe::kPing) {
     sendFrame_(wsframe::kPong, pingBuf_, pingLen_);
+    pingLen_ = 0;
+  } else if (op == wsframe::kPong) {
+    probe_.pong(pingBuf_, pingLen_);
     pingLen_ = 0;
   } else if (op == wsframe::kClose) {
     sendFrame_(wsframe::kClose, nullptr, 0);
@@ -407,7 +411,7 @@ void WssClient::readSocket_(unsigned long now) {
             return;
           }
           textBuf_.clear();
-        } else if (curOpcode_ == wsframe::kPing) {
+        } else if (curOpcode_ == wsframe::kPing || curOpcode_ == wsframe::kPong) {
           pingLen_ = 0;
         }
         if (parser_.payloadRemaining() == 0) {
@@ -425,16 +429,17 @@ void WssClient::tick(unsigned long now, bool allowConnect) {
       closeNow("tls_closed");
       return;
     }
+    if (probe_.expired(now, cfg::kWsTimeoutMs)) {
+      // Do not attempt another blocking write on a dead transport.
+      tls_.stop();
+      closeNow("pong_timeout");
+      return;
+    }
     readSocket_(now);
     if (state_ != kOpen) return;
     backoff_.tickOpen(now);
-    if (now - lastPingMs_ >= cfg::kPingIntervalMs) {
-      lastPingMs_ = now;
-      if (!sendFrame_(wsframe::kPing, nullptr, 0)) return;
-    }
-    if (now - lastServerMs_ > cfg::kWsTimeoutMs + cfg::kPingIntervalMs) {
-      Serial.println("[wss] server im qua lau");
-      closeNow("server_silent");
+    if (probe_.due(now, cfg::kPingIntervalMs)) {
+      sendFrame_(wsframe::kPing, probe_.start(now, esp_random()), LinkProbe::kSize);
     }
     return;
   }
