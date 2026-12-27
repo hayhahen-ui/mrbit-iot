@@ -31,7 +31,7 @@
       37
     ],
     "hardwareVerified": false,
-    "generatedAt": "2026-12-27T06:18:44.000Z"
+    "generatedAt": "2026-12-27T07:52:57.907Z"
   },
   "builds": [
     {
@@ -72,9 +72,9 @@
           "path": "firmware.bin",
           "offset": 65536,
           "offsetHex": "0x10000",
-          "size": 1219312,
-          "sha256": "7292f4d202d7b05422bf9f0b455cb70d14f6b4b90a024358dcdbe55813ffbb28",
-          "md5": "2a3df64fb1bf691437db07f39208b4a3",
+          "size": 1219328,
+          "sha256": "f918ff8532a705eb09d2d93cdff68cf8efe34be46b384d78123709a93b086dab",
+          "md5": "044417c3f1f37c6140a1b838fc6aafca",
           "role": "Ứng dụng MRBIT ES3C28P (ES8311 + ILI9341V + FT6336G + WSS TLS CA)"
         }
       ]
