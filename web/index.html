@@ -498,9 +498,9 @@
         </div>
       </div>
       <div id="device-caps" class="meta"></div>
-      <div class="label" style="margin-top: 14px;">Token xác thực nạp (không lưu)</div>
+      <div class="label" style="margin-top: 14px;">Token xác thực (dịch, hội thoại, nạp — không lưu)</div>
       <div class="fallback-row">
-        <input id="provision-token" type="password" autocomplete="off" placeholder="PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN">
+        <input id="provision-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN">
         <button id="btn-detect" class="btn-secondary" type="button">Nhận diện lại</button>
       </div>
       <div class="hint">Token chỉ giữ trong bộ nhớ trang, không lưu localStorage; bí mật WiFi/APN/eSIM chỉ trả sau khi xác thực và claim hợp lệ.</div>
@@ -645,6 +645,10 @@
           setStatus('Chưa có nội dung để dịch.', 'warn');
           return;
         }
+        if (!readAccessToken().valid) {
+          setStatus('Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return;
+        }
         stopConversation(false);
         transcriptEl.textContent = clean;
         setStatus('Đang dịch...', '');
@@ -658,8 +662,12 @@
             signal: controller?.signal,
             body: JSON.stringify({ text: clean, source: source, target: target })
           });
-          const data = await res.json();
+          const data = await readJsonSafe(res);
           if (requestId !== quickRequestId) return;
+          if (res.status === 401) {
+            setStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dịch. Nhập ở mục "Token xác thực" bên dưới rồi thử lại.'), 'warn');
+            return;
+          }
           if (!res.ok) {
             setStatus('Lỗi: ' + (data.error || res.status), 'err');
             return;
@@ -816,10 +824,25 @@
       const provisionStatusEl = document.getElementById('provision-status');
       const provisionOutputEl = document.getElementById('provision-output');
 
+      function readAccessToken() {
+        const raw = provisionTokenEl ? String(provisionTokenEl.value || '').trim() : '';
+        const token = raw.replace(/^Bearer\s+/i, '').trim();
+        if (!token) return { token: '', valid: true };
+        if (!/^[\x21-\x7E]+$/.test(token)) return { token: '', valid: false };
+        return { token: token, valid: true };
+      }
+
+      function formatAuthError(data, scopeLabel, retryHint) {
+        if (data && data.code === 'auth_not_configured') {
+          return 'Gateway chưa cấu hình token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN).';
+        }
+        return 'Cần token xác thực (' + scopeLabel + ') hợp lệ để ' + retryHint;
+      }
+
       function authHeaders(extra) {
         const headers = Object.assign({}, extra || {});
-        const token = provisionTokenEl ? provisionTokenEl.value.trim() : '';
-        if (token) headers.Authorization = 'Bearer ' + token;
+        const parsed = readAccessToken();
+        if (parsed.valid && parsed.token) headers.Authorization = 'Bearer ' + parsed.token;
         return headers;
       }
 
@@ -1082,6 +1105,10 @@
 
       async function handleDetect() {
         invalidateProvision();
+        if (!readAccessToken().valid) {
+          setProvisionStatus('Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return;
+        }
         const requestId = provisionRequestId;
         setProvisionStatus('Đang nhận diện thiết bị...', '');
         try {
@@ -1093,7 +1120,7 @@
           const data = await readJsonSafe(res);
           if (requestId !== provisionRequestId) return;
           if (res.status === 401) {
-            setProvisionStatus('Cần token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN) để nhận diện. Nhập token rồi bấm "Nhận diện lại".', 'warn');
+            setProvisionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'nhận diện. Nhập token rồi bấm "Nhận diện lại".'), 'warn');
             return;
           }
           if (!res.ok) {
@@ -1113,6 +1140,10 @@
 
       async function handleClaim() {
         invalidateProvision();
+        if (!readAccessToken().valid) {
+          setProvisionStatus('Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return;
+        }
         const requestId = provisionRequestId;
         setProvisionStatus('Đang xin mã claim và tải gói nạp...', '');
         try {
@@ -1123,6 +1154,10 @@
           });
           const claimData = await readJsonSafe(claimRes);
           if (requestId !== provisionRequestId) return;
+          if (claimRes.status === 401) {
+            setProvisionStatus(formatAuthError(claimData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'cấp claim. Kiểm tra token rồi thử lại. Không có bí mật nào được trả.'), 'warn');
+            return;
+          }
           if (!claimRes.ok) {
             setProvisionStatus('Không cấp được claim: ' + (claimData.error || claimRes.status) + '. Không có bí mật nào được trả.', 'err');
             return;
@@ -1138,6 +1173,10 @@
           });
           const profileData = await readJsonSafe(profileRes);
           if (requestId !== provisionRequestId) return;
+          if (profileRes.status === 401) {
+            setProvisionStatus(formatAuthError(profileData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'tải gói nạp. Kiểm tra token rồi thử lại.'), 'warn');
+            return;
+          }
           if (!profileRes.ok) {
             setProvisionStatus('Claim không hợp lệ hoặc đã hết hạn: ' + (profileData.error || profileRes.status), 'err');
             return;
@@ -1853,6 +1892,11 @@
           setConvStatus('Chưa có nội dung để dịch.', 'warn');
           return;
         }
+        if (!readAccessToken().valid) {
+          stopConversation(false);
+          setConvStatus('Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return;
+        }
         resetQuick();
         stopReplay({ restore: false });
         clearLatestConversation();
@@ -1890,10 +1934,14 @@
             showLanguageCandidates(clean, data);
             return;
           }
+          if (res.status === 401) {
+            stopConversation(false);
+            setConvStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dùng hội thoại. Nhập ở mục "Token xác thực" bên dưới rồi thử lại.'), 'warn');
+            return;
+          }
           if (!res.ok) {
             stopConversation(false);
-            setConvStatus(res.status === 401 ? 'Cần token xác thực (TRANSLATE_ACCESS_TOKEN) để dùng hội thoại.'
-              : 'Lỗi hội thoại: ' + (data.error || res.status), 'err');
+            setConvStatus('Lỗi hội thoại: ' + (data.error || res.status), 'err');
             return;
           }
           const from = data.detectedSource;
@@ -2012,6 +2060,12 @@
           stopConversation(false);
         });
         provisionTokenEl.addEventListener('change', handleDetect);
+      }
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', function () {
+          if (provisionTokenEl) provisionTokenEl.value = '';
+          invalidateProvision();
+        });
       }
       handleDetect();
     })();

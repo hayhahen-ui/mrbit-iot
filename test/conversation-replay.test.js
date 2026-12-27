@@ -75,14 +75,16 @@ function page(partner, handler, provision) {
     setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
     async fetch(url, options) {
-      if (provision && url.startsWith('/api/') && url !== '/api/conversation/turn') return provision(url);
+      if (provision && url.startsWith('/api/') && url !== '/api/conversation/turn') return provision(url, options);
       if (url === '/api/device/detect') return { ok: true, json: async () => ({}) };
       assert.ok(['/api/conversation/turn', '/translate'].includes(url));
       const body = JSON.parse(options.body);
-      requests.push({ ...body, signal: options.signal });
-      return handler ? handler(body) : success(body.hintLang || (body.text === words.vi ? 'vi' : partner), body.partnerLang);
+      requests.push({ ...body, signal: options.signal, headers: options.headers });
+      return handler ? handler(body, options) : success(body.hintLang || (body.text === words.vi ? 'vi' : partner), body.partnerLang);
     }
   };
+  const winListeners = {};
+  context.addEventListener = (event, callback) => { winListeners[event] = callback; };
   context.window = context;
   script.runInNewContext(context);
   function advance(maxMs = 500) {
@@ -91,7 +93,7 @@ function page(partner, handler, provision) {
     }
   }
   return {
-    el, spoken, requests, mics, synth, advance, timers, document: context.document,
+    el, spoken, requests, mics, synth, advance, timers, document: context.document, winListeners,
     bubbles: el('conv-log').children,
     async type(text) {
       el('conv-manual').value = text;
@@ -619,4 +621,77 @@ test('onend ends that recognition generation, even before auto restart', async (
   ui.advance(3000);
   await flush();
   assert.deepEqual(ui.requests.map(r => r.text), ['first']);
+});
+
+test('token UX: strips Bearer prefix, rejects invalid chars, handles non-JSON 401, clarifies profile 401, and wipes on pagehide', async () => {
+  // 1. Bearer prefix normalization & invalid token rejection
+  const ui = page('ko', () => ({
+    status: 401,
+    ok: false,
+    json: async () => { throw new SyntaxError('not json'); }
+  }));
+  ui.el('provision-token').value = 'Bearer valid-tok-123';
+  ui.el('manual-text').value = words.vi;
+  ui.el('btn-manual').click();
+  await flush();
+  assert.equal(ui.requests.length, 1);
+  assert.equal(ui.requests[0].headers.Authorization, 'Bearer valid-tok-123');
+  assert.match(ui.el('status').textContent, /TRANSLATE_ACCESS_TOKEN/);
+  assert.equal(ui.el('status').className, 'status-bar warn');
+
+  // Invalid token (whitespace/newline) stops before fetch in quick translate & conversation
+  ui.el('provision-token').value = 'bad token\nline';
+  ui.el('manual-text').value = words.vi;
+  ui.el('btn-manual').click();
+  await flush();
+  assert.equal(ui.requests.length, 1);
+  assert.match(ui.el('status').textContent, /Token xác thực không hợp lệ/);
+  assert.equal(ui.el('status').className, 'status-bar warn');
+
+  await ui.type(words.vi);
+  assert.equal(ui.requests.length, 1);
+  assert.match(ui.el('conv-status').textContent, /Token xác thực không hợp lệ/);
+  assert.equal(ui.el('conv-status').className, 'status-bar warn');
+
+  // 2. Conversation 401 shows consistent warning
+  ui.el('provision-token').value = 'wrong-tok';
+  await ui.type(words.vi);
+  assert.equal(ui.requests.length, 2);
+  assert.match(ui.el('conv-status').textContent, /TRANSLATE_ACCESS_TOKEN/);
+  assert.equal(ui.el('conv-status').className, 'status-bar warn');
+
+  // 3. Provision profile 401 is reported as token error (not expired claim), and auth_not_configured is distinct
+  let callIndex = 0;
+  const provUi = page('ko', null, (url, options) => {
+    callIndex += 1;
+    if (url === '/api/device/detect') return { ok: true, status: 200, json: async () => ({}) };
+    if (url === '/api/provision/claim' && callIndex <= 3) {
+      assert.equal(options.headers.Authorization, 'Bearer prov-tok');
+      return { ok: true, status: 201, json: async () => ({ claimCode: 'claim-1' }) };
+    }
+    if (url === '/api/provision/profile') {
+      return { ok: false, status: 401, json: async () => ({ error: 'Yêu cầu xác thực', code: 'auth_required' }) };
+    }
+    return { ok: false, status: 401, json: async () => ({ error: 'missing env', code: 'auth_not_configured' }) };
+  });
+  provUi.el('provision-token').value = 'Bearer prov-tok';
+  provUi.el('btn-claim').click();
+  await flush();
+  assert.match(provUi.el('provision-status').textContent, /Cần token xác thực/);
+  assert.equal(provUi.el('provision-status').textContent.includes('hết hạn'), false);
+  assert.equal(provUi.el('provision-status').className, 'status-bar warn');
+
+  provUi.el('btn-claim').click();
+  await flush();
+  assert.match(provUi.el('provision-status').textContent, /Gateway chưa cấu hình token xác thực/);
+  assert.equal(provUi.el('provision-status').className, 'status-bar warn');
+
+  // 4. pagehide wipes token and clears provision output (tab hide via visibilitychange keeps token)
+  provUi.el('provision-output').textContent = 'cached-bundle';
+  provUi.document.hidden = true;
+  provUi.document.onvisibilitychange();
+  assert.equal(provUi.el('provision-token').value, 'Bearer prov-tok');
+  provUi.winListeners.pagehide();
+  assert.equal(provUi.el('provision-token').value, '');
+  assert.equal(provUi.el('provision-output').textContent, '');
 });
