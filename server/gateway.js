@@ -23,7 +23,25 @@ const {
   ALLOWED_FIRMWARE_FILES,
   verifyFirmwarePackage
 } = require('./es3c28p-firmware');
-const { MAX_TEXT_LENGTH } = require('./limits');
+const {
+  MAX_TEXT_LENGTH,
+  DEFAULT_AUTH_LOGIN_RATE_WINDOW_MS,
+  DEFAULT_AUTH_LOGIN_RATE_MAX_PER_IP,
+  DEFAULT_AUTH_LOGIN_RATE_MAX_GLOBAL,
+  DEFAULT_AUTH_STATUS_RATE_MAX_PER_IP
+} = require('./limits');
+const {
+  constantTimeTokenMatch,
+  getSessionSecret,
+  isSecureRequest,
+  hasSessionCookie,
+  createSessionToken,
+  verifySessionRequest,
+  buildSessionCookieHeader,
+  buildClearSessionCookieHeader,
+  checkCsrf,
+  scopeAllows
+} = require('./auth-session');
 
 const SERVICE_NAME = 'mrbit-iot-gateway';
 const DEFAULT_PORT = 8080;
@@ -1355,22 +1373,117 @@ function isAuthorizedWithTokens(req, tokens) {
   return ok;
 }
 
+function getValidToken(raw) {
+  const value = String(raw || '').trim();
+  return value && value !== 'CHANGE_ME' ? value : '';
+}
+
+function isLocalOpenAllowed(req, env) {
+  return env.NODE_ENV !== 'production' && !env.RENDER && Number(env.TRUST_PROXY_HOPS ?? 0) === 0 &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+}
+
 function isAuthorized(req, env, authorizeApi) {
-  const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
-  if (expected === 'CHANGE_ME') return false;
-  if (!expected) {
-    return env.NODE_ENV !== 'production' && !env.RENDER && Number(env.TRUST_PROXY_HOPS ?? 0) === 0 &&
-      ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
-  }
+  const expected = getValidToken(env.TRANSLATE_ACCESS_TOKEN);
+  if (String(env.TRANSLATE_ACCESS_TOKEN || '').trim() === 'CHANGE_ME') return false;
+  if (!expected) return isLocalOpenAllowed(req, env);
   return authorizeApi(req, [expected]);
 }
 
 function getAccessTokens(env) {
   const values = [
-    String(env.PROVISION_ACCESS_TOKEN || '').trim(),
-    String(env.TRANSLATE_ACCESS_TOKEN || '').trim()
+    getValidToken(env.PROVISION_ACCESS_TOKEN),
+    getValidToken(env.TRANSLATE_ACCESS_TOKEN)
   ].filter(Boolean);
   return Array.from(new Set(values));
+}
+
+function scopeHasConfiguredToken(scope, env) {
+  if (scope === 'translate') return Boolean(getValidToken(env.TRANSLATE_ACCESS_TOKEN));
+  if (scope === 'provision') return Boolean(getValidToken(env.PROVISION_ACCESS_TOKEN));
+  return false;
+}
+
+function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, allowOpen = false, nowMs = Date.now() }) {
+  const translateTok = getValidToken(env.TRANSLATE_ACCESS_TOKEN);
+  const provisionTok = getValidToken(env.PROVISION_ACCESS_TOKEN);
+  const wantsTranslate = scopes.includes('translate');
+  const candidates = wantsTranslate
+    ? (translateTok ? [translateTok] : [])
+    : Array.from(new Set([provisionTok, translateTok].filter(Boolean)));
+
+  if (req.headers.authorization !== undefined) {
+    if (!candidates.length) {
+      if (wantsTranslate && String(env.TRANSLATE_ACCESS_TOKEN || '').trim() === 'CHANGE_ME') {
+        return { ok: false, status: 401, code: 'auth_required', message: 'Yêu cầu xác thực' };
+      }
+      if (allowOpen) return { ok: true, method: 'open' };
+      return { ok: false, status: 401, code: 'auth_not_configured', message: 'Chưa cấu hình token xác thực.' };
+    }
+    return authorizeApi(req, candidates)
+      ? { ok: true, method: 'bearer' }
+      : { ok: false, status: 401, code: 'auth_required', message: 'Yêu cầu xác thực' };
+  }
+
+  if (hasSessionCookie(req)) {
+    const check = verifySessionRequest(req, env, nowMs);
+    if (!check.ok) {
+      const expired = check.reason === 'expired';
+      return {
+        ok: false,
+        status: 401,
+        code: expired ? 'session_expired' : 'auth_required',
+        message: expired ? 'Phiên đăng nhập đã hết hạn, vui lòng đăng nhập lại.' : 'Yêu cầu xác thực'
+      };
+    }
+    if (!scopeAllows(check.payload.scope, scopes)) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'insufficient_scope',
+        message: 'Phiên đăng nhập không có quyền truy cập chức năng này.'
+      };
+    }
+    if (!scopeHasConfiguredToken(check.payload.scope, env)) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'auth_required',
+        message: 'Phiên đăng nhập không còn hiệu lực, vui lòng đăng nhập lại.'
+      };
+    }
+    if (isMutation && !checkCsrf(req, env, { requireProof: true }).ok) {
+      return {
+        ok: false,
+        status: 403,
+        code: 'csrf_denied',
+        message: 'Yêu cầu bị từ chối do kiểm tra nguồn gốc (CSRF).'
+      };
+    }
+    return { ok: true, method: 'cookie', scope: check.payload.scope, sessionId: check.payload.sid };
+  }
+
+  if (!candidates.length) {
+    if (wantsTranslate && String(env.TRANSLATE_ACCESS_TOKEN || '').trim() === 'CHANGE_ME') {
+      return { ok: false, status: 401, code: 'auth_required', message: 'Yêu cầu xác thực' };
+    }
+    if (allowOpen) return { ok: true, method: 'open' };
+    return { ok: false, status: 401, code: 'auth_not_configured', message: 'Chưa cấu hình token xác thực.' };
+  }
+
+  return { ok: false, status: 401, code: 'auth_required', message: 'Yêu cầu xác thực' };
+}
+
+function sendRequestAuthError(res, rateHeaders, auth) {
+  if (auth.status === 403) {
+    return sendJson(
+      res,
+      403,
+      { error: auth.message || 'Không có quyền truy cập', code: auth.code || 'forbidden' },
+      { ...rateHeaders, 'Cache-Control': 'no-store' }
+    );
+  }
+  return sendAuthError(res, rateHeaders, auth.message || 'Yêu cầu xác thực', auth.code || 'auth_required');
 }
 
 function buildRateHeaders(rate, windowMs) {
@@ -1627,6 +1740,40 @@ function createServer({
     maxGlobal: claimMaxGlobal,
     maxKeys: rateMaxKeys
   });
+  const authLoginWindowMs = positiveInt(
+    env.AUTH_LOGIN_RATE_LIMIT_WINDOW_MS,
+    DEFAULT_AUTH_LOGIN_RATE_WINDOW_MS
+  );
+  const authLoginMaxPerIp = positiveInt(
+    env.AUTH_LOGIN_RATE_LIMIT_MAX,
+    DEFAULT_AUTH_LOGIN_RATE_MAX_PER_IP
+  );
+  const authLoginMaxGlobal = positiveInt(
+    env.AUTH_LOGIN_RATE_LIMIT_GLOBAL_MAX,
+    DEFAULT_AUTH_LOGIN_RATE_MAX_GLOBAL
+  );
+  const authLoginRateLimiter = createRateLimiter({
+    windowMs: authLoginWindowMs,
+    maxPerIp: authLoginMaxPerIp,
+    maxGlobal: authLoginMaxGlobal,
+    maxKeys: rateMaxKeys
+  });
+  const authStatusMaxPerIp = positiveInt(
+    env.AUTH_SESSION_STATUS_RATE_LIMIT_MAX,
+    DEFAULT_AUTH_STATUS_RATE_MAX_PER_IP
+  );
+  const authStatusRateLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    maxPerIp: authStatusMaxPerIp,
+    maxGlobal: Math.max(rateMaxGlobal, authStatusMaxPerIp * 4),
+    maxKeys: rateMaxKeys
+  });
+  const sessionRateLimiter = createRateLimiter({
+    windowMs: rateWindowMs,
+    maxPerIp: rateMaxPerIp,
+    maxGlobal: rateMaxGlobal,
+    maxKeys: rateMaxKeys
+  });
   const provisionService = createProvisionService({ env, now });
   const modelRegistry = createModelRegistry({ env, fetchImpl, now });
   const freeModelLimiter = createFreeModelLimiter({ env, now });
@@ -1700,9 +1847,263 @@ function createServer({
         version: APP_VERSION,
         uptimeSeconds: Math.floor(process.uptime()),
         cloudConfigured: cloud.configured,
+        authSessionConfigured: Boolean(getSessionSecret(env)),
         languages: LANGUAGE_CODES,
         ...devices.health()
       });
+    }
+
+    if (pathname === '/api/auth/session') {
+      if (method !== 'GET') {
+        return sendJson(res, 405, { error: 'Phương thức không được hỗ trợ, hãy dùng GET' }, { Allow: 'GET' });
+      }
+      const rate = authStatusRateLimiter.take(getClientKey(req, trustProxyHops), now());
+      const rateHeaders = buildRateHeaders(rate, 60 * 1000);
+      if (!rate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều yêu cầu kiểm tra phiên, vui lòng thử lại sau.', code: 'rate_limited', retryAfterSeconds: rate.retryAfterSeconds },
+          { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+        );
+      }
+      const sessionConfigured = Boolean(getSessionSecret(env));
+      const translateRequired = Boolean(getValidToken(env.TRANSLATE_ACCESS_TOKEN)) || String(env.TRANSLATE_ACCESS_TOKEN || '').trim() === 'CHANGE_ME';
+      const provisionRequired = getAccessTokens(env).length > 0;
+      const check = verifySessionRequest(req, env, now());
+      if (!check.ok) {
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            authenticated: false,
+            scope: null,
+            expiresAt: null,
+            expired: check.reason === 'expired',
+            sessionConfigured,
+            authRequired: translateRequired || provisionRequired,
+            translateAuthRequired: translateRequired,
+            provisionAuthRequired: provisionRequired
+          },
+          { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+        );
+      }
+      const scope = check.payload.scope;
+      const validBacking = scope === 'device'
+        ? devices.hasDevice(check.payload.sub)
+        : scopeHasConfiguredToken(scope, env);
+      if (!validBacking) {
+        return sendJson(
+          res,
+          200,
+          {
+            ok: true,
+            authenticated: false,
+            scope: null,
+            expiresAt: null,
+            expired: false,
+            sessionConfigured,
+            authRequired: translateRequired || provisionRequired,
+            translateAuthRequired: translateRequired,
+            provisionAuthRequired: provisionRequired
+          },
+          { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+        );
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          scope,
+          ...(scope === 'device' ? { deviceId: check.payload.sub } : {}),
+          expiresAt: check.expiresAt,
+          expiresInSeconds: check.expiresInSeconds,
+          expired: false,
+          sessionConfigured,
+          authRequired: translateRequired || provisionRequired,
+          translateAuthRequired: translateRequired,
+          provisionAuthRequired: provisionRequired
+        },
+        { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
+      );
+    }
+
+    if (pathname === '/api/auth/logout') {
+      if (method !== 'POST') {
+        return sendJson(res, 405, { error: 'Phương thức không được hỗ trợ, hãy dùng POST' }, { Allow: 'POST' });
+      }
+      if (!checkCsrf(req, env, { requireProof: false }).ok) {
+        return sendJson(
+          res,
+          403,
+          { error: 'Yêu cầu bị từ chối do kiểm tra nguồn gốc (CSRF).', code: 'csrf_denied' },
+          { 'Cache-Control': 'no-store' }
+        );
+      }
+      return sendJson(
+        res,
+        200,
+        { ok: true, authenticated: false },
+        {
+          'Set-Cookie': buildClearSessionCookieHeader({ secure: isSecureRequest(req, env) }),
+          'Cache-Control': 'no-store',
+          Pragma: 'no-cache'
+        }
+      );
+    }
+
+    if (pathname === '/api/auth/login') {
+      if (method !== 'POST') {
+        return sendJson(res, 405, { error: 'Phương thức không được hỗ trợ, hãy dùng POST' }, { Allow: 'POST' });
+      }
+      const ip = getClientKey(req, trustProxyHops);
+      const ipRate = authLoginRateLimiter.take(`ip:${ip}`, now());
+      const ipRateHeaders = buildRateHeaders(ipRate, authLoginWindowMs);
+      if (!ipRate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều lần đăng nhập, vui lòng thử lại sau.', code: 'rate_limited', retryAfterSeconds: ipRate.retryAfterSeconds },
+          { ...ipRateHeaders, 'Retry-After': String(ipRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+        );
+      }
+      if (!checkCsrf(req, env, { requireProof: false }).ok) {
+        return sendJson(
+          res,
+          403,
+          { error: 'Yêu cầu bị từ chối do kiểm tra nguồn gốc (CSRF).', code: 'csrf_denied' },
+          { ...ipRateHeaders, 'Cache-Control': 'no-store' }
+        );
+      }
+      if (!getSessionSecret(env)) {
+        return sendJson(
+          res,
+          503,
+          { error: 'Phiên đăng nhập chưa được cấu hình trên server (AUTH_SESSION_SECRET).', code: 'session_not_configured' },
+          { ...ipRateHeaders, 'Cache-Control': 'no-store' }
+        );
+      }
+      const contentTypeError = validateJsonRequest(req);
+      if (contentTypeError) {
+        return sendJson(res, 415, { error: contentTypeError.message }, { ...ipRateHeaders, Connection: 'close', 'Cache-Control': 'no-store' });
+      }
+      let body;
+      try {
+        body = await readJsonBody(req, MAX_BODY_BYTES);
+      } catch (err) {
+        const code = err && err.statusCode === 413 ? 413 : 400;
+        const extra = code === 413 ? { ...ipRateHeaders, Connection: 'close', 'Cache-Control': 'no-store' } : { ...ipRateHeaders, 'Cache-Control': 'no-store' };
+        if (res.destroyed || res.writableEnded) return;
+        return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ' }, extra);
+      }
+      const requestedScope = typeof body.scope === 'string' && body.scope.trim()
+        ? body.scope.trim().toLowerCase()
+        : 'auto';
+      if (!['auto', 'translate', 'provision', 'device'].includes(requestedScope)) {
+        return sendJson(
+          res,
+          401,
+          { error: 'Token xác thực không hợp lệ.', code: 'auth_failed' },
+          { ...ipRateHeaders, 'Cache-Control': 'no-store' }
+        );
+      }
+      const scopeRate = authLoginRateLimiter.take(`ip:${ip}:scope:${requestedScope}`, now());
+      const rateHeaders = buildRateHeaders(scopeRate, authLoginWindowMs);
+      if (!scopeRate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Quá nhiều lần đăng nhập, vui lòng thử lại sau.', code: 'rate_limited', retryAfterSeconds: scopeRate.retryAfterSeconds },
+          { ...rateHeaders, 'Retry-After': String(scopeRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+        );
+      }
+
+      const rawToken = typeof body.token === 'string' ? body.token.trim() : '';
+      const token = rawToken.replace(/^Bearer\s+/i, '').trim();
+      const translateTok = getValidToken(env.TRANSLATE_ACCESS_TOKEN);
+      const provisionTok = getValidToken(env.PROVISION_ACCESS_TOKEN);
+      const webTokensConfigured = Boolean(translateTok || provisionTok);
+      let grantedScope = null;
+      let grantedSub = null;
+
+      if (requestedScope === 'device') {
+        const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+        if (!devices.hasAnyDevice()) {
+          return sendJson(
+            res,
+            503,
+            { error: 'Gateway chưa cấu hình token thiết bị.', code: 'auth_not_configured' },
+            { ...rateHeaders, 'Cache-Control': 'no-store' }
+          );
+        }
+        if (deviceId && token && devices.verifyDeviceToken(deviceId, token)) {
+          grantedScope = 'device';
+          grantedSub = deviceId;
+        }
+      } else {
+        if (!webTokensConfigured) {
+          return sendJson(
+            res,
+            503,
+            { error: 'Gateway chưa cấu hình token xác thực.', code: 'auth_not_configured' },
+            { ...rateHeaders, 'Cache-Control': 'no-store' }
+          );
+        }
+        if (token && /^[\x21-\x7E]+$/.test(token)) {
+          if (requestedScope === 'translate') {
+            if (translateTok && constantTimeTokenMatch(token, [translateTok])) grantedScope = 'translate';
+          } else if (requestedScope === 'provision') {
+            if (provisionTok && constantTimeTokenMatch(token, [provisionTok])) grantedScope = 'provision';
+            else if (translateTok && constantTimeTokenMatch(token, [translateTok])) grantedScope = 'provision';
+          } else {
+            if (translateTok && constantTimeTokenMatch(token, [translateTok])) grantedScope = 'translate';
+            else if (provisionTok && constantTimeTokenMatch(token, [provisionTok])) grantedScope = 'provision';
+          }
+        }
+      }
+
+      if (!grantedScope) {
+        return sendJson(
+          res,
+          401,
+          { error: 'Token xác thực không hợp lệ.', code: 'auth_failed' },
+          { ...rateHeaders, 'Cache-Control': 'no-store' }
+        );
+      }
+
+      const issued = createSessionToken({ scope: grantedScope, sub: grantedSub, env, nowMs: now() });
+      if (!issued.ok) {
+        return sendJson(
+          res,
+          503,
+          { error: 'Phiên đăng nhập chưa được cấu hình trên server (AUTH_SESSION_SECRET).', code: 'session_not_configured' },
+          { ...rateHeaders, 'Cache-Control': 'no-store' }
+        );
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          authenticated: true,
+          scope: grantedScope,
+          ...(grantedSub ? { deviceId: grantedSub } : {}),
+          expiresAt: issued.expiresAt,
+          expiresInSeconds: issued.ttlSeconds
+        },
+        {
+          ...rateHeaders,
+          'Set-Cookie': buildSessionCookieHeader(issued.token, {
+            ttlSeconds: issued.ttlSeconds,
+            secure: isSecureRequest(req, env)
+          }),
+          'Cache-Control': 'no-store',
+          Pragma: 'no-cache'
+        }
+      );
     }
 
     if (pathname === '/languages') {
@@ -1908,9 +2309,25 @@ function createServer({
           { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
         );
       }
-      const accessTokens = getAccessTokens(env);
-      if (accessTokens.length && !devices.authorizeApi(req, accessTokens)) {
-        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
+      const auth = authorizeRequest(req, env, devices.authorizeApi, {
+        scopes: ['provision'],
+        isMutation: true,
+        allowOpen: true,
+        nowMs: now()
+      });
+      if (!auth.ok) {
+        return sendRequestAuthError(res, rateHeaders, auth);
+      }
+      if (auth.sessionId) {
+        const sessRate = sessionRateLimiter.take(`sess:${auth.sessionId}`, now());
+        if (!sessRate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+          );
+        }
       }
       const contentTypeError = validateJsonRequest(req);
       if (contentTypeError) {
@@ -1964,17 +2381,28 @@ function createServer({
           { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
         );
       }
-      const accessTokens = getAccessTokens(env);
-      if (!accessTokens.length) {
-        return sendAuthError(
-          res,
-          rateHeaders,
-          'Chưa cấu hình PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN: không cấp bí mật nạp',
-          'auth_not_configured'
-        );
+      const auth = authorizeRequest(req, env, devices.authorizeApi, {
+        scopes: ['provision'],
+        isMutation: true,
+        allowOpen: false,
+        nowMs: now()
+      });
+      if (!auth.ok) {
+        const msg = auth.code === 'auth_not_configured'
+          ? 'Chưa cấu hình PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN: không cấp bí mật nạp'
+          : auth.message;
+        return sendRequestAuthError(res, rateHeaders, { ...auth, message: msg });
       }
-      if (!devices.authorizeApi(req, accessTokens)) {
-        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
+      if (auth.sessionId) {
+        const sessRate = sessionRateLimiter.take(`sess:${auth.sessionId}`, now());
+        if (!sessRate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+          );
+        }
       }
       const contentTypeError = validateJsonRequest(req);
       if (contentTypeError) {
@@ -2030,17 +2458,28 @@ function createServer({
           { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds), 'Cache-Control': 'no-store' }
         );
       }
-      const accessTokens = getAccessTokens(env);
-      if (!accessTokens.length) {
-        return sendAuthError(
-          res,
-          rateHeaders,
-          'Chưa cấu hình PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN: không trả bí mật nạp',
-          'auth_not_configured'
-        );
+      const auth = authorizeRequest(req, env, devices.authorizeApi, {
+        scopes: ['provision'],
+        isMutation: method === 'POST',
+        allowOpen: false,
+        nowMs: now()
+      });
+      if (!auth.ok) {
+        const msg = auth.code === 'auth_not_configured'
+          ? 'Chưa cấu hình PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN: không trả bí mật nạp'
+          : auth.message;
+        return sendRequestAuthError(res, rateHeaders, { ...auth, message: msg });
       }
-      if (!devices.authorizeApi(req, accessTokens)) {
-        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
+      if (auth.sessionId) {
+        const sessRate = sessionRateLimiter.take(`sess:${auth.sessionId}`, now());
+        if (!sessRate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+          );
+        }
       }
 
       let body = {};
@@ -2117,8 +2556,25 @@ function createServer({
           { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds) }
         );
       }
-      if (!isAuthorized(req, env, devices.authorizeApi)) {
-        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực');
+      const auth = authorizeRequest(req, env, devices.authorizeApi, {
+        scopes: ['translate'],
+        isMutation: isRefresh,
+        allowOpen: isLocalOpenAllowed(req, env),
+        nowMs: now()
+      });
+      if (!auth.ok) {
+        return sendRequestAuthError(res, rateHeaders, auth);
+      }
+      if (auth.sessionId) {
+        const sessRate = sessionRateLimiter.take(`sess:${auth.sessionId}`, now());
+        if (!sessRate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+          );
+        }
       }
       if (isRefresh) {
         const contentTypeError = validateJsonRequest(req);
@@ -2174,8 +2630,25 @@ function createServer({
         );
       }
 
-      if (!isAuthorized(req, env, devices.authorizeApi)) {
-        return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực');
+      const auth = authorizeRequest(req, env, devices.authorizeApi, {
+        scopes: ['translate'],
+        isMutation: true,
+        allowOpen: isLocalOpenAllowed(req, env),
+        nowMs: now()
+      });
+      if (!auth.ok) {
+        return sendRequestAuthError(res, rateHeaders, auth);
+      }
+      if (auth.sessionId) {
+        const sessRate = sessionRateLimiter.take(`sess:${auth.sessionId}`, now());
+        if (!sessRate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+          );
+        }
       }
 
       const contentTypeError = validateJsonRequest(req);
@@ -2322,7 +2795,16 @@ function createServer({
         );
       }
 
-      if (!isAuthorized(req, env, devices.authorizeApi)) {
+      const auth = authorizeRequest(req, env, devices.authorizeApi, {
+        scopes: ['translate'],
+        isMutation: true,
+        allowOpen: isLocalOpenAllowed(req, env),
+        nowMs: now()
+      });
+      if (!auth.ok) {
+        if (auth.status === 403) {
+          return sendRequestAuthError(res, rateHeaders, auth);
+        }
         setSecurityHeaders(res);
         res.writeHead(401, {
           'Content-Type': 'application/json; charset=utf-8',
@@ -2330,8 +2812,19 @@ function createServer({
           'WWW-Authenticate': 'Bearer',
           ...rateHeaders
         });
-        res.end(JSON.stringify({ error: 'Yêu cầu xác thực' }));
+        res.end(JSON.stringify({ error: auth.message || 'Yêu cầu xác thực', code: auth.code || 'auth_required' }));
         return;
+      }
+      if (auth.sessionId) {
+        const sessRate = sessionRateLimiter.take(`sess:${auth.sessionId}`, now());
+        if (!sessRate.allowed) {
+          return sendJson(
+            res,
+            429,
+            { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+          );
+        }
       }
 
       const contentTypeError = validateJsonRequest(req);
