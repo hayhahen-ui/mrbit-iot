@@ -128,13 +128,21 @@ int main() {
     CHECK(pr.opcode() == wsframe::kBinary);
     CHECK(pr.payloadRemaining() == 256);
   }
-  // 64-bit length.
-  {
+  // Apply the cap as soon as the length is known, before any payload arrives.
+  for (const auto& header : std::vector<std::vector<uint8_t>>{
+         {0x82, 126, 0, 125}, {0x82, 126, 16, 1}, {0x81, 126, 128, 1},
+         {0x82, 127, 0, 0, 0, 0, 0, 0, 0, 126},
+         {0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0}}) {
     wsframe::ServerFrameParser pr;
-    const uint8_t frame[] = {0x82, 0x7F, 0, 0, 0, 0, 0, 1, 0, 0};  // 65536
-    CHECK(pr.feed(frame, 10) == 10);
+    for (const auto byte : header) pr.feed(&byte, 1);
+    CHECK(pr.error());
+  }
+  for (const auto& header : std::vector<std::vector<uint8_t>>{
+         {0x82, 126, 16, 0}, {0x81, 126, 128, 0}}) {
+    wsframe::ServerFrameParser pr;
+    CHECK(pr.feed(header.data(), header.size()) == header.size());
     CHECK(pr.headerReady());
-    CHECK(pr.payloadRemaining() == 65536);
+    CHECK(pr.payloadRemaining() == (header[0] == 0x82 ? 4096 : 32768));
   }
   // Close len 2.
   {

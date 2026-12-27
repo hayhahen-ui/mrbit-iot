@@ -26,47 +26,61 @@ function normalizeTurnId(raw) {
   return { present: true, invalid: true, value: null };
 }
 
-function deviceTokens(env, injected) {
+function deviceCredentials(env, injected) {
   const tokens = new Map();
-  const raw = injected ?? env.DEVICE_TOKENS;
-  if (typeof raw === 'string') {
-    if (!/[\r\n\0]/.test(raw)) {
-      for (const pair of raw.split(',')) {
-        const i = pair.indexOf(':');
-        if (i > 0) {
-          const id = pair.slice(0, i).trim();
-          const rawTok = pair.slice(i + 1);
-          if (tokens.has(id) || !validToken(rawTok)) return new Map();
-          tokens.set(id, rawTok.trim());
-        } else if (pair.trim()) return new Map();
-      }
-    }
-  } else if (raw) {
-    for (const [k, v] of raw instanceof Map ? raw : Object.entries(raw)) {
-      if (!validToken(v)) return new Map();
-      tokens.set(k, v.trim());
-    }
-  }
-  if (!injected && !raw && validToken(env.DEVICE_TOKEN)) {
-    const devId = typeof env.DEVICE_ID === 'string' ? env.DEVICE_ID.trim() : '';
-    tokens.set(devId, env.DEVICE_TOKEN.trim());
-  }
+  const values = new Set();
+  const conflicts = new Set();
   const reserved = new Set(Object.entries(env)
     .filter(([name]) => /(_ACCESS_TOKEN|_API_KEY)$/.test(name))
     .map(([, value]) => String(value).trim()));
-  for (const [id, token] of tokens) {
-    if (!validId(id) || !validToken(token) || reserved.has(token)) return new Map();
-    reserved.add(token);
+  let invalid = false;
+  function add(id, raw) {
+    const token = typeof raw === 'string' ? raw.trim() : '';
+    if (reserved.has(token)) conflicts.add(token);
+    if (!validToken(raw) || !validId(id) || tokens.has(id) || values.has(token)) invalid = true;
+    values.add(token);
+    tokens.set(id, token);
   }
-  return tokens;
+
+  const raw = injected ?? env.DEVICE_TOKENS;
+  const single = typeof env.DEVICE_TOKEN === 'string' ? env.DEVICE_TOKEN.trim() : '';
+  if (single && reserved.has(single)) conflicts.add(single);
+  if (!injected && !raw && env.DEVICE_TOKEN) {
+    add(String(env.DEVICE_ID ?? '').trim(), env.DEVICE_TOKEN);
+  } else if (typeof raw === 'string') {
+    for (const pair of raw.split(',')) {
+      const i = pair.indexOf(':');
+      if (i > 0) add(pair.slice(0, i).trim(), pair.slice(i + 1));
+      else if (pair.trim()) invalid = true;
+    }
+    if (/[\r\n\0]/.test(raw)) invalid = true;
+  } else if (raw) {
+    for (const [id, token] of raw instanceof Map ? raw : Object.entries(raw)) add(id, token);
+  }
+  // Reject the whole ambiguous map. Also deny shared values on privileged APIs.
+  if (invalid || conflicts.size) tokens.clear();
+  return { tokens, conflicts };
+}
+
+function secureUpgrade(req, env) {
+  if (req.socket.encrypted === true) return true;
+  const hops = Number(env.TRUST_PROXY_HOPS ?? 0);
+  if (Number.isSafeInteger(hops) && hops > 0 && env.WS_TRUST_TLS_PROXY === '1') {
+    return req.headers['x-forwarded-proto'] === 'https';
+  }
+  return hops === 0 && env.WS_ALLOW_LOOPBACK === '1' && !env.RENDER &&
+    String(env.NODE_ENV).trim().toLowerCase() !== 'production' &&
+    req.headers['x-forwarded-proto'] === undefined &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 }
 
 function createDeviceGateway(options) {
   const { env, authorize, makeLimiter, clientKey, now, translate, takeTranslation } = options;
   const speech = createSpeech(options);
   const trade = createTradeService(options);
-  const tokens = deviceTokens(env, options.deviceTokens);
-  const journalKey = validateApiKey(env.JOURNAL_ACCESS_TOKEN) || '';
+  const { tokens, conflicts } = deviceCredentials(env, options.deviceTokens);
+  const journalToken = validateApiKey(env.JOURNAL_ACCESS_TOKEN);
+  const journalKey = conflicts.has(journalToken) ? '' : journalToken;
   const upgrades = makeLimiter(env.WS_UPGRADE_RATE_LIMIT_PER_MINUTE || env.WS_RATE_LIMIT_PER_MINUTE);
   const controls = makeLimiter(env.WS_RATE_LIMIT_PER_MINUTE);
   const journal = makeLimiter(env.JOURNAL_RATE_LIMIT_PER_MINUTE);
@@ -102,7 +116,7 @@ function createDeviceGateway(options) {
     const id = req.headers['device-id'] ?? req.headers['x-device-id'];
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
-    if (req.headers['x-device-id'] && req.headers['x-device-id'] !== id) {
+    if (req.headers['x-device-id'] !== undefined && req.headers['x-device-id'] !== id) {
       return { status: 401, code: 'unauthorized' };
     }
     const expected = tokens.get(id);
@@ -722,12 +736,7 @@ function createDeviceGateway(options) {
       socket.on('error', () => socket.destroy());
       socket.setTimeout(5000, () => socket.destroy());
       if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
-      const hops = Number(env.TRUST_PROXY_HOPS ?? 0);
-      const trustedTls = Number.isSafeInteger(hops) && hops > 0 &&
-        req.headers['x-forwarded-proto'] === 'https';
-      const localDev = hops === 0 && env.NODE_ENV !== 'production' && !env.RENDER &&
-        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress);
-      if (!socket.encrypted && !trustedTls && !localDev) return reject(socket, 403, 'wss_required');
+      if (!secureUpgrade(req, env)) return reject(socket, 403, 'wss_required');
       if (req.url !== WS_PATH) return reject(socket, 404, 'not_found');
       const ip = clientKey(req);
       const rate = upgrades.take(ip, now());
@@ -834,6 +843,7 @@ function createDeviceGateway(options) {
   return {
     attach,
     journalHttp,
+    authorizeApi: (req, candidates) => authorize(req, candidates.filter(value => !conflicts.has(value))),
     health: () => ({
       wsPath: WS_PATH,
       draining,

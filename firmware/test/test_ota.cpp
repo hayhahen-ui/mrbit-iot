@@ -30,6 +30,13 @@ struct Device {
 };
 
 int main() {
+  assert(ota::validResponse(200, 1024, 1024, "", "identity"));
+  assert(ota::validResponse(200, 1024, 1024, "", ""));
+  assert(!ota::validResponse(302, 1024, 1024, "", ""));
+  assert(!ota::validResponse(200, -1, 1024, "", ""));
+  assert(!ota::validResponse(200, 1023, 1024, "", ""));
+  assert(!ota::validResponse(200, 1024, 1024, "chunked", ""));
+  assert(!ota::validResponse(200, 1024, 1024, "", "gzip"));
   const std::string fields = " 1024 " + std::string(64, 'a') + " " + std::string(128, 'b');
   const auto next = ota::kRunningVersion + 1;
   const auto command = std::to_string(next) + fields;

@@ -41,7 +41,12 @@ class Device {
             release.signature, sizeof(release.signature)) == PSA_SUCCESS;
   }
 
-  uint32_t readFloor() { return store.getUInt("floor", 0); }
+  uint32_t readFloor() {
+    // Never validate the reservation through the writer's handle.
+    Preferences reader;
+    if (!reader.begin("mrbit_ota", true)) return 0;
+    return reader.getUInt("floor", 0);
+  }
   bool reserve(uint32_t value) { return store.putUInt("floor", value) == sizeof(value); }
   bool activate() { return esp_ota_set_boot_partition(slot_) == ESP_OK; }
 
@@ -57,8 +62,14 @@ class Device {
     http.setConnectTimeout(6000);
     http.setTimeout(5000);
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
-    if (!http.begin(tls, url) || http.GET() != HTTP_CODE_OK ||
-        http.getSize() != static_cast<int>(size)) return false;
+    if (!http.begin(tls, url)) return false;
+    const char* encodings[] = {"Transfer-Encoding", "Content-Encoding"};
+    http.collectHeaders(encodings, 2);
+    http.setAcceptEncoding("identity");
+    const int statusCode = http.GET();
+    if (!validResponse(statusCode, http.getSize(), size,
+                       http.header("Transfer-Encoding").c_str(),
+                       http.header("Content-Encoding").c_str())) return false;
     esp_ota_handle_t handle;
     esp_task_wdt_reset();
     if (esp_ota_begin(slot_, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) return false;

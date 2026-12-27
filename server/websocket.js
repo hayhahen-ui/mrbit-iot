@@ -57,6 +57,7 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
   if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 65536) {
     return reject(socket, 503, 'invalid_payload_limit');
   }
+  const textLimit = Math.min(limit, 16384);
   const h = req.headers;
   const key = h['sec-websocket-key'] || '';
   if (h['sec-websocket-version'] !== '13') {
@@ -90,7 +91,8 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
   function send(op, data) {
     if (ended || !socket.writable) return false;
     const size = Buffer.byteLength(data);
-    if (size > (op === 1 ? 32768 : 65536) || socket.writableLength + size + 10 > 128 * 1024) {
+    const maxBytes = op === 1 ? 32768 : op === 2 ? 4096 : 125;
+    if (size > maxBytes || socket.writableLength + size + 10 > 128 * 1024) {
       close(1009);
       return false;
     }
@@ -127,7 +129,9 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
         index = 10;
       }
       if (op < 8 && (op === 0) !== Boolean(kind)) return close(1002);
-      if (op < 8 && (size + bytes > limit || parts.length >= 128)) return close(1009);
+      // A continuation inherits the original opcode, even across interleaved control frames.
+      const maxBytes = (op || kind) === 1 ? textLimit : limit;
+      if (op < 8 && (size + bytes > maxBytes || parts.length >= 128)) return close(1009);
       if (pending.length < index + 4 + size) return;
       const payload = Buffer.allocUnsafe(size);
       for (let i = 0; i < size; i++) payload[i] = pending[index + 4 + i] ^ pending[index + (i & 3)];

@@ -59,7 +59,7 @@ async function startHarness(t, { env = {}, ...options } = {}) {
   const file = path.join(dir, 'journal.jsonl');
   const logs = [];
   const config = {
-    env: { JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
+    env: { WS_ALLOW_LOOPBACK: '1', JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
     fetchImpl: async () => {
       throw new Error('unexpected network');
     },

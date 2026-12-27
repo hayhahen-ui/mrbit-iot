@@ -862,3 +862,16 @@ test('repack refuses unguarded apps and preserves the published package on rejec
   assert.throws(() => packageEs3c28pFirmware({ buildDir: dir, outDir: out }), /guarded/);
   assert.equal(verifyFirmwarePackage(out).ok, true);
 });
+
+test('reject extra raw or Base64 images before publishing and serving', t => {
+  const dir = copyFirmwareDirToTemp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['firmware.bin.b64', 'backup.bin']) {
+    const extra = path.join(dir, name);
+    fs.writeFileSync(extra, 'unexpected');
+    assert.equal(verifyFirmwarePackage(dir).code, 'extra_image');
+    assert.throws(() => packageEs3c28pFirmware({ buildDir: FIRMWARE_DIR, outDir: dir }), /Extra firmware/);
+    fs.unlinkSync(extra);
+    assert.equal(verifyFirmwarePackage(dir).ok, true);
+  }
+});

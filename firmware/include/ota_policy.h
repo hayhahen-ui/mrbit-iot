@@ -5,13 +5,20 @@
 
 namespace ota {
 // Increment for each published ES3C28P app. Also present in the signed descriptor.
-#define MRBIT_RELEASE_NUMBER 60001
+#define MRBIT_RELEASE_NUMBER 60002
 #define MRBIT_STRINGIFY_(n) #n
 #define MRBIT_STRINGIFY(n) MRBIT_STRINGIFY_(n)
 constexpr uint32_t kRunningVersion = MRBIT_RELEASE_NUMBER;
 constexpr char kBuildMarker[] = "MRBIT ES3C28P NVS-ONLY " MRBIT_STRINGIFY(MRBIT_RELEASE_NUMBER);
 constexpr char kUrl[] = "https://mrbit-iot.onrender.com/firmware/es3c28p/firmware.bin";
 constexpr uint32_t kMaxSize = 0x640000;
+
+// Flash consumes the raw HTTP stream, so require an exact, untransformed body.
+inline bool validResponse(int status, int length, uint32_t signedSize,
+                          const char* transfer, const char* encoding) {
+  return status == 200 && length > 0 && static_cast<uint32_t>(length) == signedSize &&
+         !*transfer && (!*encoding || std::strcmp(encoding, "identity") == 0);
+}
 
 struct Release {
   uint32_t version = 0;

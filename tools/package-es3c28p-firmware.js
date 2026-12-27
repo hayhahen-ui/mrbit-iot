@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const {
   ES3C28P_EXPECTED_PARTS,
+  hasExtraImage,
   sha256Hex,
   buildEs3c28pManifest,
   verifyFirmwarePackage
@@ -41,6 +42,7 @@ function packageEs3c28pFirmware(options = {}) {
     // Validate before publishing. Replace each file atomically, manifest last.
     // During a mixed generation the gateway's SHA checks reject the package.
     fs.mkdirSync(outDir, { recursive: true });
+    if (hasExtraImage(outDir)) throw new Error('Extra firmware image in output directory');
     const files = [...verified.parts.map(part => part.path), 'SHA256SUMS', 'manifest.json'];
     for (const file of files) {
       fs.renameSync(path.join(stage, file), path.join(outDir, file));
@@ -56,7 +58,9 @@ function assemble({
   outDir,
   bootApp0Path = null,
   version = null,
-  generatedAt = null
+  generatedAt = process.env.SOURCE_DATE_EPOCH
+    ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000).toISOString()
+    : null
 } = {}) {
   let pkgVersion = version;
   if (!pkgVersion) {

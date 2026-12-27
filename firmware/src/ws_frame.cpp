@@ -165,30 +165,28 @@ size_t ServerFrameParser::feed(const uint8_t* data, size_t n) {
       if (!fin_) return fail_("fragmented_not_supported"), used;
       if ((b1 & 0x80) != 0) return fail_("server_frame_masked"), used;
       const uint8_t len7 = b1 & 0x7F;
+      if (opcode_ >= 8 && len7 > 125) return fail_("control_too_large"), used;
       if (len7 == 126) {
         hdrNeed_ = 4;
       } else if (len7 == 127) {
         hdrNeed_ = 10;
       } else {
         remaining_ = len7;
-        if (opcode_ >= 8 && remaining_ > 125) return fail_("control_too_large"), used;
         state_ = kPayload;
       }
     } else if (hdrLen_ == hdrNeed_ && hdrNeed_ == 4) {
       remaining_ = (static_cast<uint64_t>(hdr_[2]) << 8) | hdr_[3];
-      if (opcode_ >= 8 && remaining_ > 125) return fail_("control_too_large"), used;
+      if (remaining_ < 126) return fail_("invalid_length"), used;
       state_ = kPayload;
     } else if (hdrLen_ == 10) {
       uint64_t v = 0;
       for (int i = 2; i < 10; ++i) v = (v << 8) | hdr_[i];
-      if (v > 0xFFFFFFFFull) return fail_("frame_too_large"), used;
-      remaining_ = v;
-      if (opcode_ >= 8 && remaining_ > 125) return fail_("control_too_large"), used;
-      state_ = kPayload;
+      // A canonical 64-bit length is at least 65536, above both receive caps.
+      return fail_(v < 65536 || (v >> 63) ? "invalid_length" : "frame_too_large"), used;
     }
   }
   if (headerReady() && ((opcode_ == kText && remaining_ > kMaxTextPayload) ||
-                        (opcode_ == kBinary && remaining_ > 65536))) fail_("frame_too_large");
+                        (opcode_ == kBinary && remaining_ > kMaxBinaryPayload))) fail_("frame_too_large");
   return used;
 }
 

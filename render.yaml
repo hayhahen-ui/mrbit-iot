@@ -91,6 +91,8 @@ services:
         sync: false
       - key: ESIM_ACTIVATION_CODE
         sync: false
+      - key: WS_TRUST_TLS_PROXY
+        value: "1"
       - key: TRUST_PROXY_HOPS
         value: "1"
       - key: TRANSLATE_RATE_LIMIT_WINDOW_MS

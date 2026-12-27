@@ -1,7 +1,7 @@
 {
   "name": "MRBIT IoT — ES3C28P Voice Translator",
   "version": "6.0.0",
-  "otaVersion": 60001,
+  "otaVersion": 60002,
   "new_install_prompt_erase": true,
   "new_install_improv_wait_time": 0,
   "board": {
@@ -31,7 +31,7 @@
       37
     ],
     "hardwareVerified": false,
-    "generatedAt": "2026-12-27T04:18:56.428Z"
+    "generatedAt": "2026-12-27T06:18:44.000Z"
   },
   "builds": [
     {
@@ -72,9 +72,9 @@
           "path": "firmware.bin",
           "offset": 65536,
           "offsetHex": "0x10000",
-          "size": 1218064,
-          "sha256": "3305d4d7d95c68ceed9c03d93508d0c4c261819e71ae7cc63a62acd6e95d8215",
-          "md5": "b3b2ed36676de9484368d0b7381974f8",
+          "size": 1219312,
+          "sha256": "7292f4d202d7b05422bf9f0b455cb70d14f6b4b90a024358dcdbe55813ffbb28",
+          "md5": "2a3df64fb1bf691437db07f39208b4a3",
           "role": "Ứng dụng MRBIT ES3C28P (ES8311 + ILI9341V + FT6336G + WSS TLS CA)"
         }
       ]

@@ -609,8 +609,11 @@
       }
 
       let quickRequestId = 0;
+      let quickRequest = null;
       function resetQuick() {
         quickRequestId++;
+        quickRequest?.controller?.abort();
+        quickRequest = null;
         if (replay.button === btnReplayTranslation) stopReplay();
         if (latestQuick && !conv.speaking && !conv.replaying) cancelSpeech();
         latestQuick = null;
@@ -644,11 +647,14 @@
         }
         transcriptEl.textContent = clean;
         setStatus('Đang dịch...', '');
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        quickRequest = { controller };
 
         try {
           const res = await fetch('/translate', {
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
+            signal: controller?.signal,
             body: JSON.stringify({ text: clean, source: source, target: target })
           });
           const data = await res.json();
@@ -677,6 +683,8 @@
         } catch (err) {
           if (requestId !== quickRequestId) return;
           setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
+        } finally {
+          if (requestId === quickRequestId) quickRequest = null;
         }
       }
 
@@ -1060,7 +1068,17 @@
         provisionOutputEl.appendChild(simBox);
       }
 
+      // Detection and claim/profile share one status and one output area.
+      let provisionRequestId = 0;
+      function invalidateProvision() {
+        provisionRequestId++;
+        provisionOutputEl.textContent = '';
+        setProvisionStatus('', '');
+      }
+
       async function handleDetect() {
+        invalidateProvision();
+        const requestId = provisionRequestId;
         setProvisionStatus('Đang nhận diện thiết bị...', '');
         try {
           const res = await fetch('/api/device/detect', {
@@ -1069,6 +1087,7 @@
             body: JSON.stringify(collectDevicePayload())
           });
           const data = await readJsonSafe(res);
+          if (requestId !== provisionRequestId) return;
           if (res.status === 401) {
             setProvisionStatus('Cần token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN) để nhận diện. Nhập token rồi bấm "Nhận diện lại".', 'warn');
             return;
@@ -1083,11 +1102,14 @@
             ? 'WiFi: ' + data.provisioning.wifi.status + ', APN: ' + data.provisioning.sim.apn.status + ', eSIM: ' + data.provisioning.sim.esim.status + '.'
             : ''), 'ok');
         } catch (err) {
+          if (requestId !== provisionRequestId) return;
           setProvisionStatus('Không thể kết nối API nhận diện: ' + err.message, 'err');
         }
       }
 
       async function handleClaim() {
+        invalidateProvision();
+        const requestId = provisionRequestId;
         setProvisionStatus('Đang xin mã claim và tải gói nạp...', '');
         try {
           const claimRes = await fetch('/api/provision/claim', {
@@ -1096,6 +1118,7 @@
             body: JSON.stringify(collectDevicePayload())
           });
           const claimData = await readJsonSafe(claimRes);
+          if (requestId !== provisionRequestId) return;
           if (!claimRes.ok) {
             setProvisionStatus('Không cấp được claim: ' + (claimData.error || claimRes.status) + '. Không có bí mật nào được trả.', 'err');
             return;
@@ -1110,6 +1133,7 @@
             body: JSON.stringify({ claim: claimData.claimCode })
           });
           const profileData = await readJsonSafe(profileRes);
+          if (requestId !== provisionRequestId) return;
           if (!profileRes.ok) {
             setProvisionStatus('Claim không hợp lệ hoặc đã hết hạn: ' + (profileData.error || profileRes.status), 'err');
             return;
@@ -1117,6 +1141,7 @@
           renderProfileBundle(profileData);
           setProvisionStatus('Đã claim hợp lệ. Gói nạp sẵn sàng; làm theo hướng dẫn từng nền tảng bên dưới.', 'ok');
         } catch (err) {
+          if (requestId !== provisionRequestId) return;
           setProvisionStatus('Không thể kết nối API nạp: ' + err.message, 'err');
         }
       }
@@ -2003,13 +2028,19 @@
         if (resume) startConversation();
       });
       document.addEventListener('visibilitychange', function () {
-        if (document.hidden) stopConversation();
+        if (document.hidden) {
+          if (quickRequest || activeSession) resetQuick();
+          stopConversation();
+        }
       });
       updateConvMicButton();
 
       if (btnDetect) btnDetect.addEventListener('click', handleDetect);
       if (btnClaim) btnClaim.addEventListener('click', handleClaim);
-      if (provisionTokenEl) provisionTokenEl.addEventListener('change', handleDetect);
+      if (provisionTokenEl) {
+        provisionTokenEl.addEventListener('input', invalidateProvision);
+        provisionTokenEl.addEventListener('change', handleDetect);
+      }
       handleDetect();
     })();
   </script>

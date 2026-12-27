@@ -1337,7 +1337,7 @@ function sendProviderErrorResponse(res, err, extraHeaders = {}) {
 
 function isAuthorizedWithTokens(req, tokens) {
   const list = (tokens || []).filter((t) => typeof t === 'string' && t.length > 0);
-  if (!list.length) return true;
+  if (!list.length) return false;
   const header = req.headers.authorization;
   if (typeof header !== 'string') return false;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
@@ -1353,14 +1353,14 @@ function isAuthorizedWithTokens(req, tokens) {
   return ok;
 }
 
-function isAuthorized(req, env) {
+function isAuthorized(req, env, authorizeApi) {
   const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
   if (expected === 'CHANGE_ME') return false;
   if (!expected) {
     return env.NODE_ENV !== 'production' && !env.RENDER && Number(env.TRUST_PROXY_HOPS ?? 0) === 0 &&
       ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
   }
-  return isAuthorizedWithTokens(req, [expected]);
+  return authorizeApi(req, [expected]);
 }
 
 function getAccessTokens(env) {
@@ -1907,7 +1907,7 @@ function createServer({
         );
       }
       const accessTokens = getAccessTokens(env);
-      if (accessTokens.length && !isAuthorizedWithTokens(req, accessTokens)) {
+      if (accessTokens.length && !devices.authorizeApi(req, accessTokens)) {
         return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
       }
       const contentTypeError = validateJsonRequest(req);
@@ -1971,7 +1971,7 @@ function createServer({
           'auth_not_configured'
         );
       }
-      if (!isAuthorizedWithTokens(req, accessTokens)) {
+      if (!devices.authorizeApi(req, accessTokens)) {
         return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
       }
       const contentTypeError = validateJsonRequest(req);
@@ -2037,7 +2037,7 @@ function createServer({
           'auth_not_configured'
         );
       }
-      if (!isAuthorizedWithTokens(req, accessTokens)) {
+      if (!devices.authorizeApi(req, accessTokens)) {
         return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực', 'auth_required');
       }
 
@@ -2115,7 +2115,7 @@ function createServer({
           { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds) }
         );
       }
-      if (!isAuthorized(req, env)) {
+      if (!isAuthorized(req, env, devices.authorizeApi)) {
         return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực');
       }
       if (isRefresh) {
@@ -2172,7 +2172,7 @@ function createServer({
         );
       }
 
-      if (!isAuthorized(req, env)) {
+      if (!isAuthorized(req, env, devices.authorizeApi)) {
         return sendAuthError(res, rateHeaders, 'Yêu cầu xác thực');
       }
 
@@ -2320,7 +2320,7 @@ function createServer({
         );
       }
 
-      if (!isAuthorized(req, env)) {
+      if (!isAuthorized(req, env, devices.authorizeApi)) {
         setSecurityHeaders(res);
         res.writeHead(401, {
           'Content-Type': 'application/json; charset=utf-8',

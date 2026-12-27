@@ -26,7 +26,7 @@ async function service(t, { env = {}, ...options } = {}) {
   const key = token();
   const file = path.join(dir, 'journal.jsonl');
   const config = {
-    env: { JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
+    env: { WS_ALLOW_LOOPBACK: '1', JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
     fetchImpl: async () => { throw new Error('unexpected network'); },
     ...options
   };
@@ -1019,7 +1019,12 @@ test('production requires TLS from a configured proxy and distinct ID-bound cred
   const secure = { 'X-Forwarded-Proto': 'https' };
   const prod = await service(t, { env: { NODE_ENV: 'production' } });
   assert.equal((await prod.connect(secure)).status, 403);
-  const proxy = await service(t, { env: { NODE_ENV: 'production', TRUST_PROXY_HOPS: '1' } });
+  const onlyHops = await service(t, { env: { NODE_ENV: 'production', TRUST_PROXY_HOPS: '1' } });
+  assert.equal((await onlyHops.connect(secure)).status, 403);
+  const proxy = await service(t, { env: {
+    NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', WS_TRUST_TLS_PROXY: '1'
+  } });
+  assert.equal((await proxy.connect({ 'X-Forwarded-Proto': 'http, https' })).status, 403);
   assert.equal((await proxy.connect()).status, 403);
   assert.equal((await proxy.connect({ ...secure, 'X-Device-Id': 'different' })).status, 401);
   const ws = await proxy.connect(secure);
@@ -1045,4 +1050,36 @@ test('WS rejects oversized 64-bit declaration without waiting for payload', asyn
   const close = await ws.next();
   assert.equal(close.op, 8);
   assert.equal(close.payload.readUInt16BE(), 1009);
+});
+
+test('direct WS is opt-in on loopback and shared device credentials cannot authorize API calls', async t => {
+  const local = await service(t, { env: { WS_ALLOW_LOOPBACK: undefined } });
+  assert.equal((await local.connect()).status, 403);
+  const shared = token();
+  const s = await service(t, { env: {
+    DEVICE_TOKENS: 'board:' + shared,
+    TRANSLATE_ACCESS_TOKEN: shared, PROVISION_ACCESS_TOKEN: shared, JOURNAL_ACCESS_TOKEN: shared
+  } });
+  const headers = { Authorization: 'Bearer ' + shared };
+  assert.equal((await s.request('/translate', { text: 'hello', source: 'en', target: 'vi' }, headers)).status, 401);
+  assert.equal((await s.request('/api/provision/claim', {}, headers)).status, 401);
+  assert.equal((await s.connect(headers)).status, 503);
+  assert.equal((await s.request('/journal', null, headers)).status, 503);
+  const separate = token();
+  const mixed = await service(t, { env: {
+    DEVICE_TOKENS: 'board:' + shared, PROVISION_ACCESS_TOKEN: separate, TRANSLATE_ACCESS_TOKEN: shared
+  } });
+  assert.equal((await mixed.request('/api/device/detect', {}, headers)).status, 401);
+  assert.equal((await mixed.request('/api/device/detect', {}, { Authorization: 'Bearer ' + separate })).status, 200);
+});
+
+test('fragmented text cannot exceed 16 KiB even when the WS session allows 64 KiB', async t => {
+  const s = await service(t, { env: { WS_MAX_FRAME_BYTES: '65536' } });
+  const ws = await s.connect();
+  const exact = Buffer.from(JSON.stringify(hello).padEnd(16384));
+  ws.raw(frame(exact, 1));
+  assert.equal((await ws.next()).type, 'hello');
+  ws.raw(Buffer.concat([frame(exact, 1, false), frame(Buffer.from('p'), 9), Buffer.from([128, 129])]));
+  assert.equal((await ws.next()).op, 10);
+  assert.equal((await ws.next()).payload.readUInt16BE(), 1009);
 });

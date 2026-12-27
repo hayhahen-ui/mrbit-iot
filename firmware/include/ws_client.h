@@ -39,7 +39,7 @@ class WssClient {
   unsigned long lastActivityMs() const { return lastServerMs_; }
 
  private:
-  static constexpr size_t kBinBufBytes = 4096;
+  static constexpr size_t kBinBufBytes = wsframe::kMaxBinaryPayload;
   static constexpr size_t kTextQueueCap = 16;
 
   bool parseUrl_(const char* url);

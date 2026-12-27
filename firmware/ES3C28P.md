@@ -98,6 +98,11 @@ xác nhận bằng đo mic/loa trên bo thật.
 
 ## Build
 
+Để đối chiếu SHA của bản phát hành, dùng cùng phiên bản toolchain, đặt
+`SOURCE_DATE_EPOCH` theo Unix timestamp (giây UTC) của `board.generatedAt`
+trong manifest cho cả build và đóng gói. Chạy `pio run -d firmware -e es3c28p -t clean`
+từ thư mục gốc trước khi build để loại bỏ thời điểm biên dịch cũ trong cache.
+
 ```bash
 cd firmware
 pio run -e es3c28p -j1        # máy RAM thấp dùng -j1

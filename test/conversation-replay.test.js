@@ -40,7 +40,7 @@ function success(source, partnerLang) {
   };
 }
 
-function page(partner, handler) {
+function page(partner, handler, provision) {
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   const el = id => elements.get(id);
   el('source-lang').value = 'vi';
@@ -67,11 +67,15 @@ function page(partner, handler) {
     SpeechRecognition: Recognition,
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     speechSynthesis: synth,
-    document: { getElementById: el, createElement: () => new Element(), addEventListener() {} },
+    document: {
+      getElementById: el, createElement: () => new Element(),
+      addEventListener(event, callback) { this['on' + event] = callback; }
+    },
     navigator: { language: 'vi', userAgent: 'test' },
     setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
     async fetch(url, options) {
+      if (provision && url.startsWith('/api/') && url !== '/api/conversation/turn') return provision(url);
       if (url === '/api/device/detect') return { ok: true, json: async () => ({}) };
       assert.ok(['/api/conversation/turn', '/translate'].includes(url));
       const body = JSON.parse(options.body);
@@ -87,7 +91,7 @@ function page(partner, handler) {
     }
   }
   return {
-    el, spoken, requests, mics, synth, advance, timers,
+    el, spoken, requests, mics, synth, advance, timers, document: context.document,
     bubbles: el('conv-log').children,
     async type(text) {
       el('conv-manual').value = text;
@@ -380,6 +384,7 @@ test('quick requestId ignores stale success and error after a newer response or 
   submit('first');
   submit('second');
   submit('third');
+  assert.deepEqual(ui.requests.map(r => r.signal.aborted), [true, true, false]);
   pending[2].resolve(success('vi', 'ko'));
   await flush();
   pending[1].reject(new Error('late failure'));
@@ -408,4 +413,42 @@ test('quick translation rejects unmatched, echo and wrong-language results befor
     assert.equal(ui.el('btn-replay-translation').disabled, true);
     assert.equal(ui.spoken.length, 0);
   }
+});
+
+test('hiding the PWA invalidates quick translation while decoding a delayed JSON response', async () => {
+  let finish;
+  const ui = page('ko', () => ({ ok: true, json: () => new Promise(resolve => { finish = resolve; }) }));
+  ui.el('manual-text').value = words.vi;
+  ui.el('btn-manual').click();
+  await flush();
+  ui.document.hidden = true;
+  ui.document.onvisibilitychange();
+  assert.equal(ui.requests[0].signal.aborted, true);
+  finish(await success('vi', 'ko').json());
+  await flush();
+  assert.equal(ui.el('translation').textContent, '');
+  assert.equal(ui.el('status').textContent, '');
+  assert.equal(ui.spoken.length, 0);
+});
+
+test('provision requestId suppresses stale detection, claim chaining and profile display after token edits', async () => {
+  const pending = [];
+  const ui = page('ko', null, url => new Promise((resolve, reject) => {
+    pending.push({ url, reply: data => resolve({ ok: true, json: async () => data }), reject });
+  }));
+  ui.el('btn-claim').click();
+  ui.el('btn-claim').click();
+  pending[0].reject(new Error('late detect'));
+  pending[1].reply({ claimCode: 'stale' });
+  await flush();
+  assert.equal(pending.length, 3);
+  assert.match(ui.el('provision-status').textContent, /Đang xin/);
+  pending[2].reply({ claimCode: 'current' });
+  await flush();
+  assert.equal(pending[3].url, '/api/provision/profile');
+  ui.el('provision-token').oninput();
+  pending[3].reply({ platform: 'old' });
+  await flush();
+  assert.equal(ui.el('provision-output').children.length, 0);
+  assert.equal(ui.el('provision-status').textContent, '');
 });

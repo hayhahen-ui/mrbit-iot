@@ -306,6 +306,11 @@ function buildEs3c28pManifest({ version, otaVersion, partsMeta, generatedAt } = 
   };
 }
 
+function hasExtraImage(dir) {
+  return fs.readdirSync(dir).some(name =>
+    /\.bin(?:\.b64)?$/i.test(name) && !ES3C28P_EXPECTED_PARTS.some(part => part.path === name));
+}
+
 function verifyFirmwarePackage(firmwareDir, requested) {
   try {
     return readPackage(firmwareDir, requested);
@@ -322,6 +327,9 @@ function readPackage(firmwareDir, requested) {
 
   if (!fs.existsSync(manifestPath)) {
     return { ok: false, code: 'manifest_missing', error: 'Chưa có gói firmware ES3C28P (manifest.json)' };
+  }
+  if (hasExtraImage(dir)) {
+    return { ok: false, code: 'extra_image', error: 'Gói ES3C28P chứa ảnh ngoài manifest' };
   }
   let manifest, manifestSha256;
   try {
@@ -515,6 +523,7 @@ function readPackage(firmwareDir, requested) {
 }
 
 module.exports = {
+  hasExtraImage,
   ES3C28P_CHIP_FAMILY,
   ES3C28P_CHIP_ID,
   ESP_IMAGE_MAGIC,
