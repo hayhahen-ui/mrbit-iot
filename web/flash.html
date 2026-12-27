@@ -1498,7 +1498,7 @@
           );
           return true;
         } catch (err) {
-          setBanner(provStatusEl, 'Provision thất bại: ' + err.message, 'err');
+          setBanner(provStatusEl, 'Provision thất bại: ' + redactLogText(err.message), 'err');
           appendLog('[prov-error] ' + err.message);
           return false;
         } finally {
@@ -1508,12 +1508,18 @@
 
       async function fillWifiFromGatewayClaim() {
         syncLiveSecrets();
-        const bearer = String((provClaimTokenEl && provClaimTokenEl.value) || '').trim();
+        const rawBearer = String((provClaimTokenEl && provClaimTokenEl.value) || '').trim();
+        const bearer = rawBearer.replace(/^Bearer\s+/i, '').trim();
+        trackSecret(rawBearer);
+        trackSecret(bearer);
         if (!bearer) {
           setBanner(provStatusEl, 'Nhập PROVISION_ACCESS_TOKEN để gọi claim WiFi từ Gateway.', 'warn');
           return false;
         }
-        trackSecret(bearer);
+        if (!/^[\x21-\x7E]+$/.test(bearer)) {
+          setBanner(provStatusEl, 'Token xác thực không hợp lệ (chỉ dùng ký tự ASCII in được, không khoảng trắng/xuống dòng).', 'warn');
+          return false;
+        }
         if (btnProvClaimFill) btnProvClaimFill.disabled = true;
         try {
           const headers = {
@@ -1526,6 +1532,11 @@
             body: JSON.stringify({ deviceClass: 'iot', iot: { model: 'ES3C28P' } })
           });
           const claimData = await claimRes.json().catch(function () { return {}; });
+          if (claimRes.status === 401) {
+            throw new Error(claimData.code === 'auth_not_configured'
+              ? 'Gateway chưa cấu hình PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN.'
+              : 'Token xác thực (PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN) không hợp lệ hoặc thiếu.');
+          }
           if (!claimRes.ok || !claimData.claimCode) {
             throw new Error(claimData.error || ('Claim HTTP ' + claimRes.status));
           }
@@ -1537,6 +1548,11 @@
             body: JSON.stringify({ claim: claimData.claimCode })
           });
           const profData = await profRes.json().catch(function () { return {}; });
+          if (profRes.status === 401) {
+            throw new Error(profData.code === 'auth_not_configured'
+              ? 'Gateway chưa cấu hình PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN.'
+              : 'Token xác thực (PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN) không hợp lệ khi tải gói WiFi.');
+          }
           if (!profRes.ok) {
             throw new Error(profData.error || ('Profile HTTP ' + profRes.status));
           }
@@ -1557,7 +1573,7 @@
           );
           return true;
         } catch (err) {
-          setBanner(provStatusEl, 'Không lấy được gói WiFi từ Claim: ' + err.message, 'err');
+          setBanner(provStatusEl, 'Không lấy được gói WiFi từ Claim: ' + redactLogText(err.message), 'err');
           return false;
         } finally {
           if (btnProvClaimFill) btnProvClaimFill.disabled = false;

@@ -959,6 +959,7 @@ async function translateCandidate(
         reg.markSuccess(cand.provider, cand.model);
         return { translatedText: revised, provider: cand.provider, model: cand.model, revised: true };
       } catch (err) {
+        if (signal?.aborted) break;
         logProviderFailure(cand.provider, err, cand.model);
         reg.markFailure(cand.provider, cand.model, err && err.providerCode);
         if (!isRetryableProviderError(err)) break;
@@ -1115,6 +1116,7 @@ async function translateCandidate(
           usedGlossary: true
         });
       } catch (err) {
+        if (signal?.aborted) throw signal.reason || err;
         if (!err.provider) err.provider = cloud.provider;
         if (!err.model && configuredModel) err.model = configuredModel;
         logProviderFailure(cloud.provider, err);

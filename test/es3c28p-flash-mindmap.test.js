@@ -915,3 +915,54 @@ test('release marker, manifest epoch and all six published files match the packa
   assert.throws(() => packageEs3c28pFirmware({ ...options, buildDir: dir, outDir: path.join(dir, 'out') }), /Stale firmware/);
   assert.throws(() => packageEs3c28pFirmware({ ...options, bootApp0Path: path.join(dir, 'missing') }), /boot_app0/);
 });
+
+test('UI /flash claim token UX: strips Bearer prefix, rejects invalid chars, clarifies 401, and redacts error banners', async () => {
+  const gw = await startTestGateway();
+  try {
+    const ui = createFlashDomHarness({
+      baseUrl: gw.baseUrl,
+      serialMock: { async requestPort() { throw new Error('unexpected serial'); } }
+    });
+    const claimInput = ui.elements.get('prov-claim-token');
+    const claimBtn = ui.elements.get('btn-prov-claim-fill');
+    const statusEl = ui.elements.get('prov-status');
+
+    // 1. Invalid token containing whitespace is rejected client-side without leaking token
+    const badToken = 'bad token with spaces';
+    claimInput.value = badToken;
+    claimBtn.dispatch('click');
+    await waitFor(() => statusEl.textContent.includes('Token xác thực không hợp lệ'), 'invalid token warning');
+    assert.equal(statusEl.textContent.includes(badToken), false);
+
+    // 2. Wrong token with pasted "Bearer " prefix produces clear 401 UX without leaking secret
+    const wrongSecret = 'wrong-secret-token-xyz-123';
+    claimInput.value = `Bearer ${wrongSecret}`;
+    claimBtn.dispatch('click');
+    await waitFor(() => statusEl.textContent.includes('không hợp lệ hoặc thiếu'), 'wrong token 401 banner');
+    assert.equal(statusEl.textContent.includes(wrongSecret), false);
+
+    // 3. Valid token with pasted "Bearer " prefix succeeds and fills WiFi while clearing claim token
+    claimInput.value = 'Bearer prov-admin-token-998877';
+    claimBtn.dispatch('click');
+    await waitFor(() => ui.elements.get('prov-wifi-ssid').value === 'MRBIT_LAB_24G', 'claim wifi fill');
+    assert.equal(claimInput.value, '');
+    assert.equal(statusEl.textContent.includes('prov-admin-token-998877'), false);
+    assert.equal(ui.elements.get('serial-log').textContent.includes('prov-admin-token-998877'), false);
+
+    // 4. Error banner redacts sensitive token echoed in error message from runProvision
+    const echoedSecret = 'tok_echoed_banner_secret_9876';
+    ui.elements.get('prov-device-id').value = 'es3c28p-unit-02';
+    ui.elements.get('prov-wifi-ssid').value = 'MRBIT_24GHZ';
+    ui.elements.get('prov-wifi-pass').value = 'WifiSecret!9876';
+    ui.elements.get('prov-device-token').value = echoedSecret;
+    const ok = await ui.app.runProvision({
+      getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 0x1001 }),
+      async open() { throw new Error('boom ' + echoedSecret); }
+    });
+    assert.equal(ok, false);
+    assert.equal(statusEl.textContent.includes(echoedSecret), false);
+    assert.match(statusEl.textContent, /\[REDACTED\]/);
+  } finally {
+    await gw.close();
+  }
+});
