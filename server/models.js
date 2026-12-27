@@ -427,6 +427,12 @@ function createModelRegistry({
     });
 
     if (!candidates.length) {
+      const transient =
+        !discoveryError ||
+        discoveryError === 'no_models' ||
+        discoveryError === 'network_error' ||
+        discoveryError === 'invalid_response' ||
+        isRetryableDiscoveryCode(discoveryError);
       return {
         provider,
         status: 'error',
@@ -434,11 +440,12 @@ function createModelRegistry({
         missing: [],
         error: discoveryError || 'no_models',
         discoveryError,
+        transient,
         candidates: [],
         selected: null,
         reason: discoveryError || 'no_models',
         fetchedAtMs,
-        expiresAtMs
+        expiresAtMs: transient ? fetchedAtMs : expiresAtMs
       };
     }
 
@@ -449,6 +456,7 @@ function createModelRegistry({
       missing: [],
       error: null,
       discoveryError,
+      transient: false,
       candidates,
       selected: candidates[0].id,
       reason: candidates[0].reason,
@@ -465,7 +473,9 @@ function createModelRegistry({
     const gen = nextGeneration(provider);
     const promise = loadProvider(provider)
       .then((state) => {
-        if (generations.get(provider) === gen) cache.set(provider, state);
+        if (generations.get(provider) === gen && !(state.status === 'error' && state.transient)) {
+          cache.set(provider, state);
+        }
         return state;
       })
       .finally(() => {
@@ -568,20 +578,30 @@ function createModelRegistry({
 
   async function getAutoPlan(turn) {
     const states = {};
+    const memo = turn && turn.discoveryMemo instanceof Map ? turn.discoveryMemo : null;
     for (const provider of PROVIDER_ORDER) {
+      if (memo && memo.has(provider)) {
+        states[provider] = memo.get(provider);
+        continue;
+      }
       const cached = cache.get(provider);
-      if (turn && (!cached || cached.expiresAtMs <= now())) {
+      if (turn && turn.fetchImpl && (!cached || cached.expiresAtMs <= now())) {
         // Never share an abortable discovery request with a different turn.
         const gen = generations.get(provider) || 0;
-        turn.signal.throwIfAborted();
-        states[provider] = await loadProvider(provider, turn.fetchImpl);
-        turn.signal.throwIfAborted();
-        if ((generations.get(provider) || 0) === gen) cache.set(provider, states[provider]);
+        turn.signal?.throwIfAborted?.();
+        const loaded = await loadProvider(provider, turn.fetchImpl);
+        turn.signal?.throwIfAborted?.();
+        states[provider] = loaded;
+        if ((generations.get(provider) || 0) === gen && !(loaded.status === 'error' && loaded.transient)) {
+          cache.set(provider, loaded);
+        }
       } else {
         states[provider] = await getProviderState(provider);
       }
+      if (memo) memo.set(provider, states[provider]);
     }
     const plan = [];
+    const coolingCandidates = [];
     let fatalError = null;
     for (const provider of PROVIDER_ORDER) {
       const state = states[provider];
@@ -592,28 +612,30 @@ function createModelRegistry({
         state.configured &&
         state.discoveryError &&
         state.discoveryError !== 'no_models' &&
-        !isRetryableDiscoveryCode(state.discoveryError)
+        !isRetryableDiscoveryCode(state.discoveryError) &&
+        !state.transient
       ) {
         fatalError = { provider, code: state.discoveryError };
       }
       if (state.status !== 'ok') continue;
       for (const candidate of state.candidates || []) {
-        if (isCoolingDown(provider, candidate.id)) continue;
+        if (isCoolingDown(provider, candidate.id)) {
+          const until = cooldowns.get(`${provider}:${candidate.id}`) || Infinity;
+          coolingCandidates.push({ provider, model: candidate.id, until });
+          continue;
+        }
         plan.push({ provider, model: candidate.id });
       }
     }
+    coolingCandidates.sort((a, b) => a.until - b.until);
 
     return {
       plan,
+      coolingCandidates: coolingCandidates.map(({ provider, model }) => ({ provider, model })),
       fatalError,
       states,
       anyConfigured: PROVIDER_ORDER.some((provider) => states[provider] && states[provider].configured),
-      anyCoolingDown: PROVIDER_ORDER.some((provider) => {
-        const state = states[provider];
-        return state && state.configured && (state.candidates || []).some((item) =>
-          isCoolingDown(provider, item.id)
-        );
-      })
+      anyCoolingDown: coolingCandidates.length > 0
     };
   }
 

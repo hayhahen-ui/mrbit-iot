@@ -18,6 +18,15 @@ const FREEMODEL_KEY = 'fixture-freemodel-zh-vi-0002';
 const ZH_PARAGRAPH =
   '今天天气非常好，我们早上八点一起去机场接客户。见面以后，我们先去会议室讨论合作项目，认真确认产品规格、交货时间、付款方式和售后服务；如果对方还有其他问题，我们可以在下午继续沟通并整理详细的会议纪要！最后请大家把更新后的报价单和合同草案发给项目经理，确保明天上午以前能够顺利完成所有准备工作，大家辛苦了！';
 
+const WALK = [
+  ['今天早上我和家人一起去公园散步我们沿着河边的小路慢慢往前走去', 'Sáng nay tôi cùng gia đình đi dạo trong công viên dọc theo con đường nhỏ ven sông.'],
+  ['我们看见许多孩子在草地上放风筝还有几位老人在大树下开心地聊天', 'Chúng tôi thấy nhiều trẻ em thả diều trên bãi cỏ và vài cụ già trò chuyện vui vẻ dưới gốc cây.'],
+  ['中午我们在附近的小餐馆吃了一顿简单的午饭然后一起去附近的书店', 'Buổi trưa chúng tôi ăn một bữa đơn giản ở quán gần đó rồi cùng đi hiệu sách.'],
+  ['我们给孩子们买了几本有趣的故事书下午回家的时候突然下起了小雨', 'Chúng tôi mua vài cuốn truyện thú vị cho các con. Chiều về trời bất chợt đổ mưa nhẹ.'],
+  ['我们坐在窗边一边喝茶一边听雨觉得非常开心', 'Chúng tôi vui vẻ ngồi bên cửa sổ uống trà và nghe mưa.']
+];
+const UNPUNCTUATED = WALK.map(([zh]) => zh).join('');
+
 const BASE_ENV = {
   TRANSLATE_RATE_LIMIT_MAX: '1000',
   TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '10000',
@@ -224,6 +233,101 @@ test('POST /translate và /api/conversation/turn: đoạn zh>=140 ký tự tách
     assert.equal(seenInputs.length, 4);
   } finally {
     await gateway.close();
+  }
+});
+
+test('140 unpunctuated characters recover from empty and oversized chunks in both HTTP flows', async t => {
+  assert.equal(UNPUNCTUATED.length, 140);
+  const translations = new Map(WALK);
+  const calls = [];
+  const gateway = await startGateway(riverEnv(), async (_url, init) => {
+    const input = JSON.parse(init.body).messages[1].content;
+    calls.push(input);
+    if (input.length > 35 && input.startsWith('中午')) return jsonResponse(413, {});
+    const content = translations.get(input) ?? '';
+    return jsonResponse(200, { choices: [{ message: { content } }] });
+  });
+  t.after(gateway.close);
+  for (const [path, payload] of [
+    ['/translate', { source: 'zh-Hans', target: 'vi' }],
+    ['/api/conversation/turn', { partnerLang: 'zh', hintLang: 'zh' }]
+  ]) {
+    calls.length = 0;
+    const response = await postJson(gateway.port, path, { ...payload, text: UNPUNCTUATED });
+    assert.equal(response.status, 200);
+    assert.equal(response.json.translatedText, WALK.map(([, vi]) => vi).join(' '));
+    assert.equal(response.json.fallback, true);
+    assert.ok(webValidTranslation(response.json, UNPUNCTUATED, 'zh', 'vi'));
+    assert.deepEqual(calls.filter(input => translations.has(input)), [...translations.keys()]);
+  }
+});
+
+test('longer unpunctuated text preserves a failed span and all later translations in order', async () => {
+  const text = UNPUNCTUATED + '傍晚雨停了我们在家一起做了一顿丰盛的晚餐吃完晚饭以后孩子们高兴地给我们讲了两个故事';
+  const chunks = splitZhForTranslation(text);
+  assert.equal(chunks.join(''), text);
+  assert.ok(chunks.every(chunk => chunk.length >= 10 && chunk.length <= 60));
+  const seen = [];
+  const result = await translateText({ text, source: 'zh', target: 'vi' }, {
+    env: riverEnv(),
+    fetchImpl: async (_url, init) => {
+      const input = JSON.parse(init.body).messages[1].content;
+      seen.push(input);
+      const content = chunks[1].includes(input) ? input : 'Phần ' + chunks.indexOf(input);
+      return jsonResponse(200, { choices: [{ message: { content } }] });
+    }
+  });
+  assert.equal(result.matched, true);
+  assert.equal(result.fallback, true);
+  assert.equal(result.translatedText, chunks.map((chunk, i) => i === 1 ? chunk : 'Phần ' + i).join(' '));
+  assert.equal(seen.length, chunks.length + 2);
+});
+
+test('retries on long input leave room in the call budget for the final chunk', async () => {
+  const text = UNPUNCTUATED.repeat(8) + '明天我们还会再来';
+  const chunks = splitZhForTranslation(text);
+  const seen = [];
+  const result = await translateText({ text, source: 'zh', target: 'vi' }, {
+    env: riverEnv(),
+    fetchImpl: async (_url, init) => {
+      const input = JSON.parse(init.body).messages[1].content;
+      seen.push(input);
+      const content = input.endsWith('明天我们还会再来') ? 'Ngày mai chúng tôi sẽ quay lại.' : '';
+      return jsonResponse(200, { choices: [{ message: { content } }] });
+    }
+  });
+  assert.ok(seen.length <= 24);
+  assert.equal(seen.at(-1), chunks.at(-1));
+  assert.equal(result.translatedText, chunks.slice(0, -1).join('') + ' Ngày mai chúng tôi sẽ quay lại.');
+});
+
+test('hard splits keep words and grapheme clusters intact', () => {
+  for (const token of ['公园', '👨‍👩‍👧', 'e\u0301', 'MRBIT2026']) {
+    const text = '𠀀'.repeat(59) + token + '今天下午去散步'.repeat(6);
+    const chunks = splitZhForTranslation(text);
+    assert.equal(chunks.join(''), text);
+    assert.ok(chunks.some(chunk => chunk.includes(token)));
+  }
+});
+
+test('short and punctuated zh→vi and unpunctuated zh→en retain their original request boundaries', async () => {
+  for (const [text, target, expected] of [
+    ['你好', 'vi', ['你好']],
+    [ZH_PARAGRAPH, 'vi', splitZhForTranslation(ZH_PARAGRAPH)],
+    [UNPUNCTUATED, 'en', [UNPUNCTUATED]]
+  ]) {
+    const seen = [];
+    const result = await translateText({ text, source: 'zh', target }, {
+      env: riverEnv(),
+      fetchImpl: async (_url, init) => {
+        const input = JSON.parse(init.body).messages[1].content;
+        seen.push(input);
+        return jsonResponse(200, { choices: [{ message: { content: fakeViMap(input, seen.length - 1) } }] });
+      }
+    });
+    assert.deepEqual(seen, expected);
+    assert.equal(result.fallback, false);
+    assert.equal(result.translatedText, expected.map(fakeViMap).join(' '));
   }
 });
 

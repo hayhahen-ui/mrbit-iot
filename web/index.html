@@ -686,7 +686,7 @@
             return;
           }
           if (!validTranslation(data, clean, source, target)) {
-            setStatus('Chưa có bản dịch phù hợp.', 'warn');
+            setStatus('Chưa có bản dịch phù hợp. Bấm "Dịch" để thử lại.', 'warn');
             return;
           }
           const translated = data.translatedText.trim();
@@ -943,14 +943,18 @@
         return headers;
       }
 
+      let authSessionVersion = 0;
+
       async function refreshAuthSession() {
+        const version = (authSessionVersion += 1);
         try {
           const res = await fetch('/api/auth/session', {
             method: 'GET',
             credentials: 'same-origin'
           });
-          if (!res || !res.ok) return;
+          if (!res || !res.ok || version !== authSessionVersion) return;
           const data = await readJsonSafe(res);
+          if (version !== authSessionVersion) return;
           if (data && typeof data === 'object') applySessionState(data);
         } catch (_) {
           // Ignore status refresh failure on offline load or minimal harnesses.
@@ -992,6 +996,7 @@
             setAuthSessionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'đăng nhập phiên.'), 'err');
             return;
           }
+          authSessionVersion += 1;
           if (provisionTokenEl) provisionTokenEl.value = '';
           applySessionState({
             authenticated: true,
@@ -1009,6 +1014,7 @@
       }
 
       async function handleAuthLogout() {
+        authSessionVersion += 1;
         if (btnAuthLogout) btnAuthLogout.disabled = true;
         try {
           await fetch('/api/auth/logout', {
@@ -1021,6 +1027,7 @@
         } finally {
           if (btnAuthLogout) btnAuthLogout.disabled = false;
         }
+        authSessionVersion += 1;
         clearSessionExpiryTimer();
         authSession = Object.assign({}, authSession, { authenticated: false, scope: null, expiresAt: null, expired: false });
         if (btnAuthLogout) btnAuthLogout.hidden = true;
@@ -2129,7 +2136,11 @@
             signal: request ? request.signal : undefined
           });
           const data = await readJsonSafe(res);
-          if (conv.requestId !== requestId || partnerEl.value !== payload.partnerLang) return;
+          if (conv.requestId !== requestId) return;
+          if (partnerEl.value !== payload.partnerLang) {
+            conv.state = 'idle';
+            return;
+          }
           conv.request = null;
           conv.busy = false;
           if (res.status === 422 && data.needsConfirmation) {
@@ -2168,7 +2179,7 @@
           if (!validTranslation(data, clean, from, to)) {
             stopConversation(false);
             convInterimEl.textContent = 'Đã nghe: ' + clean;
-            setConvStatus('Chưa có bản dịch phù hợp. Kiểm tra cloud hoặc từ điển.', 'warn');
+            setConvStatus('Chưa có bản dịch phù hợp. Bấm "Gửi" để thử lại hoặc kiểm tra cloud/từ điển.', 'warn');
             return;
           }
           addConversationBubble(data, clean);
@@ -2177,6 +2188,11 @@
           if (conv.requestId !== requestId || request?.signal.aborted) return;
           stopConversation(false);
           setConvStatus('Không thể xử lý lượt dịch. Hãy thử lại.', 'err');
+        } finally {
+          if (conv.requestId === requestId) {
+            conv.request = null;
+            conv.busy = false;
+          }
         }
       }
 
