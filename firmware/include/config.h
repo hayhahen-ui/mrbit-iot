@@ -72,14 +72,20 @@ constexpr size_t kAmpRingSamples = 4096;  // 256 ms dem result -> loa
 // - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), firmware gioi han PTT 30s (1500 frame)
 //   va tu cap theo max_frames trong goi hello cua server.
 // - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (<30s), firmware cho toi da 28s (<30s) roi gui abort.
-// - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 45s.
+// - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 30s.
+constexpr unsigned long kGatewayMaxAudioSeconds = 55;
+constexpr size_t kGatewayMaxAudioFrames = kGatewayMaxAudioSeconds * (1000 / kFrameMs);  // 2750 frame
 constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 55s)
 constexpr size_t kDefaultMaxFrames = kMaxRecordMs / kFrameMs;  // 1500 frame
 constexpr unsigned long kRecordTailMs = 180;          // giu tail ~150-200ms sau khi nha PTT truoc khi xa DMA/framer
 constexpr unsigned long kHelloTimeoutMs = 8000;       // cho phan hoi hello sau HTTP 101
+constexpr unsigned long kGatewayTurnTimeoutDefaultMs = 25000;
+constexpr unsigned long kGatewayTurnTimeoutMaxMs = 29500;
 constexpr unsigned long kResultTimeoutMs = 28000;     // <30s (gateway turn deadline 25s); het han -> gui abort
 constexpr unsigned long kPlaybackTimeoutMs = 60000;
 constexpr unsigned long kPlaybackEofMs = 120;         // xa het TX ring + DMA sau khi nhan tts.stop
+constexpr size_t kMaxTurnsPerSession = 100;           // dong bo WS_MAX_TURNS_PER_SESSION
+constexpr size_t kMaxTextChars = 2000;                // dong bo MAX_TEXT_LENGTH
 
 // Watchdog & timeout tung chang trong openConnection_ de khong reboot loop khi Render cold-start:
 constexpr unsigned long kWatchdogTimeoutMs = 15000;   // task WDT 15s; treo -> reset -> boot mute
@@ -106,7 +112,12 @@ static_assert(kFrameBytes == 640, "PCM16 20ms @16kHz = 640 byte");
 static_assert((kMicRingSamples & (kMicRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert((kAmpRingSamples & (kAmpRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert(kRecordTailMs >= 150 && kRecordTailMs <= 200, "tail giu sau nha PTT phai 150..200ms");
-static_assert(kResultTimeoutMs < 30000, "timeout cho ket qua phai < 30s");
+static_assert(kMaxRecordMs <= kGatewayMaxAudioSeconds * 1000 && kDefaultMaxFrames <= kGatewayMaxAudioFrames,
+              "gioi han thu am firmware phai <= gioi han gateway");
+static_assert(kGatewayTurnTimeoutDefaultMs < kResultTimeoutMs && kResultTimeoutMs < 30000 &&
+              kGatewayTurnTimeoutMaxMs < 30000, "timeout cho ket qua phai nam giua gateway 25s va 30s");
+static_assert(kPlaybackTimeoutMs >= kGatewayMaxAudioSeconds * 1000,
+              "playback timeout phai >= thoi luong thu am toi da cua gateway");
 static_assert(kWsConnectTimeoutMs < kWatchdogTimeoutMs && kWsUpgradeTimeoutMs < kWatchdogTimeoutMs,
               "timeout tung chang WSS phai < WDT de tranh reboot loop khi Render cold-start");
 static_assert(kPingIntervalMs < kWsTimeoutMs, "WS ping interval phai nho hon heartbeat gateway");

@@ -183,6 +183,20 @@ int main() {
     CHECK(turn.error == "turn_timeout");
   }
 
+  // Aligned gateway limits: accept max_frames=2750 even when turn_timeout_ms is short (140ms),
+  // reject max_frames=2751 and turn_timeout_ms=30000.
+  {
+    const std::string ap = R"(,"audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})";
+    proto::VoiceTurn t;
+    t.hello("ko");
+    CHECK(t.receive(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":2751,"turn_timeout_ms":25000)" + ap) == proto::Event::Error);
+    CHECK(t.error == "invalid_limits");
+    CHECK(t.receive(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":1500,"turn_timeout_ms":30000)" + ap) == proto::Event::Error);
+    CHECK(t.error == "invalid_limits");
+    CHECK(t.receive(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":2750,"turn_timeout_ms":140)" + ap) == proto::Event::Hello);
+    CHECK(t.maxFrames == 2750 && t.deadlineMs == 140);
+  }
+
   if (gFail) {
     std::printf("test_protocol: %d failure(s)\n", gFail);
     return 1;

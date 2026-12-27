@@ -25,7 +25,7 @@ typedef struct {
   void (*state)(void *ctx, app_state_t state);
 } app_callbacks_t;
 
-#define APP_TEXT_MAX 768
+#define APP_TEXT_MAX 2048
 
 typedef struct {
   app_state_t state;

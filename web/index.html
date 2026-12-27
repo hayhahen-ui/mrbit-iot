@@ -1539,12 +1539,55 @@
           interimText = interimText.replace(/\s+/g, ' ').trim();
           let appended = '';
           if (finalText) {
-            if (recFinalText && finalText.startsWith(recFinalText)) {
-              appended = finalText.slice(recFinalText.length).trim();
-            } else if (finalText !== recFinalText) {
+            let keepPrevFinal = false;
+            if (!recFinalText) {
               appended = finalText;
+            } else if (finalText !== recFinalText) {
+              const normWord = function (w) {
+                return w.toLowerCase().replace(/^[.,!?;:"'()\[\]{}\-–—…]+|[.,!?;:"'()\[\]{}\-–—…]+$/g, '');
+              };
+              const prevWords = recFinalText.split(/\s+/).filter(Boolean);
+              const nextWords = finalText.split(/\s+/).filter(Boolean);
+              const prevNorm = prevWords.map(normWord);
+              const nextNorm = nextWords.map(normWord);
+              const contains = function (hay, needle) {
+                if (!needle.length || needle.length > hay.length) return false;
+                for (let i = 0; i <= hay.length - needle.length; i++) {
+                  let ok = true;
+                  for (let j = 0; j < needle.length; j++) {
+                    if (!needle[j] || hay[i + j] !== needle[j]) { ok = false; break; }
+                  }
+                  if (ok) return true;
+                }
+                return false;
+              };
+              let startsWithPrev = prevNorm.length > 0 && nextNorm.length >= prevNorm.length;
+              for (let i = 0; startsWithPrev && i < prevNorm.length; i++) {
+                if (!prevNorm[i] || prevNorm[i] !== nextNorm[i]) startsWithPrev = false;
+              }
+              if (finalText.startsWith(recFinalText)) {
+                appended = finalText.slice(recFinalText.length).trim();
+              } else if (startsWithPrev) {
+                appended = nextWords.slice(prevWords.length).join(' ');
+              } else if (contains(prevNorm, nextNorm)) {
+                appended = '';
+                keepPrevFinal = true;
+              } else {
+                let overlap = 0;
+                const maxK = Math.min(prevNorm.length, nextNorm.length);
+                for (let k = maxK; k >= 1; k--) {
+                  let ok = true;
+                  for (let i = 0; i < k; i++) {
+                    const a = prevNorm[prevNorm.length - k + i];
+                    const b = nextNorm[i];
+                    if (!a || !b || a !== b) { ok = false; break; }
+                  }
+                  if (ok) { overlap = k; break; }
+                }
+                appended = overlap > 0 ? nextWords.slice(overlap).join(' ') : finalText;
+              }
             }
-            recFinalText = finalText;
+            if (!keepPrevFinal) recFinalText = finalText;
           }
           if (appended) {
             conv.accumulated = (conv.accumulated ? conv.accumulated + ' ' : '') + appended;

@@ -479,7 +479,8 @@ void pumpControlMessages(uint32_t now) {
         wss.closeNow("auth_failed", wsproto::Failure::Fatal);
       }
       enterTurnFault("gateway_error", now, !wss.ready() || m.error == "hello_required" ||
-                     m.error == "server_draining");
+                     m.error == "server_draining" || m.error == "session_turn_limit" ||
+                     m.error == "session_renewal_failed");
       return;
     }
 

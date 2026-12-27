@@ -301,7 +301,8 @@ void app_on_text(app_t *a, const char *json, uint32_t now_ms) {
       return;
     }
     if (strcmp(code, "turn_timeout") == 0 || strcmp(code, "asr_quota_exceeded") == 0 ||
-        strcmp(code, "asr_failed") == 0 || strcmp(code, "asr_not_configured") == 0) {
+        strcmp(code, "asr_failed") == 0 || strcmp(code, "asr_not_configured") == 0 ||
+        strcmp(code, "session_turn_limit") == 0 || strcmp(code, "session_renewal_failed") == 0) {
       if (a->state == APP_STATE_SPEAKING && a->cb.play_end) a->cb.play_end(a->cb.ctx, 1);
       a->active_turn_id[0] = '\0';
       set_state(a, APP_STATE_IDLE);

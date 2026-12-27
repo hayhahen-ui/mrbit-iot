@@ -245,5 +245,20 @@ int main(void) {
   CHECK_STR(a.source, "vi");
   CHECK_STR(a.target, "en");
 
+  /* session_turn_limit / session_renewal_failed -> dừng phát nếu cần, xóa turn_id, về IDLE. */
+  reset();
+  app_on_ws_open(&a, 0);
+  app_on_text(&a, "{\"type\":\"hello\",\"version\":6,\"max_frames\":2750}", 10);
+  app_ptt(&a, 1, 100);
+  app_ptt(&a, 0, 200);
+  app_on_text(&a, "{\"type\":\"error\",\"code\":\"session_renewal_failed\",\"turn_id\":\"t1\"}", 250);
+  CHECK(a.state == APP_STATE_IDLE);
+  CHECK_STR(a.active_turn_id, "");
+  app_ptt(&a, 1, 300);
+  app_ptt(&a, 0, 400);
+  app_on_text(&a, "{\"type\":\"error\",\"code\":\"session_turn_limit\",\"turn_id\":\"t2\"}", 450);
+  CHECK(a.state == APP_STATE_IDLE);
+  CHECK_STR(a.active_turn_id, "");
+
   return harness_summary("test_app_protocol");
 }

@@ -999,7 +999,7 @@ test('Corrupt existing JSONL fails closed and is never overwritten', async t => 
 });
 
 test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t => {
-  const { connect } = await service(t, { env: { WS_HEARTBEAT_MS: '60', WS_MAX_TURNS_PER_SESSION: '1' } });
+  const { connect } = await service(t, { env: { WS_HEARTBEAT_MS: '60', WS_MAX_TURNS_PER_SESSION: '1', WS_SESSION_AUTO_RENEW: '0' } });
   const ws = await connect();
   ws.send(hello);
   assert.equal((await ws.next()).type, 'hello');

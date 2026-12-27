@@ -5,6 +5,14 @@
 const crypto = require('node:crypto');
 const { STATUS_CODES } = require('node:http');
 const { once } = require('node:events');
+const {
+  WS_MAX_FRAME_BYTES_MAX,
+  WS_RX_TEXT_MAX_BYTES,
+  WS_TX_TEXT_MAX_BYTES,
+  WS_TX_BINARY_MAX_BYTES,
+  WS_CTRL_FRAME_MAX_BYTES,
+  WS_HEARTBEAT_MS_DEFAULT
+} = require('./limits');
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
@@ -52,12 +60,12 @@ function reject(socket, status, code, extra = {}) {
   ].join('\r\n'));
 }
 
-function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 30000 }) {
+function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = WS_HEARTBEAT_MS_DEFAULT }) {
   // Never accept an unbounded transport, even when a caller omits its session limit.
-  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 65536) {
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > WS_MAX_FRAME_BYTES_MAX) {
     return reject(socket, 503, 'invalid_payload_limit');
   }
-  const textLimit = Math.min(limit, 16384);
+  const textLimit = Math.min(limit, WS_RX_TEXT_MAX_BYTES);
   const h = req.headers;
   const key = h['sec-websocket-key'] || '';
   if (h['sec-websocket-version'] !== '13') {
@@ -91,7 +99,7 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
   function send(op, data) {
     if (ended || !socket.writable) return false;
     const size = Buffer.byteLength(data);
-    const maxBytes = op === 1 ? 32768 : op === 2 ? 4096 : 125;
+    const maxBytes = op === 1 ? WS_TX_TEXT_MAX_BYTES : op === 2 ? WS_TX_BINARY_MAX_BYTES : WS_CTRL_FRAME_MAX_BYTES;
     if (size > maxBytes || socket.writableLength + size + 10 > 128 * 1024) {
       close(1009);
       return false;

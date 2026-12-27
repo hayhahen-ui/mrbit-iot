@@ -25,9 +25,14 @@
  * - Giới hạn PTT mỗi lượt 30 s (<= gateway WS_MAX_AUDIO_SECONDS = 55 s), tự hạ theo hello.max_frames.
  * - Giữ tail 180 ms (150..200 ms) khi nhả PTT để xả nốt âm cuối.
  * - Chờ kết quả tối đa 28 s (< 30 s, trên deadline 25 s của gateway), hết hạn gửi abort. */
+#define AUDIO_GATEWAY_MAX_SECONDS 55U
+#define AUDIO_GATEWAY_MAX_FRAMES  (AUDIO_GATEWAY_MAX_SECONDS * (1000U / AUDIO_FRAME_MS))
 #define AUDIO_MAX_TURN_MS      30000U
 #define AUDIO_TAIL_MS          180U
+#define WS_TURN_TIMEOUT_DEFAULT_MS 25000U
+#define WS_TURN_TIMEOUT_MAX_MS 29500U
 #define APP_AWAIT_TIMEOUT_MS   28000U
+#define WS_MAX_TURNS_PER_SESSION 100U
 #define WS_HEARTBEAT_MS        30000U
 #define WS_PING_INTERVAL_MS    15000U
 #define WS_STABLE_SESSION_MS   30000U
@@ -35,9 +40,13 @@
 /* Bộ đệm phát lại TTS gần nhất (PSRAM): 16 kHz * 2 byte = 32 KB/s -> 512 KB ≈ 16 s. */
 #define REPLAY_BUFFER_BYTES    (512 * 1024)
 
-/* Độ dài tối đa một tin nhắn JSON từ server (transcript + bản dịch). */
-#define WS_TEXT_MAX            4096
-/* Khung WebSocket tối đa chấp nhận (payload). */
+/* Đồng bộ server/limits.js và firmware/include/ws_frame.h:
+ * server TX text tối đa 32 KiB, RX text tối đa 16 KiB, TX binary tối đa 4 KiB. */
+#define APP_MAX_TEXT_CHARS     2000
+#define WS_TEXT_MAX            32768
+#define WS_RX_TEXT_MAX         16384
+#define WS_TX_BINARY_MAX       4096
+/* Khung WebSocket tối đa chấp nhận (client->server payload mặc định). */
 #define WS_FRAME_MAX           16384
 
 #define NVS_NAMESPACE          "mrbit"
