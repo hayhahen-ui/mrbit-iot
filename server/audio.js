@@ -7,15 +7,34 @@ const { normalizeLanguage, languageInfo } = require('./languages');
 const { reject, upgrade } = require('./websocket');
 const { createTradeService } = require('./trade');
 const { stage } = require('./deadline'); // Devin: race-release stage even if adapter ignores signal
+const {
+  FRAMES_PER_SECOND,
+  DEFAULT_MAX_AUDIO_SECONDS,
+  MAX_AUDIO_SECONDS,
+  DEFAULT_PCM_IDLE_MS,
+  MAX_PCM_IDLE_MS,
+  DEFAULT_WS_FRAME_BYTES,
+  MAX_WS_FRAME_BYTES,
+  DEFAULT_HEARTBEAT_MS,
+  MAX_HEARTBEAT_MS,
+  DEFAULT_MAX_TURNS_PER_SESSION,
+  MAX_TURNS_PER_SESSION_CEILING,
+  DEFAULT_TURN_TIMEOUT_MS,
+  MAX_TURN_TIMEOUT_MS,
+  DEFAULT_STRAY_PCM_DROP_MS,
+  MAX_STRAY_PCM_DROP_MS,
+  MAX_TEXT_LENGTH
+} = require('./limits');
 
 const WS_PATH = '/ws/audio';
+const CANONICAL_UINT_RE = /^(?:0|[1-9]\d*)$/;
 const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,96}$/.test(id);
 const validToken = tok =>
   typeof tok === 'string' &&
   !/[\r\n\t\0-\x1F\x7F]/.test(tok) &&
   !tok.includes(',') && tok.trim() !== 'CHANGE_ME' &&
   /^[\x21-\x7E]{8,256}$/.test(tok.trim());
-const textOK = text => typeof text === 'string' && text.trim() && text.length <= 2000;
+const textOK = text => typeof text === 'string' && text.trim() && text.length <= MAX_TEXT_LENGTH;
 
 function normalizeTurnId(raw) {
   if (raw === undefined || raw === null) return { present: false, invalid: false, value: null };
@@ -76,6 +95,7 @@ function secureUpgrade(req, env) {
 
 function createDeviceGateway(options) {
   const { env, authorize, makeLimiter, clientKey, now, translate, takeTranslation } = options;
+  const newSessionId = typeof options.newSessionId === 'function' ? options.newSessionId : randomUUID;
   const speech = createSpeech(options);
   const trade = createTradeService(options);
   const { tokens, conflicts } = deviceCredentials(env, options.deviceTokens);
@@ -90,18 +110,19 @@ function createDeviceGateway(options) {
   const pendingWrites = new Set();
 
   const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
-  const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
-  const pcmIdleMs = Math.min(30000, Math.max(50, Math.floor(Number(env.WS_PCM_IDLE_MS) || 15000)));
-  const limit = Math.min(65536, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || 16384)));
-  const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
-  const maxTurns = Math.min(1000, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || 100)));
+  const seconds = Math.min(MAX_AUDIO_SECONDS, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || DEFAULT_MAX_AUDIO_SECONDS)));
+  const maxFrames = seconds * FRAMES_PER_SECOND;
+  const pcmIdleMs = Math.min(MAX_PCM_IDLE_MS, Math.max(50, Math.floor(Number(env.WS_PCM_IDLE_MS) || DEFAULT_PCM_IDLE_MS)));
+  const limit = Math.min(MAX_WS_FRAME_BYTES, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || DEFAULT_WS_FRAME_BYTES)));
+  const heartbeatMs = Math.min(MAX_HEARTBEAT_MS, Math.max(50, Number(env.WS_HEARTBEAT_MS) || DEFAULT_HEARTBEAT_MS));
+  const maxTurns = Math.min(MAX_TURNS_PER_SESSION_CEILING, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || DEFAULT_MAX_TURNS_PER_SESSION)));
   // Total per-turn processing deadline strictly < 30s (default 25s, hard ceiling 29.5s)
-  const turnTimeoutMs = Math.min(29500, Math.max(50, Math.floor(Number(env.WS_TURN_TIMEOUT_MS || env.WS_TURN_DEADLINE_MS) || 25000)));
-  const drainTimeoutMs = Math.min(29500, Math.max(20, Math.floor(Number(env.WS_DRAIN_TIMEOUT_MS) || 5000)));
+  const turnTimeoutMs = Math.min(MAX_TURN_TIMEOUT_MS, Math.max(50, Math.floor(Number(env.WS_TURN_TIMEOUT_MS || env.WS_TURN_DEADLINE_MS) || DEFAULT_TURN_TIMEOUT_MS)));
+  const drainTimeoutMs = Math.min(MAX_TURN_TIMEOUT_MS, Math.max(20, Math.floor(Number(env.WS_DRAIN_TIMEOUT_MS) || 5000)));
   const asrStageMs = Math.floor(Number(env.ASR_TIMEOUT_MS) || 0);
   const translateStageMs = Math.floor(Number(env.WS_TRANSLATE_MS) || 0);
   const ttsStageMs = Math.floor(Number(env.WS_TTS_MS) || 0);
-  const strayDropMs = Math.min(10000, Math.max(50, Math.floor(Number(env.WS_STRAY_PCM_DROP_MS) || 2000)));
+  const strayDropMs = Math.min(MAX_STRAY_PCM_DROP_MS, Math.max(50, Math.floor(Number(env.WS_STRAY_PCM_DROP_MS) || DEFAULT_STRAY_PCM_DROP_MS)));
 
   let draining = false;
   let drainPromise = null;
@@ -154,11 +175,13 @@ function createDeviceGateway(options) {
   }
 
   function session(deviceId, ip) {
-    const session_id = randomUUID();
+    let session_id = newSessionId();
     let ready = false, frames = null, job = null, turns = 0;
     let stream = null;
     let pcmIdleTimer = null;
     const seenClientTurns = new Set();
+    const nonNumericTurns = new Set();
+    let highWaterNumericTurn = null;
     let turnEpoch = 0, activeTurnId = null, turnReserved = false;
     let dropBinaryUntil = 0;
     let wsHandle = null;
@@ -169,6 +192,45 @@ function createDeviceGateway(options) {
 
     const send = (ws, message) => ws.json({ session_id, ...message });
     const error = (ws, code, extra) => send(ws, { type: 'error', code, ...extra });
+
+    function isDuplicateTurnId(id) {
+      if (seenClientTurns.has(id) || nonNumericTurns.has(id)) return true;
+      if (highWaterNumericTurn !== null && CANONICAL_UINT_RE.test(id)) {
+        return BigInt(id) <= highWaterNumericTurn;
+      }
+      return false;
+    }
+
+    function renewSession() {
+      let nextHighWater = highWaterNumericTurn;
+      const retainedNonNumeric = new Set(nonNumericTurns);
+      for (const id of seenClientTurns) {
+        if (CANONICAL_UINT_RE.test(id)) {
+          const value = BigInt(id);
+          if (nextHighWater === null || value > nextHighWater) nextHighWater = value;
+        } else {
+          retainedNonNumeric.add(id);
+        }
+      }
+      // Non-numeric IDs lack monotonic order and cannot be pruned safely.
+      if (retainedNonNumeric.size >= maxTurns * 2) {
+        return { ok: false, code: 'session_turn_limit', status: 429 };
+      }
+      let nextSessionId;
+      try {
+        nextSessionId = newSessionId();
+        if (typeof nextSessionId !== 'string' || !nextSessionId) throw new Error('invalid_session_id');
+      } catch (_) {
+        return { ok: false, code: 'session_renew_failed', status: 503 };
+      }
+      session_id = nextSessionId;
+      highWaterNumericTurn = nextHighWater;
+      nonNumericTurns.clear();
+      for (const id of retainedNonNumeric) nonNumericTurns.add(id);
+      seenClientTurns.clear();
+      turns = 0;
+      return { ok: true };
+    }
 
     function notifyIfIdle() {
       if (frames || job || !idleWaiters.size) return;
@@ -286,7 +348,7 @@ function createDeviceGateway(options) {
         throw err;
       }
       if (!isCurrent()) return;
-      if (text.length > 2000) return error(ws, 'transcript_too_long', turnMeta);
+      if (text.length > MAX_TEXT_LENGTH) return error(ws, 'transcript_too_long', turnMeta);
       send(ws, { type: 'stt', text, source, locale: languageInfo(source).locale, ...turnMeta });
       const state = (st, extra) => send(ws, { type: 'tts', state: st, ...turnMeta, ...extra });
       if (!text) return state('skipped', { reason: 'empty_transcript' });
@@ -487,7 +549,7 @@ function createDeviceGateway(options) {
       wsHandle = ws;
       try {
         if (Buffer.isBuffer(payload) && frames) {
-          if (payload.length !== FRAME_BYTES || frames.length >= seconds * 50) {
+          if (payload.length !== FRAME_BYTES || frames.length >= maxFrames) {
             const badTurn = activeTurnId;
             abort(true);
             return error(
@@ -514,7 +576,7 @@ function createDeviceGateway(options) {
             if (speech.streaming) {
               if (!turnReserved && !reserveTurn(ws)) { countAudio(1, activeTurnId).catch(() => {}); return; }
               turnReserved = true;
-              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: seconds * 50 * FRAME_BYTES });
+              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: maxFrames * FRAME_BYTES });
             }
           }
           watchPcm(ws);
@@ -627,12 +689,21 @@ function createDeviceGateway(options) {
           if (msg.type === 'listen') {
             const parsedTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
             if (parsedTurn.invalid || (clientVersion >= 6 && !parsedTurn.present)) return error(ws, 'invalid_turn_id');
-            if (parsedTurn.present && seenClientTurns.has(parsedTurn.value)) {
+            if (parsedTurn.present && isDuplicateTurnId(parsedTurn.value)) {
               return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
+            }
+            const needsRenewal =
+              clientVersion >= 6 &&
+              (turns >= maxTurns || (parsedTurn.present && seenClientTurns.size + nonNumericTurns.size >= maxTurns * 2));
+            if (needsRenewal) {
+              const renewed = renewSession();
+              if (!renewed.ok) {
+                return error(ws, renewed.code, { status: renewed.status });
+              }
             }
             // Even aborted/empty explicit IDs cannot be reused on this socket.
             // Bound bookkeeping independently of the processing-quota counter.
-            if (parsedTurn.present && seenClientTurns.size >= maxTurns * 2) {
+            if (parsedTurn.present && seenClientTurns.size + nonNumericTurns.size >= maxTurns * 2) {
               return error(ws, 'session_turn_limit', { status: 429 });
             }
             if (parsedTurn.present) seenClientTurns.add(parsedTurn.value);
@@ -657,7 +728,7 @@ function createDeviceGateway(options) {
             source,
             target,
             audio_params: AUDIO,
-            max_frames: seconds * 50,
+            max_frames: maxFrames,
             turn_timeout_ms: turnTimeoutMs,
             heartbeat_ms: heartbeatMs
           });
@@ -810,7 +881,7 @@ function createDeviceGateway(options) {
     async function drain({ timeoutMs = drainTimeoutMs } = {}) {
       if (drainPromise) return drainPromise;
       draining = true;
-      const waitLimit = Math.max(10, Math.min(29500, Math.floor(Number(timeoutMs) || drainTimeoutMs)));
+      const waitLimit = Math.max(10, Math.min(MAX_TURN_TIMEOUT_MS, Math.floor(Number(timeoutMs) || drainTimeoutMs)));
 
       drainPromise = (async () => {
         const busyWaiters = [];
