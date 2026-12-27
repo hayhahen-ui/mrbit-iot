@@ -19,8 +19,12 @@
 #include "ptt.h"
 #include "ws_client.h"
 
-#if __has_include("gateway_ca_local.h")
-#include "gateway_ca_local.h"
+#ifdef MRBIT_BOARD_ES3C28P
+#include "ota_policy.h"
+namespace ota {
+bool enroll(const std::string& hex);
+bool update(const std::string& args);
+}
 #endif
 
 // Luong E2E /ws/audio:
@@ -84,9 +88,16 @@ bool isValidProvValue(const String& key, const String& val) {
 // Tuyet doi KHONG in wifi_pass / device_token ra serial log.
 void pollSerialProvisioning() {
   static String line;
+  static bool overflow = false;
   while (Serial.available() > 0) {
     const char c = static_cast<char>(Serial.read());
     if (c == '\n' || c == '\r') {
+      if (overflow) {
+        overflow = false;
+        line = "";
+        Serial.println("MRBIT INVALID");
+        continue;
+      }
       line.trim();
       if (line == "MRBIT WEB?") {
         Serial.println("MRBIT ES3C28P WEB READY");
@@ -139,8 +150,10 @@ void pollSerialProvisioning() {
             Preferences prefs;
             if (prefs.begin("mrbit", false)) {
               prefs.putString(key.c_str(), val.c_str());
+              const bool saved = prefs.isKey(key.c_str()) && prefs.getString(key.c_str()) == val;
               prefs.end();
-              Serial.printf("[prov] saved %s (len=%u)\n", key.c_str(),
+              if (!saved) Serial.println("MRBIT INVALID");
+              else Serial.printf("[prov] saved %s (len=%u)\n", key.c_str(),
                             static_cast<unsigned>(val.length()));
             }
           }
@@ -161,14 +174,26 @@ void pollSerialProvisioning() {
             tokSet ? static_cast<unsigned>(gCfg.token.length()) : 0u,
             gCfg.url.c_str(),
             gCaOk ? 1 : 0);
+#ifdef MRBIT_BOARD_ES3C28P
+      } else if (line.startsWith("ota_key ")) {
+        Serial.println(ota::enroll(line.substring(8).c_str()) ? "OTA ENROLLED" : "OTA REJECTED");
+      } else if (line.startsWith("ota_install ")) {
+        if (fsm.state == State::Idle && WiFi.status() == WL_CONNECTED && time(nullptr) > 1700000000) {
+          wss.closeNow("ota");
+          if (ota::update(line.substring(12).c_str())) ESP.restart();
+        }
+        Serial.println("OTA REJECTED");
+#endif
       } else if (line == "prov_reboot") {
         Serial.println("[prov] reboot");
         delay(50);
         ESP.restart();
       }
       line = "";
-    } else if (line.length() < 1024) {
+    } else if (line.length() < 1024 && c != '\0') {
       line += c;
+    } else {
+      overflow = true;
     }
   }
 }
@@ -283,8 +308,7 @@ void maintainSessionHello(uint32_t now) {
     gWsOpenMs = now;
   }
   if (!gHelloSent) {
-    const std::string hello = voice.hello(cfg::kTargetLang);
-    if (!wss.sendText(hello.data(), hello.size())) {
+    if (!wss.sendHello(voice)) {
       wss.closeNow("hello_send");
       return;
     }
@@ -451,7 +475,7 @@ void pumpControlMessages(uint32_t now) {
 
     if (m.kind == proto::MsgKind::Error) {
       Serial.printf("[gateway] error=%s\n", m.error.c_str());
-      if (m.error == "unauthorized" || m.error == "forbidden") {
+      if (m.error == "unauthorized" || m.error == "forbidden" || m.error == "auth_not_configured") {
         wss.closeNow("auth_failed", wsproto::Failure::Fatal);
       }
       enterTurnFault("gateway_error", now, !wss.ready() || m.error == "hello_required" ||
@@ -464,7 +488,8 @@ void pumpControlMessages(uint32_t now) {
       continue;
     }
 
-    if (!wss.ready() || m.turnId.empty() || voice.receive(text) == proto::Event::Error) {
+    const auto event = voice.receive(text);
+    if (!wss.ready() || m.turnId.empty() || event == proto::Event::Error || event == proto::Event::Ignore) {
       enterFault("unexpected_sequence", now);
       return;
     }
@@ -506,10 +531,7 @@ void pumpControlMessages(uint32_t now) {
           gLastBinaryMs = now;
         }
       }
-      continue;
     }
-
-
   }
 }
 
@@ -685,6 +707,9 @@ void maintainWifi(uint32_t now) {
 
 void setup() {
   Serial.begin(115200);
+#ifdef MRBIT_BOARD_ES3C28P
+  Serial.println(ota::kBuildMarker);
+#endif
   delay(50);
   pinMode(cfg::kPttViToForeign, INPUT_PULLUP);
   pinMode(cfg::kPttForeignToVi, INPUT_PULLUP);

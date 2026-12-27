@@ -84,10 +84,7 @@ const DEVICE_FILES = new Map([
   ['/guide', ['guide.html', 'text/html; charset=utf-8']],
   ['/device.css', ['device.css', 'text/css']],
   ['/firmware.js', ['firmware.js', 'text/javascript']],
-  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']],
-  ['/es3c28p/manifest.json', ['es3c28p/manifest.json', 'application/json']],
-  ...['bootloader', 'partitions', 'boot_app0', 'firmware'].map(name =>
-    [`/es3c28p/${name}.bin`, [`es3c28p/${name}.bin`, 'application/octet-stream']])
+  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']]
 ]);
 const PWA_FILES = new Map([
   ['/manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
@@ -827,7 +824,7 @@ async function translateText(request, options) {
   if (result.source === result.target && result.provider === 'identity') return result;
   const translated = typeof result.translatedText === 'string' ? result.translatedText.trim() : '';
   if (result.matched !== true || !result.provider || result.provider === 'none' ||
-      !translated || translated.normalize() === request.text.trim().normalize()) {
+      !translated || translated.normalize() === String(request.text ?? '').trim().normalize()) {
     return { ...result, translatedText: '', matched: false, provider: 'none', model: null };
   }
   return result;
@@ -1360,7 +1357,7 @@ function isAuthorized(req, env) {
   const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
   if (expected === 'CHANGE_ME') return false;
   if (!expected) {
-    return env.NODE_ENV !== 'production' && !env.RENDER &&
+    return env.NODE_ENV !== 'production' && !env.RENDER && Number(env.TRUST_PROXY_HOPS ?? 0) === 0 &&
       ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
   }
   return isAuthorizedWithTokens(req, [expected]);
@@ -1645,7 +1642,8 @@ function createServer({
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
-    const pathname = url.pathname;
+    // Both installers (including cached clients) go through the same verified package.
+    const pathname = url.pathname.replace(/^\/es3c28p\//, '/firmware/es3c28p/');
     const method = (req.method || 'GET').toUpperCase();
 
     const pwaType = PWA_FILES.get(pathname);
@@ -1830,7 +1828,7 @@ function createServer({
       if (!contentType) {
         return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
       }
-      const checked = verifyFirmwarePackage(firmwareEs3c28pDir);
+      const checked = verifyFirmwarePackage(firmwareEs3c28pDir, fileName);
       if (!checked.ok) {
         return sendJson(res, 503, {
           ok: false,
@@ -1839,29 +1837,22 @@ function createServer({
           error: checked.error
         });
       }
-      const rootDir = path.resolve(firmwareEs3c28pDir);
-      const filePath = path.resolve(rootDir, fileName);
-      if (!filePath.startsWith(rootDir + path.sep)) {
-        return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
+      const buf = checked.file;
+      if (!buf) return sendJson(res, 503, { code: 'firmware_unavailable' });
+      const partMeta = checked.parts.find((p) => p.path === fileName);
+      const headers = {
+        'Content-Type': contentType,
+        'Content-Length': String(buf.length),
+        'Cache-Control': 'no-cache'
+      };
+      if (fileName === 'manifest.json') headers['X-Content-SHA256'] = checked.manifestSha256;
+      if (partMeta) {
+        headers['X-Content-SHA256'] = partMeta.sha256;
+        headers['X-Flash-Offset'] = partMeta.offsetHex;
       }
-      try {
-        const buf = fs.readFileSync(filePath);
-        const partMeta = checked.parts.find((p) => p.path === fileName);
-        const headers = {
-          'Content-Type': contentType,
-          'Content-Length': String(buf.length),
-          'Cache-Control': 'no-cache'
-        };
-        if (partMeta) {
-          headers['X-Content-SHA256'] = partMeta.sha256;
-          headers['X-Flash-Offset'] = partMeta.offsetHex;
-        }
-        setSecurityHeaders(res);
-        res.writeHead(200, headers);
-        return res.end(method === 'HEAD' ? undefined : buf);
-      } catch (_) {
-        return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });
-      }
+      setSecurityHeaders(res);
+      res.writeHead(200, headers);
+      return res.end(method === 'HEAD' ? undefined : buf);
     }
 
     if (pathname.startsWith('/vendor/esp-web-tools/')) {

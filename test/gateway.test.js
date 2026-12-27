@@ -166,17 +166,20 @@ test('rate-limit: 429 kèm Retry-After và RateLimit-*, XFF bị bỏ qua khi TR
 });
 
 test('rate-limit: TRUST_PROXY_HOPS=1 tách bucket theo XFF và có trần toàn cục', async () => {
+  const token = require('node:crypto').randomBytes(16).toString('hex');
+  const proxyHeaders = ip => ({ Authorization: 'Bearer ' + token, 'X-Forwarded-For': ip });
   const gateway = await startGateway({
     TRANSLATE_RATE_LIMIT_MAX: '1',
     TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '100',
+    TRANSLATE_ACCESS_TOKEN: token,
     TRUST_PROXY_HOPS: '1'
   });
   try {
-    const a1 = await jsonPost(gateway.port, samplePayload, { 'X-Forwarded-For': '198.51.100.10' });
+    const a1 = await jsonPost(gateway.port, samplePayload, proxyHeaders('198.51.100.10'));
     assert.equal(a1.status, 200);
-    const b1 = await jsonPost(gateway.port, samplePayload, { 'X-Forwarded-For': '198.51.100.20, 10.0.0.5' });
+    const b1 = await jsonPost(gateway.port, samplePayload, proxyHeaders('198.51.100.20, 10.0.0.5'));
     assert.equal(b1.status, 200);
-    const a2 = await jsonPost(gateway.port, samplePayload, { 'X-Forwarded-For': '198.51.100.10' });
+    const a2 = await jsonPost(gateway.port, samplePayload, proxyHeaders('198.51.100.10'));
     assert.equal(a2.status, 429);
     assert.ok(Number(a2.headers['retry-after']) >= 1);
   } finally {
@@ -186,12 +189,13 @@ test('rate-limit: TRUST_PROXY_HOPS=1 tách bucket theo XFF và có trần toàn 
   const globalGateway = await startGateway({
     TRANSLATE_RATE_LIMIT_MAX: '10',
     TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '2',
+    TRANSLATE_ACCESS_TOKEN: token,
     TRUST_PROXY_HOPS: '1'
   });
   try {
-    assert.equal((await jsonPost(globalGateway.port, samplePayload, { 'X-Forwarded-For': '192.0.2.1' })).status, 200);
-    assert.equal((await jsonPost(globalGateway.port, samplePayload, { 'X-Forwarded-For': '192.0.2.2' })).status, 200);
-    const limited = await jsonPost(globalGateway.port, samplePayload, { 'X-Forwarded-For': '192.0.2.3' });
+    assert.equal((await jsonPost(globalGateway.port, samplePayload, proxyHeaders('192.0.2.1'))).status, 200);
+    assert.equal((await jsonPost(globalGateway.port, samplePayload, proxyHeaders('192.0.2.2'))).status, 200);
+    const limited = await jsonPost(globalGateway.port, samplePayload, proxyHeaders('192.0.2.3'));
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers['retry-after']) >= 1);
   } finally {

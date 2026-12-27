@@ -12,14 +12,14 @@ inline Failure upgradeFailure(int status) {
 }
 
 struct Funnel {
-  unsigned attempts = 0, tls = 0, upgraded = 0, ready = 0, stable = 0;
+  unsigned attempts = 0, tls = 0, upgraded = 0, hello = 0, ready = 0, stable = 0;
   unsigned fatal = 0, retryable = 0, dead = 0, rejected = 0;
 };
 
 class Link {
  public:
   bool idle() const { return state_ == State::Idle; }
-  bool connected() const { return state_ == State::Open || ready(); }
+  bool connected() const { return state_ == State::Open || state_ == State::Hello || ready(); }
   bool ready() const { return state_ == State::Ready; }
   bool begin() {
     if (!idle()) return false;
@@ -29,7 +29,8 @@ class Link {
   }
   bool tlsVerified() { return advance(State::Connecting, State::Tls, counts.tls); }
   bool upgraded() { return advance(State::Tls, State::Open, counts.upgraded); }
-  bool acknowledge() { return advance(State::Open, State::Ready, counts.ready); }
+  bool sendHello() { return advance(State::Open, State::Hello, counts.hello); }
+  bool acknowledge() { return advance(State::Hello, State::Ready, counts.ready); }
   void fail(Failure failure) {
     if (state_ == State::Blocked) return;
     if (failure == Failure::Fatal) {
@@ -43,7 +44,7 @@ class Link {
   Funnel counts;
 
  private:
-  enum class State { Idle, Connecting, Tls, Open, Ready, Blocked };
+  enum class State { Idle, Connecting, Tls, Open, Hello, Ready, Blocked };
   State state_ = State::Idle;
   bool advance(State from, State to, unsigned& count) {
     if (state_ != from) {

@@ -1029,6 +1029,9 @@ test('production requires TLS from a configured proxy and distinct ID-bound cred
   const shared = token();
   for (const env of [{ DEVICE_TOKENS: '*:' + shared },
     { DEVICE_TOKENS: 'board:' + shared, TRANSLATE_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared, PROVISION_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared, JOURNAL_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared + ',board:' + token() },
     { DEVICE_TOKENS: 'board:' + shared + ',other:' + shared }]) {
     const bad = await service(t, { env });
     assert.equal((await bad.connect({ Authorization: 'Bearer ' + shared })).status, 503);

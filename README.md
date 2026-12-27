@@ -21,7 +21,7 @@ Dùng `npm start` để chạy `server/gateway.js`. Xem [firmware/README.md](fir
 ### Kết nối thiết bị
 
 - Bên ngoài dùng `wss://mrbit-iot.onrender.com/ws/audio`. Render hoặc reverse proxy kết thúc TLS, chuyển HTTP/1.1 Upgrade tới cổng Node nội bộ. Không công khai cổng WS thuần. Với proxy riêng, chuyển nguyên header Upgrade, Connection, Device-Id và Authorization. Cấu hình `TRUST_PROXY_HOPS` đúng số proxy tin cậy.
-- Gán từng thiết bị một token ngẫu nhiên độc lập qua `DEVICE_TOKENS`, định dạng `id1:token1,id2:token2`. ID dài 1–96 ký tự ASCII gồm chữ, số, dấu chấm, gạch ngang hoặc gạch dưới. Không dùng dấu phẩy hoặc khoảng trắng trong token. Với một bo có thể đặt `DEVICE_ID` và `DEVICE_TOKEN`. Chế độ cũ chỉ có `DEVICE_TOKEN` hoặc ID `*` cho phép người giữ token tự chọn ID, chỉ dùng trong một miền tin cậy.
+- Gán từng thiết bị một token ngẫu nhiên độc lập qua `DEVICE_TOKENS`, định dạng `id1:token1,id2:token2`. ID dài 1–96 ký tự ASCII gồm chữ, số, dấu chấm, gạch ngang hoặc gạch dưới. Không dùng dấu phẩy hoặc khoảng trắng trong token. Với một bo có thể đặt `DEVICE_ID` và `DEVICE_TOKEN`. Token dài 8–256 ký tự ASCII hiển thị. Gateway từ chối ID `*`, thiếu ID, token trùng giữa các bo hoặc dùng chung khóa API hay token quản trị, dịch, cấp cấu hình. Proxy phải ghi đè `X-Forwarded-Proto` thành `https` cho kết nối TLS.
 - Handshake phải có `Device-Id` và `Authorization: Bearer <device-token>`. Không dùng query string. Thiếu cấu hình trả 503 ở mọi môi trường, sai thông tin trả 401. Client phần cứng không gửi Origin. Nếu có Origin, giá trị phải khớp chính xác `WS_ALLOWED_ORIGIN`.
 - Trước Upgrade áp hạn mức theo IP, tối đa 16 kết nối đồng thời mặc định. Vượt mức trả HTTP 429 kèm Retry-After. Sau 101, hạn mức điều khiển theo ID trả JSON `error` với `status:429`. Khung PCM hợp lệ không tính như lệnh điều khiển. Mỗi lượt đã thu còn dùng hạn mức dịch v5 theo IP và toàn cục. Dùng ping/pong để duy trì phiên rỗi.
 - `GET /languages` trả 5 mã cùng locale. `GET /healthz` giữ các trường v5 và bổ sung `wsPath`, `languages`, `deviceAuthConfigured`, `asrConfigured`, `ttsConfigured`, `journalAuthConfigured`, `journalStorage`, `journalStorageError`, `journalMax`, `nnShadowConfigured`, `llmConfigured`. Đây là trạng thái cấu hình và lỗi lưu trữ quan sát được. Không có lệnh gọi cloud nào trong health check.
@@ -418,7 +418,7 @@ Adapter gọi `POST <base_url>/chat/completions` với `model`, `messages`, `tem
 
 ## Xác thực, rate limit, proxy
 
-- `TRANSLATE_ACCESS_TOKEN`: nếu đặt, mọi `POST /translate` (và `POST /api/device/detect`) cần `Authorization: Bearer <token>`; so sánh timing-safe qua SHA-256. Không nhúng token vào trang web công khai; ô token trong panel "Thiết bị & WiFi/SIM" chỉ giữ trong bộ nhớ tab, không lưu localStorage.
+- `TRANSLATE_ACCESS_TOKEN` bắt buộc trên production và Render. Chỉ cho phép thiếu token khi phát triển trên loopback trực tiếp. Khi đã đặt, mọi `POST /translate` (và `POST /api/device/detect`) cần `Authorization: Bearer <token>`; so sánh timing-safe qua SHA-256. Không nhúng token vào trang web công khai; ô token trong panel "Thiết bị & WiFi/SIM" chỉ giữ trong bộ nhớ tab, không lưu localStorage.
 - `PROVISION_ACCESS_TOKEN`: token riêng cho `/api/provision/claim` và `/api/provision/profile` (chấp nhận song song `TRANSLATE_ACCESS_TOKEN`). Chưa đặt cả hai → các endpoint này trả `401 auth_not_configured` và không bao giờ trả bí mật nạp. Response chứa bí mật luôn có `Cache-Control: no-store`.
 - `TRUST_PROXY_HOPS`: mặc định `0` (bỏ qua `X-Forwarded-For`). Đặt `1` khi sau đúng một lớp proxy tin cậy (Render/nginx) để lấy IP client từ XFF; không tin XFF khi chạy trực tiếp.
 - `TRANSLATE_RATE_LIMIT_WINDOW_MS` (60000), `TRANSLATE_RATE_LIMIT_MAX` (30/IP/cửa sổ), `TRANSLATE_RATE_LIMIT_GLOBAL_MAX` (300 toàn cục/cửa sổ), `TRANSLATE_RATE_LIMIT_MAX_KEYS` (10000). Limiter là cửa sổ trượt trong bộ nhớ tiến trình, chạy trước xác thực để hạn chế dò token; khi scale nhiều instance cần chuyển sang store dùng chung (Redis).
@@ -461,7 +461,7 @@ export TRANSLATE_PROVIDER=river
 export RIVER_API_BASE_URL=https://api.river.ai/v1
 export RIVER_API_KEY='<key trong Vault/env, không commit>'
 export RIVER_MODEL='<model id River của bạn>'
-export TRANSLATE_ACCESS_TOKEN='<token tùy chọn>'
+export TRANSLATE_ACCESS_TOKEN='<token riêng cho API dịch>'
 export TRUST_PROXY_HOPS=1   # khi chạy sau một proxy tin cậy
 ```
 

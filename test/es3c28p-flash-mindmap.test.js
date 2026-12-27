@@ -234,6 +234,10 @@ test('HTTP routes: /flash, /mindmap-es3c28p, /api/firmware/es3c28p, /firmware/es
     const manifestRes = await httpGetBuffer(gw.port, '/firmware/es3c28p/manifest.json');
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.json.builds[0].chipFamily, 'ESP32-S3');
+    assert.equal(sha256Hex(manifestRes.buffer), apiFw.json.manifestSha256);
+    assert.equal(manifestRes.headers['x-content-sha256'], apiFw.json.manifestSha256);
+    const legacy = await httpGetBuffer(gw.port, '/es3c28p/manifest.json');
+    assert.deepEqual(legacy.buffer, manifestRes.buffer);
 
     for (const part of manifestRes.json.builds[0].parts) {
       const binRes = await httpGetBuffer(gw.port, `/firmware/es3c28p/${part.path}`);
@@ -831,4 +835,30 @@ test('UI /mindmap-es3c28p: 5 nhánh tương tác lọc, tìm kiếm, đóng/mở
   checks[2].checked = true;
   checks[0].handler();
   assert.equal(progressEl.textContent, 'Tiến độ phiên: 2/5 mục');
+});
+
+
+test('only one published ES3C28P package and manifest digest covers metadata', t => {
+  assert.equal(fs.existsSync(path.resolve(FIRMWARE_DIR, '../../es3c28p/firmware.bin')), false);
+  const dir = copyFirmwareDirToTemp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file));
+  manifest.version = 'tampered';
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  assert.equal(verifyFirmwarePackage(dir).code, 'manifest_checksum_mismatch');
+  manifest.otaVersion++;
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  assert.equal(verifyFirmwarePackage(dir).code, 'build_guard');
+});
+
+test('repack refuses unguarded apps and preserves the published package on rejection', t => {
+  const dir = copyFirmwareDirToTemp();
+  const out = copyFirmwareDirToTemp();
+  t.after(() => {
+    for (const tmp of [dir, out]) fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  fs.copyFileSync(path.join(dir, 'bootloader.bin'), path.join(dir, 'firmware.bin'));
+  assert.throws(() => packageEs3c28pFirmware({ buildDir: dir, outDir: out }), /guarded/);
+  assert.equal(verifyFirmwarePackage(out).ok, true);
 });

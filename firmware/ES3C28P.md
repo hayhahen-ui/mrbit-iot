@@ -83,17 +83,18 @@ xác nhận bằng đo mic/loa trên bo thật.
   Nút cứng GPIO14/21 dùng song song. Tắt bằng `-DMRBIT_TOUCH_PTT=0`.
   **TODO bo thật:** trục tọa độ có thể hoán đổi/đảo theo MADCTL.
 - **Mạng/bảo mật:** WSS mặc định `wss://mrbit-iot.onrender.com/ws/audio`,
-  TLS verify bằng CA pin (`GATEWAY_CA_PEM` trong `secrets.h` hoặc
-  LittleFS `/certs/gateway_ca.pem`), **không `setInsecure()`**, thiếu CA
-  thì không mở WSS. Không API key cloud trên thiết bị; chỉ device token
-  riêng từng máy.
-- **Provisioning NVS:** namespace `mrbit`, khóa `wifi_ssid`, `wifi_pass`,
-  `gw_url`, `device_id`, `device_token`; NVS thắng `secrets.h`. Nạp qua
-  serial vật lý (USB trực tiếp): gửi từng dòng
+  xác thực TLS bằng CA công khai trong firmware hoặc LittleFS
+  `/certs/gateway_ca.pem`. Thiếu CA thì phiên bị chặn. Ping mang nonce
+  sau 15 giây. Quá 30 giây từ lúc gửi mà chưa nhận đúng pong thì đóng
+  phiên. Lỗi 408, 425, 429 và 5xx được thử lại với jitter trong nửa trên
+  của cửa sổ backoff. Lỗi xác thực 401/403 chặn kết nối đến khi cấu hình
+  lại và khởi động lại.
+- **Provisioning NVS** qua USB, namespace `mrbit`. Gửi từng dòng
   `prov_set wifi_ssid=<SSID>`, `prov_set wifi_pass=<pass>`,
-  `prov_set device_token=<token>`, rồi `prov_reboot`. Log chỉ in độ dài,
-  không in giá trị. CA pin vẫn qua `secrets.h`/LittleFS như bản cũ
-  (TODO: provisioning CA qua serial khi có bo).
+  `prov_set device_id=<id>`, `prov_set device_token=<token>`, tùy chọn
+  `prov_set gw_url=<wss-url>`, rồi `prov_reboot`. Dùng token riêng cho
+  từng ID. Build từ chối `secrets.h`, `gateway_ca_local.h`, macro
+  chứa thông tin cấp riêng và cờ tắt TLS hoặc bật phát di động.
 
 ## Build
 
@@ -113,17 +114,52 @@ Từ trang chính chọn **Nạp firmware ES3C28P** (`/firmware`). Xem các bư�
 vận hành và kiểm tra tại `/guide`. Dùng cổng USB Serial/JTAG tích hợp
 (303a:1001). Xác nhận nhãn bo trước khi nạp vì nhiều mẫu dùng cùng chip.
 
-Để đóng gói lại từ thư mục gốc trên Ubuntu có PlatformIO Core 6.1.18 và
-`ca-certificates`, chạy `python3 firmware/package_web.py`. Kiểm tra và commit
-cả manifest và bốn tệp bin trong `web/es3c28p` khi cập nhật firmware.
-Script dựng env `es3c28p` trong thư mục tạm, bỏ qua hai header cấu hình
-cục bộ và ghim GTS Root R4 cho gateway. Kiểm tra lại CA khi chứng chỉ đổi.
+Từ thư mục gốc, chạy `pio run -d firmware -e es3c28p` rồi
+`npm run package:es3c28p`. Cả hai trang `/firmware` và `/flash` dùng
+`web/firmware/es3c28p`. Một gói gồm bootloader, bảng phân vùng,
+boot_app0 và một ảnh ứng dụng. `SHA256SUMS` bao gồm cả `manifest.json`.
+Đối chiếu `manifestSha256` của `/api/firmware/es3c28p` với bản phát hành.
 
 Bản web dùng USB CDC 115200, xác nhận `MRBIT WEB?` rồi nhận JSON như
-`provision.py`. Cả hồ sơ được ghi một lần vào NVS `mrbit-web/profile`.
-Sau khi chuyển từ bản thủ công, nhập lại cấu hình. Nạp lại bản web giữ
-phân vùng NVS. Cần bảo vệ bo và bản sao flash vì NVS mặc định chưa mã hóa.
-Các lệnh `prov_set` và cấu hình CA thủ công áp dụng cho bản tự build bên dưới.
+`provision.py`. Firmware đọc lại từng trường trong NVS `mrbit` trước khi
+trả `MRBIT SAVED`. Với bo dùng hồ sơ `mrbit-web/profile` cũ, nhập lại
+cấu hình qua USB. NVS mặc định chưa mã hóa.
+
+## OTA trên ES3C28P
+
+1. Qua USB tin cậy, đăng ký một lần bằng `ota_key <hex>`. Dùng khóa
+   công khai P-256 SEC1 không nén, 65 byte bắt đầu bằng 04. Khóa ký
+   riêng nằm ngoài hệ thống build và thiết bị.
+2. Tăng `MRBIT_RELEASE_NUMBER` cho mỗi ứng dụng phát hành. Sau khi đóng gói,
+   lấy `otaVersion`, `size` và `sha256` của ảnh app. Ký ECDSA P-256/SHA-256
+   trên chuỗi ASCII `MRBIT ES3C28P <otaVersion> <size> <sha256>`,
+   một dấu cách giữa các trường, số thập phân, không xuống dòng.
+3. Khi bo ở Idle, WiFi và đồng hồ đã sẵn sàng, gửi qua USB
+   `ota_install <otaVersion> <size> <sha256> <signature>`. Các trường
+   hex viết thường. Chữ ký 64 byte dạng r nối s (IEEE P1363).
+   Bo tải `https://mrbit-iot.onrender.com/firmware/es3c28p/firmware.bin`,
+   từ chối chuyển hướng, kiểm tra kích thước và đọc lại phân vùng phụ để
+   so SHA-256 và phiên bản. Chỉ chuyển boot sau khi ghi mốc NVS và đọc
+   lại đúng giá trị. Nếu mất điện sau khi giữ mốc, dùng phiên bản cao hơn.
+   Mốc bảo vệ đường OTA trong phạm vi NVS còn nguyên. Xóa flash qua USB
+   sẽ xóa cả khóa đã đăng ký và mốc.
+
+## Thang bằng chứng pilot
+
+Chạy `node tools/pilot-evidence.js report.json` với báo cáo một lần thử,
+lưu kèm log đã che dữ liệu riêng. Công cụ kiểm tra các trường khai báo
+theo thứ tự, trả mã thoát 1 khi dưới E4. Mỗi mức cần đủ mức trước.
+
+| Mức | Bằng chứng trong báo cáo JSON |
+| --- | --- |
+| E0 | Thiếu bằng chứng, gói không hợp lệ hoặc sai `manifestSha256`. |
+| E1 | `manifestSha256` khớp gói. Cả `node`, `cpp`, `c`, `unity` có `passed` bằng `total` dương. |
+| E2 | `board.readbackSha256` khớp ảnh app, `board.bootVersion` đúng `otaVersion`, `board.audioLoopback` là true. |
+| E3 | Trong `wss`, bộ đếm `attempts, tls, upgraded, hello, ready, stable` dương, không tăng dần theo từng bước. `deadLinkRecovered`, `invalidTokenRejected` đều là true. |
+| E4 | Trong `ota`, `installedVersion` và `floorReadback` đúng phiên bản gói sau nâng cấp, `badSignatureRejected`, `downgradeRejected`, `powerLossSafe` đều là true. `voiceTurns` có `passed` bằng `total` dương. |
+
+Dùng WiFi cho thử nghiệm trên bo. Người kiểm thử đối chiếu báo cáo
+với log USB, kết quả đọc flash và các lượt thoại trước khi duyệt pilot.
 
 ## Nạp qua USB-C (khi có bo)
 
@@ -142,7 +178,7 @@ Các lệnh `prov_set` và cấu hình CA thủ công áp dụng cho bản tự 
 ```
 [boot] board=ES3C28P mic=ES8311
 [audio] ES8311 ready 16kHz MCLK 4.096MHz
-[boot] secrets.h chua cau hinh (CHANGE_ME)        <- nếu chưa provisioning
+[boot] NVS chua cau hinh        <- nếu chưa provisioning
 [boot] thieu CA pin gateway (...)                  <- nếu chưa nạp CA
 [ws] hello ok session=...
 [turn] start id=t1 dir=vi_to_foreign
@@ -177,7 +213,7 @@ Nếu thấy `[es8311] chip ID .. != 83 11`: kiểm nguồn bo, địa chỉ I2C
 - [ ] Pin: BAT_ADC GPIO9 đọc đúng điện áp, sạc LiPo, dòng tiêu thụ
       (màn + loa + sạc có thể vượt 500mA USB).
 - [ ] Watchdog: treo thử → reset → boot im lặng, không tự phát.
-- [ ] OTA/rollback: chưa làm trong profile này.
+- [ ] OTA trên bo, ngắt nguồn và chống hạ cấp theo E4.
 
 ## Điểm chưa xác nhận vì chưa có bo
 

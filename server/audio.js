@@ -13,7 +13,7 @@ const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,96}$/.test(id
 const validToken = tok =>
   typeof tok === 'string' &&
   !/[\r\n\t\0-\x1F\x7F]/.test(tok) &&
-  tok.trim() !== 'CHANGE_ME' &&
+  !tok.includes(',') && tok.trim() !== 'CHANGE_ME' &&
   /^[\x21-\x7E]{8,256}$/.test(tok.trim());
 const textOK = text => typeof text === 'string' && text.trim() && text.length <= 2000;
 
@@ -36,13 +36,15 @@ function deviceTokens(env, injected) {
         if (i > 0) {
           const id = pair.slice(0, i).trim();
           const rawTok = pair.slice(i + 1);
-          if (validToken(rawTok)) tokens.set(id, rawTok.trim());
-        }
+          if (tokens.has(id) || !validToken(rawTok)) return new Map();
+          tokens.set(id, rawTok.trim());
+        } else if (pair.trim()) return new Map();
       }
     }
   } else if (raw) {
     for (const [k, v] of raw instanceof Map ? raw : Object.entries(raw)) {
-      if (validToken(v)) tokens.set(k, v.trim());
+      if (!validToken(v)) return new Map();
+      tokens.set(k, v.trim());
     }
   }
   if (!injected && !raw && validToken(env.DEVICE_TOKEN)) {
@@ -720,10 +722,10 @@ function createDeviceGateway(options) {
       socket.on('error', () => socket.destroy());
       socket.setTimeout(5000, () => socket.destroy());
       if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
-      const hops = Number(env.TRUST_PROXY_HOPS);
+      const hops = Number(env.TRUST_PROXY_HOPS ?? 0);
       const trustedTls = Number.isSafeInteger(hops) && hops > 0 &&
         req.headers['x-forwarded-proto'] === 'https';
-      const localDev = !hops && env.NODE_ENV !== 'production' && !env.RENDER &&
+      const localDev = hops === 0 && env.NODE_ENV !== 'production' && !env.RENDER &&
         ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress);
       if (!socket.encrypted && !trustedTls && !localDev) return reject(socket, 403, 'wss_required');
       if (req.url !== WS_PATH) return reject(socket, 404, 'not_found');

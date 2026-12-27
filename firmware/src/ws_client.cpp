@@ -139,8 +139,14 @@ bool WssClient::sendFrame_(uint8_t op, const uint8_t* p, size_t n) {
   return true;
 }
 
+bool WssClient::sendHello(proto::VoiceTurn& turn) {
+  if (!link_.sendHello()) return false;
+  const auto hello = turn.hello(cfg::kTargetLang);
+  return sendFrame_(wsframe::kText, reinterpret_cast<const uint8_t*>(hello.data()), hello.size());
+}
+
 bool WssClient::sendText(const char* data, size_t len) {
-  if (!data || len == 0 || len > wsframe::kMaxTextPayload) return false;
+  if (!ready() || !data || len == 0 || len > wsframe::kMaxTextPayload) return false;
   return sendFrame_(wsframe::kText, reinterpret_cast<const uint8_t*>(data), len);
 }
 
@@ -153,8 +159,8 @@ bool WssClient::popText(std::string& out) { return textQ_.pop(out); }
 
 void WssClient::logFunnel_() const {
   const auto& c = link_.counts;
-  Serial.printf("[wss] attempts=%u tls=%u upgraded=%u ready=%u stable=%u fatal=%u retryable=%u dead=%u rejected=%u\n",
-                c.attempts, c.tls, c.upgraded, c.ready, c.stable, c.fatal, c.retryable, c.dead, c.rejected);
+  Serial.printf("[wss] attempts=%u tls=%u upgraded=%u hello=%u ready=%u stable=%u fatal=%u retryable=%u dead=%u rejected=%u\n",
+                c.attempts, c.tls, c.upgraded, c.hello, c.ready, c.stable, c.fatal, c.retryable, c.dead, c.rejected);
 }
 
 size_t WssClient::popBinary(uint8_t* dst, size_t cap) { return binPop_(dst, cap); }
@@ -240,7 +246,7 @@ bool WssClient::openConnection_(unsigned long now) {
     return false;
   }
   const std::string expectedAccept = wsframe::acceptKey(key);
-  bool acceptOk = false;
+  bool acceptOk = false, upgradeOk = false, connectionOk = false;
   int pos = lineEnd + 2;
   while (pos > 0 && pos < static_cast<int>(resp.length())) {
     int next = resp.indexOf("\r\n", pos);
@@ -250,6 +256,14 @@ bool WssClient::openConnection_(unsigned long now) {
     if (startsWithIgnoreCase(line, "sec-websocket-accept:")) {
       const String val = trimCopy(line.substring(21));
       acceptOk = (std::string(val.c_str()) == expectedAccept);
+    } else if (startsWithIgnoreCase(line, "upgrade:")) {
+      upgradeOk = trimCopy(line.substring(8)).equalsIgnoreCase("websocket");
+    } else if (startsWithIgnoreCase(line, "connection:")) {
+      String tokens = line.substring(11);
+      tokens.toLowerCase();
+      tokens.replace(" ", "");
+      tokens.replace("\t", "");
+      connectionOk = ("," + tokens + ",").indexOf(",upgrade,") >= 0;
     } else if (startsWithIgnoreCase(line, "set-cookie:")) {
       const int sp = line.indexOf("session=");
       if (sp >= 0) {
@@ -261,9 +275,9 @@ bool WssClient::openConnection_(unsigned long now) {
       }
     }
   }
-  if (!acceptOk) {
+  if (!acceptOk || !upgradeOk || !connectionOk) {
     upgradeFailure_ = wsproto::Failure::Fatal;
-    Serial.println("[wss] handshake: Sec-WebSocket-Accept khong khop");
+    Serial.println("[wss] handshake: header upgrade khong hop le");
     tls_.stop();
     return false;
   }
@@ -331,7 +345,7 @@ void WssClient::readSocket_(unsigned long now) {
   while (budget > 0 && connected()) {
     if (parser_.error()) {
       Serial.printf("[wss] protocol error: %s\n", parser_.errorText());
-      closeNow("ws_protocol");
+      closeNow("ws_protocol", wsproto::Failure::Fatal);
       return;
     }
     if (parser_.headerReady()) {
@@ -370,7 +384,7 @@ void WssClient::readSocket_(unsigned long now) {
       if (got <= 0) break;
       const size_t used = parser_.feed(tmp, static_cast<size_t>(got));
       if (used != static_cast<size_t>(got)) {
-        closeNow("ws_header");
+        closeNow("ws_header", wsproto::Failure::Fatal);
         return;
       }
       budget -= got;
@@ -378,7 +392,7 @@ void WssClient::readSocket_(unsigned long now) {
         curOpcode_ = parser_.opcode();
         if (curOpcode_ == wsframe::kText) {
           if (parser_.payloadRemaining() > wsframe::kMaxTextPayload) {
-            closeNow("text_too_large");
+            closeNow("text_too_large", wsproto::Failure::Fatal);
             return;
           }
           textBuf_.clear();

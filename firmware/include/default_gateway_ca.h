@@ -4,7 +4,7 @@
 // GTS Root R4, Let's Encrypt ISRG Root X1) cho ban firmware ES3C28P dong goi san
 // nap qua Web Flasher (/flash). Day la chung chi goc cong khai X.509 (KHONG phai
 // secret), van bat buoc mbedTLS verify chuoi chung chi day du (cam setInsecure()).
-// Neu co GATEWAY_CA_PEM (secrets.h / gateway_ca_local.h) hoac LittleFS
+// Neu co LittleFS
 // /certs/gateway_ca.pem thi cac nguon ghim rieng luon duoc uu tien truoc.
 namespace cfg {
 

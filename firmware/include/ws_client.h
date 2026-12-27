@@ -3,6 +3,7 @@
 #include <NetworkClientSecure.h>
 #include <string>
 #include "config.h"
+#include "protocol.h"
 #include "ws_frame.h"
 #include "heartbeat.h"
 #include "link_policy.h"
@@ -27,6 +28,7 @@ class WssClient {
     return true;
   }
   unsigned long currentBackoffMs() const { return backoff_.currentMs; }
+  bool sendHello(proto::VoiceTurn& turn);
   bool sendText(const char* data, size_t len);
   bool sendBinaryChunk(const uint8_t* data, size_t len);
   bool popText(std::string& out);
