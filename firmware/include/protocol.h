@@ -93,6 +93,7 @@ class VoiceTurn {
   std::string start(bool reverse, const char* partner);
   std::string stop(unsigned frames);
   std::string abort();
+  const std::string& turnId() const { return id; }
   Event receive(const std::string& json);
   unsigned maxFrames = 0;
   unsigned deadlineMs = 0;

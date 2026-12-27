@@ -353,19 +353,18 @@
       border: none;
       cursor: pointer;
     }
-    .bubble-replay { display: flex; flex-wrap: wrap; margin-top: 10px; }
     .chip.replay { padding: 8px 12px; font-size: .84rem; background: #263b55; border: 1px solid #587599; }
     .chip.replay:focus { outline: 2px solid #a5f3d0; outline-offset: 2px; }
     .chip.flip { background: #0f766e; }
     .chip:hover { background: #475569; }
     /* Margins also space wrapping flex rows on Safari versions without flex gap. */
-    .fallback-row, .download-row, .conv-controls, .bubble-actions, .bubble-meta, .bubble-replay {
+    .fallback-row, .download-row, .conv-controls, .bubble-actions, .bubble-meta {
       margin-left: -4px;
       margin-right: -4px;
       margin-bottom: -8px;
     }
     .fallback-row > *, .download-row > *, .conv-controls > *,
-    .bubble-actions > *, .bubble-meta > *, .bubble-replay > * {
+    .bubble-actions > *, .bubble-meta > * {
       margin: 0 4px 8px;
       max-width: calc(100% - 8px);
     }
@@ -599,7 +598,8 @@
             utter.lang = meta.speechLang;
             const voice = findVoice(meta.speechLang);
             if (voice) utter.voice = voice;
-            utter.onend = next;
+            const current = index;
+            utter.onend = function () { if (index === current) next(); };
             window.speechSynthesis.speak(utter);
           } catch (_) {
             // Bỏ qua nếu trình duyệt chặn phát âm thanh
@@ -608,50 +608,84 @@
         next();
       }
 
+      let quickRequestId = 0;
+      let quickRequest = null;
+      function resetQuick() {
+        quickRequestId++;
+        quickRequest?.controller?.abort();
+        quickRequest = null;
+        if (replay.button === btnReplayTranslation) stopReplay();
+        if (latestQuick && !conv.speaking && !conv.replaying) cancelSpeech();
+        latestQuick = null;
+        translationEl.textContent = '';
+        metaEl.textContent = '';
+        if (btnReplayTranslation) btnReplayTranslation.disabled = true;
+        if (activeSession) {
+          const previous = recognition;
+          cleanupPTT();
+          try { previous.abort(); } catch (_) {}
+        }
+        setStatus('', '');
+      }
+
+      function validTranslation(data, clean, source, target) {
+        if (data.matched !== true || data.source !== source || data.target !== target ||
+            typeof data.provider !== 'string' || !data.provider.trim() || data.provider === 'none' ||
+            typeof data.translatedText !== 'string' || !data.translatedText.trim()) return false;
+        const same = data.translatedText.trim().normalize() === clean.normalize();
+        if (source === target) return same && data.provider === 'identity';
+        return !same && data.provider !== 'identity';
+      }
+
       async function requestTranslation(text, source, target) {
+        resetQuick();
+        const requestId = quickRequestId;
         const clean = (text || '').trim();
         if (!clean) {
           setStatus('Chưa có nội dung để dịch.', 'warn');
           return;
         }
+        stopConversation(false);
         transcriptEl.textContent = clean;
         setStatus('Đang dịch...', '');
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        quickRequest = { controller };
 
         try {
           const res = await fetch('/translate', {
             method: 'POST',
             headers: authHeaders({ 'Content-Type': 'application/json' }),
+            signal: controller?.signal,
             body: JSON.stringify({ text: clean, source: source, target: target })
           });
           const data = await res.json();
+          if (requestId !== quickRequestId) return;
           if (!res.ok) {
             setStatus('Lỗi: ' + (data.error || res.status), 'err');
             return;
           }
-          const translated = data.translatedText || clean;
+          if (!validTranslation(data, clean, source, target)) {
+            setStatus('Chưa có bản dịch phù hợp.', 'warn');
+            return;
+          }
+          const translated = data.translatedText.trim();
           translationEl.textContent = translated;
           latestQuick = { text: translated, lang: target };
           if (btnReplayTranslation) {
             btnReplayTranslation.disabled = !translated;
             updateReplayButton(btnReplayTranslation, 'trans', replay.button === btnReplayTranslation, null);
           }
-          let note;
-          if (data.provider === 'identity') {
-            note = 'Cùng ngôn ngữ (' + data.source + ') — trả nguyên văn, không gọi dịch';
-          } else if (data.matched) {
-            note = 'Nguồn: ' + data.provider + (data.fallback ? ' (dự phòng)' : '') +
-              ' | ' + data.source + ' → ' + data.target;
-          } else {
-            note = 'Chưa khớp từ điển / cloud tắt — giữ nguyên văn bản gốc (' +
-              data.source + ' → ' + data.target + ')';
-          }
-          metaEl.textContent = note;
+          metaEl.textContent = 'Nguồn: ' + data.provider + (data.fallback ? ' (dự phòng)' : '') +
+            ' | ' + data.source + ' → ' + data.target;
           setStatus('Hoàn tất.', 'ok');
-          if (data.matched && !conv.active && !conv.speaking && !conv.busy && !conv.replaying) {
+          if (source !== target && !conv.active && !conv.speaking && !conv.busy && !conv.replaying) {
             speakText(translated, target);
           }
         } catch (err) {
+          if (requestId !== quickRequestId) return;
           setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
+        } finally {
+          if (requestId === quickRequestId) quickRequest = null;
         }
       }
 
@@ -661,7 +695,9 @@
           return;
         }
         if (activeSession) return;
-        if (conv.active || conv.busy || conv.speaking || conv.replaying) stopConversation();
+        resetQuick();
+        const requestId = quickRequestId;
+        stopConversation(false);
 
         const source = sourceEl.value;
         const target = targetEl.value;
@@ -678,22 +714,26 @@
           setStatus('Đang nghe (' + lang + ')... Hãy nói và giữ nút.', '');
 
           recognition.onresult = function (event) {
-            if (!activeSession) return;
-            let text = '';
+            if (!activeSession || requestId !== quickRequestId) return;
+            let text = '', committed = '';
             for (let i = 0; i < event.results.length; i++) {
-              text += event.results[i][0].transcript;
+              const item = event.results[i];
+              const part = item[0]?.transcript || '';
+              text += part;
+              if (item.isFinal) committed += part;
             }
-            activeSession.finalText = text.trim();
-            transcriptEl.textContent = activeSession.finalText || '...';
+            activeSession.finalText = committed.trim();
+            transcriptEl.textContent = text.trim() || '...';
           };
 
           recognition.onerror = function (event) {
+            if (!activeSession || requestId !== quickRequestId) return;
             setStatus('Lỗi nhận dạng giọng nói: ' + (event.error || 'không xác định'), 'err');
             cleanupPTT();
           };
 
           recognition.onend = function () {
-            if (!activeSession) return;
+            if (!activeSession || requestId !== quickRequestId) return;
             const session = activeSession;
             cleanupPTT();
             if (session.finalText) {
@@ -734,13 +774,18 @@
       btnPtt.addEventListener('pointercancel', stopPTT);
 
       btnSwap.addEventListener('click', function () {
+        resetQuick();
         const prevSource = sourceEl.value;
         sourceEl.value = targetEl.value;
         targetEl.value = prevSource;
         updatePttLabel();
       });
 
-      sourceEl.addEventListener('change', updatePttLabel);
+      sourceEl.addEventListener('change', function () {
+        resetQuick();
+        updatePttLabel();
+      });
+      targetEl.addEventListener('change', resetQuick);
 
       function submitManual() {
         requestTranslation(manualInput.value, sourceEl.value, targetEl.value);
@@ -1027,7 +1072,17 @@
         provisionOutputEl.appendChild(simBox);
       }
 
+      // Detection and claim/profile share one status and one output area.
+      let provisionRequestId = 0;
+      function invalidateProvision() {
+        provisionRequestId++;
+        provisionOutputEl.textContent = '';
+        setProvisionStatus('', '');
+      }
+
       async function handleDetect() {
+        invalidateProvision();
+        const requestId = provisionRequestId;
         setProvisionStatus('Đang nhận diện thiết bị...', '');
         try {
           const res = await fetch('/api/device/detect', {
@@ -1036,6 +1091,7 @@
             body: JSON.stringify(collectDevicePayload())
           });
           const data = await readJsonSafe(res);
+          if (requestId !== provisionRequestId) return;
           if (res.status === 401) {
             setProvisionStatus('Cần token xác thực (PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN) để nhận diện. Nhập token rồi bấm "Nhận diện lại".', 'warn');
             return;
@@ -1050,11 +1106,14 @@
             ? 'WiFi: ' + data.provisioning.wifi.status + ', APN: ' + data.provisioning.sim.apn.status + ', eSIM: ' + data.provisioning.sim.esim.status + '.'
             : ''), 'ok');
         } catch (err) {
+          if (requestId !== provisionRequestId) return;
           setProvisionStatus('Không thể kết nối API nhận diện: ' + err.message, 'err');
         }
       }
 
       async function handleClaim() {
+        invalidateProvision();
+        const requestId = provisionRequestId;
         setProvisionStatus('Đang xin mã claim và tải gói nạp...', '');
         try {
           const claimRes = await fetch('/api/provision/claim', {
@@ -1063,6 +1122,7 @@
             body: JSON.stringify(collectDevicePayload())
           });
           const claimData = await readJsonSafe(claimRes);
+          if (requestId !== provisionRequestId) return;
           if (!claimRes.ok) {
             setProvisionStatus('Không cấp được claim: ' + (claimData.error || claimRes.status) + '. Không có bí mật nào được trả.', 'err');
             return;
@@ -1077,6 +1137,7 @@
             body: JSON.stringify({ claim: claimData.claimCode })
           });
           const profileData = await readJsonSafe(profileRes);
+          if (requestId !== provisionRequestId) return;
           if (!profileRes.ok) {
             setProvisionStatus('Claim không hợp lệ hoặc đã hết hạn: ' + (profileData.error || profileRes.status), 'err');
             return;
@@ -1084,6 +1145,7 @@
           renderProfileBundle(profileData);
           setProvisionStatus('Đã claim hợp lệ. Gói nạp sẵn sàng; làm theo hướng dẫn từng nền tảng bên dưới.', 'ok');
         } catch (err) {
+          if (requestId !== provisionRequestId) return;
           setProvisionStatus('Không thể kết nối API nạp: ' + err.message, 'err');
         }
       }
@@ -1120,6 +1182,7 @@
         recognition: null,
         sessionId: 0,
         request: null,
+        requestId: 0,
         resumeTimer: null,
         silenceTimer: null,
         playback: null,
@@ -1132,7 +1195,6 @@
 
       const replay = {
         session: 0,
-        bubble: null,
         button: null,
         kind: null,
         labels: null,
@@ -1168,6 +1230,7 @@
       }
 
       function abortTurn() {
+        conv.requestId++;
         if (conv.request && typeof conv.request.abort === 'function') conv.request.abort();
         conv.request = null;
         conv.busy = false;
@@ -1279,15 +1342,12 @@
           }
           utter.lang = meta.speechLang;
           if (voice) utter.voice = voice;
+          const current = playback.index;
           utter.onend = function () {
-            if (generation !== speechGeneration || playback.done) return;
-            next();
+            if (current === playback.index) next();
           };
-          utter.onerror = function (event) {
-            if (generation !== speechGeneration || playback.done) return;
-            const errName = event && event.error ? String(event.error) : '';
-            if (errName === 'canceled' || errName === 'interrupted') return;
-            settle(true);
+          utter.onerror = function () {
+            if (current === playback.index && generation === speechGeneration) settle(true);
           };
           try {
             window.speechSynthesis.speak(utter);
@@ -1302,20 +1362,17 @@
 
       function stopReplay(options) {
         const restore = !options || options.restore !== false;
-        const wasBubble = replay.bubble;
         const wasButton = replay.button;
         const wasKind = replay.kind;
         const wasLabels = replay.labels;
         const wasReplaying = conv.replaying;
         replay.session += 1;
-        replay.bubble = null;
         replay.button = null;
         replay.kind = null;
         replay.labels = null;
         replay.chunks = [];
         replay.chunkIndex = 0;
         replay.playback = null;
-        if (wasBubble) wasBubble.classList.remove('playing');
         if (wasButton) updateReplayButton(wasButton, wasKind, false, wasLabels);
         if (!wasReplaying) return;
         cancelSpeech();
@@ -1340,7 +1397,7 @@
         }
       }
 
-      function startReplayText(text, langCode, buttonEl, kind, bubbleEl, labels) {
+      function startReplayText(text, langCode, buttonEl, kind, labels) {
         const clean = String(text || '').trim();
         if (!clean) {
           setConvStatus('Không có nội dung để phát lại.', 'warn');
@@ -1364,13 +1421,11 @@
         if (!wasReplaying) cancelSpeech();
         const session = replay.session + 1;
         replay.session = session;
-        replay.bubble = bubbleEl || null;
         replay.button = buttonEl || null;
         replay.kind = kind;
         replay.labels = labels || null;
         replay.chunks = splitForSpeech(clean);
         replay.chunkIndex = 0;
-        if (bubbleEl) bubbleEl.classList.add('playing');
         updateReplayButton(buttonEl, kind, true, replay.labels);
         const meta = LANGUAGES[langCode] || LANGUAGES.vi;
         const playback = startSpeechQueue(replay.chunks, langCode, function (error) {
@@ -1406,12 +1461,6 @@
           );
         }
         playback.start();
-      }
-
-      function startReplay(bubbleEl, buttonEl, kind) {
-        const text = kind === 'orig' ? bubbleEl.dataset.origText : bubbleEl.dataset.transText;
-        const langCode = kind === 'orig' ? bubbleEl.dataset.origLang : bubbleEl.dataset.transLang;
-        startReplayText(text, langCode, buttonEl, kind, bubbleEl, null);
       }
 
       function resetSilenceTimer() {
@@ -1476,10 +1525,9 @@
         rec.continuous = true;
         rec.maxAlternatives = 1;
         setConvStatus('Đang nghe (' + langCode + ') — phía ' + sideLabel + '... (nghe liên tục, bấm Xong để gửi)', '');
-        if (conv.accumulated) resetSilenceTimer();
 
         rec.onresult = function (event) {
-          if (session !== conv.sessionId || !conv.active) return;
+          if (session !== conv.sessionId || !conv.active || conv.recognition !== rec) return;
           let finalText = '';
           let interimText = '';
           for (let i = 0; i < event.results.length; i++) {
@@ -1505,13 +1553,15 @@
           conv.interimText = interimText;
           const display = (conv.accumulated + (interimText ? ' ' + interimText : '')).trim();
           if (display) {
+            // An idle auto mic can coexist with replay; new speech cannot.
+            if (convLatestEl.dataset.text) clearLatestConversation();
             convInterimEl.textContent = interimText ? 'Đang nghe: ' + display : 'Đã nghe: ' + display;
             resetSilenceTimer();
           }
         };
 
         rec.onerror = function (event) {
-          if (session !== conv.sessionId) return;
+          if (session !== conv.sessionId || conv.recognition !== rec) return;
           const errName = event && event.error ? event.error : 'unknown';
           if (errName === 'no-speech' || errName === 'aborted') return;
           if (errName === 'not-allowed' || errName === 'service-not-allowed') {
@@ -1527,11 +1577,10 @@
         };
 
         rec.onend = function () {
-          if (session !== conv.sessionId) return;
+          if (session !== conv.sessionId || conv.recognition !== rec) return;
           conv.listening = false;
           conv.recognition = null;
           if (!conv.active || conv.busy || conv.speaking || conv.replaying || conv.state === 'confirming') return;
-          if (conv.accumulated) resetSilenceTimer();
           scheduleResume(conv.retryDelay);
         };
 
@@ -1553,6 +1602,7 @@
           setConvStatus('Trình duyệt không hỗ trợ nhận dạng giọng nói; hãy dùng ô nhập văn bản dự phòng bên dưới.', 'warn');
           return;
         }
+        resetQuick();
         stopConversation(false);
         conv.active = true;
         conv.expectedLang = 'vi';
@@ -1565,8 +1615,19 @@
         startListening();
       }
 
+      function clearLatestConversation() {
+        if (!convLatestEl.dataset) convLatestEl.dataset = {};
+        delete convLatestEl.dataset.text;
+        delete convLatestEl.dataset.lang;
+        convLatestTransEl.textContent = '—';
+        convLatestTransEl.lang = '';
+        updateReplayButton(btnConvReplayLatest, 'trans', false, REPLAY_LATEST_LABELS);
+        if (btnConvReplayLatest) btnConvReplayLatest.disabled = true;
+      }
+
       function stopConversation(message) {
         stopReplay({ restore: false });
+        clearLatestConversation();
         conv.active = false;
         conv.forcedLang = null;
         abortTurn();
@@ -1587,7 +1648,9 @@
           return;
         }
         // Barge-in: dừng TTS/ASR hiện tại rồi nghe ngay phía được chọn.
+        resetQuick();
         stopReplay({ restore: false });
+        clearLatestConversation();
         abortCurrentRecognition();
         cancelSpeech();
         abortTurn();
@@ -1690,7 +1753,10 @@
         chip.className = 'chip' + (extraClass ? ' ' + extraClass : '');
         chip.textContent = text;
         if (title) chip.title = title;
-        chip.addEventListener('click', onClick);
+        const requestId = conv.requestId;
+        chip.addEventListener('click', function () {
+          if (conv.requestId === requestId && conv.state === 'confirming') onClick();
+        });
         parent.appendChild(chip);
         return chip;
       }
@@ -1702,22 +1768,19 @@
 
         const origTextValue = originalText || data.originalText || '';
         const transTextValue = data.translatedText || '';
-        if (!bubble.dataset) bubble.dataset = {};
-        bubble.dataset.origText = origTextValue;
-        bubble.dataset.transText = transTextValue;
-        bubble.dataset.origLang = data.detectedSource || data.source || 'vi';
-        bubble.dataset.transLang = data.target || 'en';
+        const origLang = data.detectedSource || data.source || 'vi';
+        const transLang = data.target || 'en';
 
         const orig = document.createElement('div');
         orig.className = 'bubble-orig';
         orig.textContent = origTextValue;
-        orig.lang = speechLangOf(bubble.dataset.origLang);
+        orig.lang = speechLangOf(origLang);
         bubble.appendChild(orig);
 
         const trans = document.createElement('div');
         trans.className = 'bubble-trans';
         trans.textContent = transTextValue;
-        trans.lang = speechLangOf(bubble.dataset.transLang);
+        trans.lang = speechLangOf(transLang);
         bubble.appendChild(trans);
 
         const metaRow = document.createElement('div');
@@ -1725,20 +1788,9 @@
         const speakerText = speaker === 'self' ? 'Tôi' : 'Đối phương';
         const confPct = Math.round((Number(data.confidence) || 0) * 100);
         const detected = data.detectedSource;
-        const flipHint = data.target;
-        appendMetaChip(
-          metaRow,
-          speakerText + ' | ' + langLabel(detected) + ' (' + confPct + '%)',
-          'Chạm để lật chiều dịch lại (nguồn: ' + langLabel(flipHint) + ')',
-          function () {
-            if (data.partnerLang !== partnerEl.value) {
-              setConvStatus('Chọn lại ' + langLabel(data.partnerLang) + ' để dịch lại câu này.', 'warn');
-              return;
-            }
-            handleConversationTurn(originalText || data.originalText, flipHint);
-          },
-          'flip'
-        );
+        const speakerLabel = document.createElement('span');
+        speakerLabel.textContent = speakerText + ' | ' + langLabel(detected) + ' (' + confPct + '%)';
+        metaRow.appendChild(speakerLabel);
         const route = document.createElement('span');
         route.textContent = langLabel(detected) + ' → ' + langLabel(data.target) +
           (data.confirmedBy === 'hint' ? ' (chọn tay)' : '') +
@@ -1747,41 +1799,14 @@
 
         bubble.appendChild(metaRow);
 
-        const actionsRow = document.createElement('div');
-        actionsRow.className = 'bubble-replay';
-        const btnOrig = document.createElement('button');
-        btnOrig.type = 'button';
-        btnOrig.className = 'replay-btn';
-        btnOrig.title = 'Nghe lại bản gốc (' + langLabel(bubble.dataset.origLang) + ')';
-        updateReplayButton(btnOrig, 'orig', false);
-        if (!origTextValue) btnOrig.disabled = true;
-        btnOrig.addEventListener('click', function () {
-          if (replay.button === btnOrig) stopReplay();
-          else startReplay(bubble, btnOrig, 'orig');
-        });
-        actionsRow.appendChild(btnOrig);
-
-        const btnTrans = document.createElement('button');
-        btnTrans.type = 'button';
-        btnTrans.className = 'replay-btn';
-        btnTrans.title = 'Nghe lại bản dịch (' + langLabel(bubble.dataset.transLang) + ')';
-        updateReplayButton(btnTrans, 'trans', false);
-        if (!transTextValue) btnTrans.disabled = true;
-        btnTrans.addEventListener('click', function () {
-          if (replay.button === btnTrans) stopReplay();
-          else startReplay(bubble, btnTrans, 'trans');
-        });
-        actionsRow.appendChild(btnTrans);
-        bubble.appendChild(actionsRow);
-
         convLogEl.appendChild(bubble);
         convLogEl.scrollTop = convLogEl.scrollHeight;
 
         if (!convLatestEl.dataset) convLatestEl.dataset = {};
         convLatestEl.dataset.text = transTextValue;
-        convLatestEl.dataset.lang = bubble.dataset.transLang;
+        convLatestEl.dataset.lang = transLang;
         convLatestTransEl.textContent = transTextValue || '—';
-        convLatestTransEl.lang = speechLangOf(bubble.dataset.transLang);
+        convLatestTransEl.lang = speechLangOf(transLang);
         if (btnConvReplayLatest) {
           btnConvReplayLatest.disabled = !transTextValue;
           updateReplayButton(
@@ -1828,7 +1853,9 @@
           setConvStatus('Chưa có nội dung để dịch.', 'warn');
           return;
         }
+        resetQuick();
         stopReplay({ restore: false });
+        clearLatestConversation();
         abortCurrentRecognition();
         cancelSpeech();
         abortTurn();
@@ -1836,6 +1863,7 @@
         conv.accumulated = '';
         conv.interimText = '';
         const request = typeof AbortController === 'function' ? new AbortController() : null;
+        const requestId = conv.requestId;
         conv.request = request;
         conv.busy = true;
         conv.state = 'translating';
@@ -1853,7 +1881,7 @@
             signal: request ? request.signal : undefined
           });
           const data = await readJsonSafe(res);
-          if (conv.request !== request || partnerEl.value !== payload.partnerLang) return;
+          if (conv.requestId !== requestId || partnerEl.value !== payload.partnerLang) return;
           conv.request = null;
           conv.busy = false;
           if (res.status === 422 && data.needsConfirmation) {
@@ -1874,8 +1902,7 @@
             stopConversation('Phản hồi sai cặp ngôn ngữ. Đã dừng hội thoại.');
             return;
           }
-          if (data.matched !== true || !data.translatedText || data.provider === 'none' ||
-              data.translatedText.trim().normalize('NFC') === clean.normalize('NFC')) {
+          if (!validTranslation(data, clean, from, to)) {
             stopConversation(false);
             convInterimEl.textContent = 'Đã nghe: ' + clean;
             setConvStatus('Chưa có bản dịch phù hợp. Kiểm tra cloud hoặc từ điển.', 'warn');
@@ -1884,7 +1911,7 @@
           addConversationBubble(data, clean);
           speakAndResume(data.translatedText, data.target, data.nextListenLang);
         } catch (err) {
-          if (request.signal.aborted) return;
+          if (conv.requestId !== requestId || request?.signal.aborted) return;
           stopConversation(false);
           setConvStatus('Không thể xử lý lượt dịch. Hãy thử lại.', 'err');
         }
@@ -1922,7 +1949,7 @@
           if (replay.button === btnReplayTranslation) {
             stopReplay();
           } else {
-            startReplayText(latestQuick.text, latestQuick.lang, btnReplayTranslation, 'trans', null, null);
+            startReplayText(latestQuick.text, latestQuick.lang, btnReplayTranslation, 'trans', null);
           }
         });
       }
@@ -1937,11 +1964,12 @@
           if (replay.button === btnConvReplayLatest) {
             stopReplay();
           } else {
-            startReplayText(latestText, latestLang, btnConvReplayLatest, 'trans', null, REPLAY_LATEST_LABELS);
+            startReplayText(latestText, latestLang, btnConvReplayLatest, 'trans', REPLAY_LATEST_LABELS);
           }
         });
       }
       btnConvClear.addEventListener('click', function () {
+        resetQuick();
         stopConversation(false);
         convLogEl.textContent = '';
         convManual.value = '';
@@ -1968,13 +1996,23 @@
         if (resume) startConversation();
       });
       document.addEventListener('visibilitychange', function () {
-        if (document.hidden) stopConversation();
+        if (document.hidden) {
+          resetQuick();
+          stopConversation();
+        }
       });
       updateConvMicButton();
 
       if (btnDetect) btnDetect.addEventListener('click', handleDetect);
       if (btnClaim) btnClaim.addEventListener('click', handleClaim);
-      if (provisionTokenEl) provisionTokenEl.addEventListener('change', handleDetect);
+      if (provisionTokenEl) {
+        provisionTokenEl.addEventListener('input', function () {
+          invalidateProvision();
+          resetQuick();
+          stopConversation(false);
+        });
+        provisionTokenEl.addEventListener('change', handleDetect);
+      }
       handleDetect();
     })();
   </script>

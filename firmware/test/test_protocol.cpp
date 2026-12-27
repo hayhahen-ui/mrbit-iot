@@ -181,6 +181,25 @@ int main() {
     CHECK(!turn.start(true, "ko").empty());
     CHECK(turn.receive(R"({"type":"error","turn_id":"2","code":"turn_timeout"})") == Event::Error);
     CHECK(turn.error == "turn_timeout");
+
+    // The gateway's capture window and post-stop deadline are independent.
+    auto limits = [&](const char* frames, const char* deadline) {
+      turn.hello("ko");
+      return turn.receive(std::string(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":)") +
+                          frames + R"(,"turn_timeout_ms":)" + deadline + R"(,"audio_params":)" + valid);
+    };
+    CHECK(limits("3000", "25000") == Event::Hello);
+    CHECK(turn.maxFrames == 3000 && turn.deadlineMs == 25000);
+    CHECK(!turn.start(false, "ko").empty());
+    CHECK(turn.stop(3001).empty());
+    CHECK(!turn.stop(3000).empty());
+    CHECK(limits("3000", "50") == Event::Hello);
+    CHECK(limits("3001", "29500") == Event::Error);
+    CHECK(limits("0", "25000") == Event::Error);
+    CHECK(limits("4294967297", "25000") == Event::Error);
+    CHECK(limits("3000", "0") == Event::Error);
+    CHECK(limits("3000", "30000") == Event::Error);
+    CHECK(turn.maxFrames == 0 && turn.error == "invalid_limits");
   }
 
   if (gFail) {

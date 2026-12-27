@@ -305,6 +305,9 @@ function createSpeech({
       keepAliveMs: Number(env.DEEPGRAM_KEEPALIVE_MS) || undefined,
       maxBufferedBytes: Number(env.DEEPGRAM_MAX_BUFFERED_BYTES) || undefined,
       reconnectBaseMs: Number(env.DEEPGRAM_RECONNECT_BASE_MS) || 25,
+      // The default keeps the journal through backoff. Batch handoff is
+      // optional and requires an actual fallback key.
+      batchOnGap: Boolean(keys.groqKey) && env.DEEPGRAM_BATCH_ON_GAP === '1',
       ...deepgramOptions,
       ...streamOpts,
       onSuccess: () => breaker.onSuccess(),
@@ -325,14 +328,14 @@ function createSpeech({
     const deadlineAt = options.deadlineAt;
 
     if (stream) {
-      const dgBudget = budgetLeft(deadlineAt);
+      const dgBudget = budgetLeft(options.asrDeadlineAt ?? deadlineAt);
       if (dgBudget <= 25) throw new Error('turn_timeout');
       // Reserve slice for Groq fallback if Groq is configured and budget is tight
-      let finishMs = keys.groqKey && Number.isFinite(deadlineAt) && dgBudget > 800
-        ? Math.max(200, Math.floor(dgBudget * 0.65))
+      let finishMs = keys.groqKey && Number.isFinite(deadlineAt) && dgBudget >= 100
+        ? Math.floor(dgBudget * 0.65)
         : dgBudget;
       const dgCap = Math.floor(Number(env.DEEPGRAM_TIMEOUT_MS) || 0);
-      if (dgCap > 0) finishMs = Math.min(finishMs, dgCap);
+      finishMs = Math.min(finishMs, dgCap > 0 ? dgCap : 2500);
       const transcript = await stream.finish(signal, finishMs);
       if (transcript) return transcript;
       if (!keys.groqKey) {

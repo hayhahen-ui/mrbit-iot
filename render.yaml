@@ -17,6 +17,8 @@ services:
         sync: false
       - key: TTS_PROVIDER
         value: edge
+      - key: DEVICE_TOKENS
+        sync: false
       - key: WS_TURN_TIMEOUT_MS
         value: "25000"
       - key: WS_DRAIN_TIMEOUT_MS
@@ -89,6 +91,8 @@ services:
         sync: false
       - key: ESIM_ACTIVATION_CODE
         sync: false
+      - key: WS_TRUST_TLS_PROXY
+        value: "1"
       - key: TRUST_PROXY_HOPS
         value: "1"
       - key: TRANSLATE_RATE_LIMIT_WINDOW_MS

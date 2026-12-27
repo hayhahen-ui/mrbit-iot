@@ -26,7 +26,7 @@ async function service(t, { env = {}, ...options } = {}) {
   const key = token();
   const file = path.join(dir, 'journal.jsonl');
   const config = {
-    env: { JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
+    env: { WS_ALLOW_LOOPBACK: '1', JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
     fetchImpl: async () => { throw new Error('unexpected network'); },
     ...options
   };
@@ -88,7 +88,7 @@ async function service(t, { env = {}, ...options } = {}) {
           if (first === 130) return payload;
           return { op: first & 15, payload };
         }
-        resolve({ status: res.statusCode, next, raw: b => socket.write(b),
+        resolve({ status: res.statusCode, next, raw: b => socket.write(b), disconnect: () => socket.destroy(),
           send: (...items) => socket.write(Buffer.concat(items.map(item => frame(item)))) });
       });
       req.end();
@@ -853,8 +853,8 @@ test('Firmware v6 requires IDs and rejects stale controls without ending the act
   }
   assert.equal((await ws.next()).type, 'stt');
   assert.equal((await ws.next()).state, 'skipped');
-  ws.send({ ...start, turn_id: 'a' }, { ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'b' });
-  assert.equal((await ws.next()).code, 'invalid_turn_id');
+  ws.send({ ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'a' }, { ...stop, turn_id: 'b' });
+  assert.equal((await ws.next()).code, 'stale_turn');
   assert.equal((await ws.next()).code, 'frame_count_mismatch');
   assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
 });
@@ -1013,4 +1013,468 @@ test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t =
   msg = await ws.next();
   while (msg.op === 9) msg = await ws.next();
   assert.equal(msg.code, 'session_turn_limit');
+});
+
+test('production requires TLS from a configured proxy and distinct ID-bound credentials', async t => {
+  const secure = { 'X-Forwarded-Proto': 'https' };
+  const prod = await service(t, { env: { NODE_ENV: 'production' } });
+  assert.equal((await prod.connect(secure)).status, 403);
+  const onlyHops = await service(t, { env: { NODE_ENV: 'production', TRUST_PROXY_HOPS: '1' } });
+  assert.equal((await onlyHops.connect(secure)).status, 403);
+  const proxy = await service(t, { env: {
+    NODE_ENV: 'production', TRUST_PROXY_HOPS: '1', WS_TRUST_TLS_PROXY: '1'
+  } });
+  assert.equal((await proxy.connect({ 'X-Forwarded-Proto': 'http, https' })).status, 403);
+  assert.equal((await proxy.connect()).status, 403);
+  assert.equal((await proxy.connect({ ...secure, 'X-Device-Id': 'different' })).status, 401);
+  const ws = await proxy.connect(secure);
+  assert.equal(ws.status, 101);
+  ws.raw(frame(Buffer.alloc(0), 8));
+  await ws.next();
+  const shared = token();
+  for (const env of [{ DEVICE_TOKENS: '*:' + shared },
+    { DEVICE_TOKENS: 'board:' + shared, TRANSLATE_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared, PROVISION_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared, JOURNAL_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared + ',board:' + token() },
+    { DEVICE_TOKENS: 'board:' + shared + ',other:' + shared }]) {
+    const bad = await service(t, { env });
+    assert.equal((await bad.connect({ Authorization: 'Bearer ' + shared })).status, 503);
+  }
+});
+
+test('WS rejects oversized 64-bit declaration without waiting for payload', async t => {
+  const s = await service(t, { env: { WS_MAX_FRAME_BYTES: '1000000000' } });
+  const ws = await s.connect();
+  ws.raw(Buffer.from([0x82, 0xff, 0, 0, 0, 0, 0, 1, 0, 1]));
+  const close = await ws.next();
+  assert.equal(close.op, 8);
+  assert.equal(close.payload.readUInt16BE(), 1009);
+});
+
+test('direct WS is opt-in on loopback and shared device credentials cannot authorize API calls', async t => {
+  const local = await service(t, { env: { WS_ALLOW_LOOPBACK: undefined } });
+  assert.equal((await local.connect()).status, 403);
+  const shared = token();
+  const s = await service(t, { env: {
+    DEVICE_TOKENS: 'board:' + shared,
+    TRANSLATE_ACCESS_TOKEN: shared, PROVISION_ACCESS_TOKEN: shared, JOURNAL_ACCESS_TOKEN: shared
+  } });
+  const headers = { Authorization: 'Bearer ' + shared };
+  assert.equal((await s.request('/translate', { text: 'hello', source: 'en', target: 'vi' }, headers)).status, 401);
+  assert.equal((await s.request('/api/provision/claim', {}, headers)).status, 401);
+  assert.equal((await s.connect(headers)).status, 503);
+  assert.equal((await s.request('/journal', null, headers)).status, 503);
+  const separate = token();
+  const mixed = await service(t, { env: {
+    DEVICE_TOKENS: 'board:' + shared, PROVISION_ACCESS_TOKEN: separate, TRANSLATE_ACCESS_TOKEN: shared
+  } });
+  assert.equal((await mixed.request('/api/device/detect', {}, headers)).status, 401);
+  assert.equal((await mixed.request('/api/device/detect', {}, { Authorization: 'Bearer ' + separate })).status, 200);
+});
+
+test('fragmented text cannot exceed 16 KiB even when the WS session allows 64 KiB', async t => {
+  const s = await service(t, { env: { WS_MAX_FRAME_BYTES: '65536' } });
+  const ws = await s.connect();
+  const exact = Buffer.from(JSON.stringify(hello).padEnd(16384));
+  ws.raw(frame(exact, 1));
+  assert.equal((await ws.next()).type, 'hello');
+  ws.raw(Buffer.concat([frame(exact, 1, false), frame(Buffer.from('p'), 9), Buffer.from([128, 129])]));
+  assert.equal((await ws.next()).op, 10);
+  assert.equal((await ws.next()).payload.readUInt16BE(), 1009);
+});
+
+test('no-PCM timeout releases the turn; silent PCM keeps a healthy stream alive', async t => {
+  const s = await service(t, { env: { WS_PCM_IDLE_MS: '90' }, asr: () => '' });
+  const ws = await open(s, { ...hello, version: 6 });
+  ws.send({ ...start, turn_id: 'idle' }, pcm);
+  const timeout = await ws.next();
+  assert.equal(timeout.code, 'pcm_idle_timeout');
+  assert.equal(timeout.turn_id, 'idle');
+  ws.send({ ...start, turn_id: 'healthy' });
+  for (let i = 0; i < 6; i++) {
+    ws.send(pcm); // valid PCM of zeros, not transport inactivity
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  ws.send({ ...stop, turn_id: 'healthy', frame_count: 6 });
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+});
+
+test('retransmitted control messages cannot process or bill an explicit turn twice', async t => {
+  let calls = 0;
+  const s = await service(t, { asr: () => { calls++; return 'xin chào'; } });
+  const ws = await open(s, { ...hello, version: 6 });
+  const begin = { ...start, turn_id: 'once' };
+  const end = { ...stop, turn_id: 'once', frame_count: 1 };
+  ws.send(begin, loud, end);
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).type, 'translation');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send(begin, end);
+  assert.equal((await ws.next()).code, 'duplicate_turn');
+  assert.equal((await ws.next()).code, 'stale_turn');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 20 / 60000);
+});
+
+test('v6 opt-in sends only canonical cumulative PCM receipts after 100 complete frames', async t => {
+  const s = await service(t, { asr: () => '' });
+  const ws = await open(s, { ...hello, version: 6, boot_id: 'a'.repeat(32), pcm_ack: 1 });
+  const block = Array.from({ length: 100 }, () => Buffer.alloc(640, 1));
+  ws.send({ ...start, turn_id: '1' }, ...block);
+  assert.deepEqual(await ws.next(), { type: 'pcm_ack', turn_id: '1', seq: 100, crc32: 317463044 });
+  ws.send(...block, { ...stop, turn_id: '1', frame_count: 200 });
+  assert.deepEqual(await ws.next(), { type: 'pcm_ack', turn_id: '1', seq: 200, crc32: 162868093 });
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+});
+
+test('v6 duplicate PCM is never submitted twice, including collisions and concurrent retries', async t => {
+  let calls = 0;
+  const s = await service(t, { asr: () => { ++calls; return ''; } });
+  const options = { ...hello, version: 6, boot_id: 'a'.repeat(32) };
+  const one = await open(s, options);
+  const two = await open(s, options);
+  const begin = { ...start, turn_id: '1' };
+  const end = { ...stop, turn_id: '1', frame_count: 1 };
+  one.send(begin, loud, { type: 'ping' });
+  assert.equal((await one.next()).type, 'pong');
+  two.send(begin, loud, end);
+  assert.equal((await two.next()).code, 'turn_in_progress');
+  one.send(end);
+  assert.equal((await one.next()).type, 'stt');
+  assert.equal((await one.next()).state, 'skipped');
+  const receipt = await one.next();
+  assert.equal(receipt.op, 9);
+  assert.equal(receipt.payload.length, 16);
+  one.raw(frame(receipt.payload, 10));
+  one.send({ type: 'ping' });
+  assert.equal((await one.next()).type, 'pong');
+  const three = await open(s, options);
+  three.send(begin, loud, end);
+  assert.equal((await three.next()).code, 'duplicate_turn');
+  two.send(begin, pcm, end);
+  assert.equal((await two.next()).code, 'turn_conflict');
+  two.send(begin, pcm, { ...end, frame_count: 2 });
+  assert.equal((await two.next()).code, 'frame_count_mismatch');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 20 / 60000);
+  const reboot = await open(s, { ...options, boot_id: 'b'.repeat(32) });
+  reboot.send(begin, loud, end);
+  assert.equal((await reboot.next()).type, 'stt');
+  assert.equal((await reboot.next()).state, 'skipped');
+  assert.equal(calls, 2);
+});
+
+test('duplicate v6 start and stop in one TCP write have only one terminal response', async t => {
+  let calls = 0;
+  const s = await service(t, { asr: () => { calls++; return ''; } });
+  const ws = await open(s, { ...hello, version: 6 });
+  const begin = { ...start, turn_id: 0, source: 'vi', target: 'ko',
+    audio_params: { format: 'pcm16', channels: 1, sample_rate: 16000, frame_duration: 20 } };
+  const end = { ...stop, turn_id: '0', frame_count: 1 };
+  ws.send(begin, begin, loud, end, end);
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send({ type: 'ping' });
+  assert.equal((await ws.next()).type, 'pong');
+  assert.equal(calls, 1);
+});
+
+test('silent Deepgram yields a complete WAV within the shorter ASR stage, one downstream turn', async t => {
+  const { Socket } = await deepgramServer(t);
+  let calls = 0;
+  const s = await service(t, {
+    env: { ...deepgramEnv, ASR_TIMEOUT_MS: 650, DEEPGRAM_TIMEOUT_MS: 2000 },
+    deepgramSocket: Socket,
+    fetchImpl: async (_, { body }) => {
+      calls++;
+      const wav = Buffer.from(await body.get('file').arrayBuffer());
+      assert.deepEqual(wav, pcm16ToWav(Buffer.concat([loud, pcm])));
+      return Response.json({ text: 'xin chào' });
+    }
+  });
+  const ws = await open(s);
+  ws.send(start, loud, pcm, stop);
+  assert.equal((await ws.next()).text, 'xin chào');
+  assert.equal((await ws.next()).type, 'translation');
+  assert.equal((await ws.next()).state, 'skipped');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
+});
+
+test('unconfirmed reply is sent once on a replacement socket; no second ASR, TTS or usage row', async t => {
+  let recognition = 0, synthesis = 0;
+  const s = await service(t, {
+    asr: () => { recognition++; return 'xin chào'; },
+    tts: () => { synthesis++; return Buffer.concat([loud, pcm]); }
+  });
+  const options = { ...hello, version: 6, boot_id: 'b'.repeat(32) };
+  const begin = { ...start, turn_id: 'once' };
+  const end = { ...stop, turn_id: 'once', frame_count: 1 };
+  const receive = async ws => {
+    const stt = await ws.next();
+    assert.equal(stt.type, 'stt');
+    for (const type of ['translation', 'tts']) {
+      const msg = await ws.next();
+      assert.equal(msg.type, type);
+      assert.equal(msg.session_id, stt.session_id);
+    }
+    assert.deepEqual(await ws.next(), loud);
+    assert.deepEqual(await ws.next(), pcm);
+    assert.equal((await ws.next()).state, 'stop');
+    return stt.session_id;
+  };
+  const one = await open(s, options);
+  one.send(begin, loud, end);
+  const firstId = await receive(one);
+  const ping = await one.next();
+  assert.equal(ping.op, 9);
+  one.raw(frame(Buffer.alloc(0), 10)); // heartbeat pong cannot acknowledge delivery
+  const two = await open(s, options);
+  two.send(begin, loud, end);
+  assert.equal((await two.next()).code, 'turn_in_progress');
+  one.disconnect();
+  const three = await open(s, options);
+  three.send(begin, loud, end);
+  assert.notEqual(await receive(three), firstId);
+  const four = await open(s, options);
+  four.send(begin, loud, end);
+  assert.equal((await four.next()).code, 'duplicate_turn');
+  assert.deepEqual([recognition, synthesis], [1, 1]);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 20 / 60000);
+});
+
+test('legacy v6 sequence can restart after reconnect, while an aborted ID cannot restart on its socket', async t => {
+  const s = await service(t, { asr: () => '' });
+  const opts = { ...hello, version: 6 };
+  const begin = { ...start, turn_id: '1' };
+  const one = await open(s, opts);
+  one.send(begin, { type: 'abort', turn_id: '1' }, begin);
+  assert.equal((await one.next()).state, 'stop');
+  assert.equal((await one.next()).code, 'duplicate_turn');
+  one.disconnect();
+  const two = await open(s, opts);
+  two.send(begin, pcm, { ...stop, turn_id: '1', frame_count: 1 });
+  assert.equal((await two.next()).type, 'stt');
+  assert.equal((await two.next()).state, 'skipped');
+});
+
+test('real 15s PCM idle deadline ignores control pings; zero PCM and local mock ASR survive', { timeout: 24000 }, async t => {
+  const { server, Socket } = await deepgramServer(t);
+  const writes = [];
+  server.on('connection', client => {
+    const stats = { frames: 0, keepAlive: 0 };
+    writes.push(stats);
+    client.on('message', (data, binary) => {
+      if (binary) { stats.frames++; return; }
+      if (JSON.parse(data).type === 'KeepAlive') { stats.keepAlive++; return; }
+      client.send(JSON.stringify({ type: 'Metadata', duration: stats.frames * 0.02 }));
+    });
+  });
+  const svc = await service(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'local-fixture' }, deepgramSocket: Socket
+  });
+  const idle = await open(svc, { ...hello, version: 6 });
+  const silent = await open(svc, { ...hello, version: 6 });
+  const since = performance.now();
+  idle.send({ ...start, turn_id: 'idle' }, pcm);
+  silent.send({ ...start, turn_id: 'zeros' }, pcm);
+  for (let i = 0; i < 6; i++) {
+    await new Promise(resolve => setTimeout(resolve, 2100));
+    idle.send({ type: 'ping' });
+    silent.send(...Array(100).fill(pcm), { type: 'ping' });
+    assert.equal((await idle.next()).turn_id, 'idle');
+    assert.equal((await silent.next()).turn_id, 'zeros');
+  }
+  const error = await idle.next();
+  const elapsed = performance.now() - since;
+  assert.equal(error.code, 'pcm_idle_timeout');
+  assert.ok(elapsed >= 14950 && elapsed < 17500, String(elapsed));
+  idle.send({ type: 'ping' });
+  assert.equal((await idle.next()).type, 'pong');
+  silent.send({ ...stop, turn_id: 'zeros', frame_count: 601 });
+  assert.equal((await silent.next()).text, '');
+  assert.equal((await silent.next()).reason, 'empty_transcript');
+  assert.equal(writes.length, 2);
+  assert.ok(writes.find(x => x.frames === 1).keepAlive >= 3);
+  assert.ok(writes.some(x => x.frames === 601));
+  t.diagnostic('PCM idle elapsed: ' + Math.round(elapsed) + ' ms');
+});
+
+test('v6 boot identity is validated and cannot be downgraded after hello', async t => {
+  const s = await service(t, { asr: () => '' });
+  const ws = await s.connect();
+  const valid = { ...hello, version: 6, boot_id: 'e'.repeat(32), pcm_ack: 1 };
+  ws.send({ ...valid, boot_id: 'bad' }, { ...valid, version: 5 }, valid);
+  assert.equal((await ws.next()).code, 'invalid_boot_id');
+  assert.equal((await ws.next()).code, 'invalid_boot_id');
+  assert.equal((await ws.next()).pcm_ack, 1);
+  ws.send({ ...hello, version: 6 }, { ...valid, boot_id: 'f'.repeat(32) });
+  assert.equal((await ws.next()).code, 'session_mismatch');
+  assert.equal((await ws.next()).code, 'session_mismatch');
+  ws.send({ ...start, turn_id: Number.MAX_SAFE_INTEGER + 1 });
+  assert.equal((await ws.next()).code, 'invalid_turn_id');
+});
+
+for (const [scenario, segments, duration, expected, reason] of [
+  ['contained revisions', [['xin', 0, 0.4], ['chào', 0.4, 0.6], ['xin chào', 0, 1]], 1, 'xin chào'],
+  ['late subset and genuine repetition', [
+    ['chào', 0.7, 0.3], ['xin chào', 0, 0.7], ['chào', 0.3, 0.4]
+  ], 1, 'xin chào chào'],
+  ['partial overlap', [['xin', 0, 0.6], ['chào', 0.4, 0.6]], 1, 'backup', 'ambiguous_final'],
+  ['conflicting same range', [['xin', 0, 1], ['chào', 0, 1]], 1, 'backup', 'ambiguous_final'],
+  ['980 ms speech and 20 ms silence', [['xin chào', 0, 0.98]], 1, 'xin chào'],
+  ['timed silence after speech', [['xin chào', 0, 0.8], ['', 0.8, 0.2]], 1, 'xin chào'],
+  ['adjacent decimal ranges', [['xin', 0.1, 0.2], ['chào', 0.3, 0.7]], 1, 'xin chào'],
+  ['mixed timing', [['xin', 0, 0.4], ['chào']], 1, 'xin chào'],
+  ['short metadata even with untimed text', [['xin', 0, 0.4], ['chào']], 0.98, 'backup', 'duration_short']
+]) {
+  for (const groq of reason ? [true] : [false, true]) {
+    test('ASR finals: ' + scenario + (groq ? ' with Groq' : ' without Groq'), async t => {
+      const { server, Socket } = await deepgramServer(t);
+      const blocks = [...Array(49).fill(loud), pcm];
+      const audio = Buffer.concat(blocks);
+      let calls = 0;
+      server.on('connection', socket => {
+        socket.on('message', (data, binary) => {
+          if (binary || JSON.parse(data).type !== 'CloseStream') return;
+          for (const [transcript, start, duration] of segments) {
+            socket.send(JSON.stringify({ type: 'Results', is_final: true, start, duration,
+              channel: { alternatives: [{ transcript }] } }));
+          }
+          socket.send(JSON.stringify({ type: 'Metadata', duration }));
+        });
+      });
+      const speech = createSpeech({
+        env: { ...deepgramEnv, GROQ_API_KEY: groq ? 'backup' : undefined },
+        deepgramSocket: Socket,
+        fetchImpl: async (_, { body }) => {
+          calls++;
+          assert.deepEqual(Buffer.from(await body.get('file').arrayBuffer()), pcm16ToWav(audio));
+          return Response.json({ text: 'backup' });
+        }
+      });
+      const stream = speech.startStream('vi');
+      blocks.forEach(stream.send);
+      const text = await speech.recognize(audio, 'vi', new AbortController().signal, stream);
+      assert.equal(text, expected);
+      assert.equal(stream.reason(), reason ?? null);
+      assert.equal(calls, reason ? 1 : 0);
+    });
+  }
+}
+
+test('v6 turn 101 renews once on the same socket, without repeating work or forgetting old IDs', async t => {
+  let now = Date.now(), calls = 0;
+  const s = await service(t, {
+    env: { TRANSLATE_RATE_LIMIT_MAX: '150' },
+    now: () => now, asr: () => { calls++; return ''; }
+  });
+  const options = { ...hello, version: 6, boot_id: 'c'.repeat(32), pcm_ack: 1 };
+  const ws = await open(s, options);
+  const sessions = [];
+  for (let i = 1; i <= 102; ++i) {
+    now += 10000; // Realistic pacing for rate limits. Turn 1 expires from the replay cache.
+    const turn_id = String(i);
+    const begin = { ...start, turn_id };
+    const end = { ...stop, turn_id, frame_count: 1 };
+    if (i === 101) ws.send(begin, begin, loud, end, end);
+    else ws.send(begin, loud, end);
+    const stt = await ws.next();
+    assert.equal(stt.type, 'stt', 'turn ' + i + ': ' + stt.code);
+    assert.equal(stt.turn_id, turn_id);
+    const terminal = await ws.next();
+    assert.equal(terminal.state, 'skipped');
+    assert.equal(terminal.session_id, stt.session_id);
+    sessions.push(stt.session_id);
+    const ping = await ws.next();
+    assert.equal(ping.op, 9);
+    ws.raw(frame(ping.payload, 10));
+  }
+  assert.equal(new Set(sessions.slice(0, 100)).size, 1);
+  assert.notEqual(sessions[99], sessions[100]);
+  assert.equal(sessions[100], sessions[101]);
+  for (const turn_id of ['1', '100', '101']) {
+    ws.send({ ...start, turn_id });
+    assert.equal((await ws.next()).code, 'duplicate_turn');
+  }
+  const other = await open(s, options);
+  other.send({ ...start, turn_id: '101' }, loud, { ...stop, turn_id: '101', frame_count: 1 });
+  assert.equal((await other.next()).code, 'duplicate_turn');
+  assert.equal(calls, 102);
+  const usage = (await (await s.request('/journal')).json()).asrMinutes;
+  assert.ok(Math.abs(usage - 102 * 20 / 60000) < 1e-10);
+});
+
+test('v6 renews before streaming PCM and keeps the IP quota across sessions', async t => {
+  const { server, Socket } = await deepgramServer(t);
+  let streams = 0, frames = 0;
+  server.on('connection', socket => {
+    streams++;
+    socket.on('message', (data, binary) => {
+      if (binary) { frames++; return; }
+      if (JSON.parse(data).type !== 'CloseStream') return;
+      socket.send(JSON.stringify({ type: 'Results', is_final: true, start: 0, duration: 0.02,
+        channel: { alternatives: [{ transcript: 'xin chào' }] } }));
+      socket.send(JSON.stringify({ type: 'Metadata', duration: 0.02 }));
+    });
+  });
+  const s = await service(t, {
+    env: { ...deepgramEnv, WS_MAX_TURNS_PER_SESSION: '1', TRANSLATE_RATE_LIMIT_MAX: '2' },
+    deepgramSocket: Socket
+  });
+  const ws = await open(s, { ...hello, version: 6, boot_id: 'd'.repeat(32) });
+  let lastSession;
+  for (const turn_id of ['1', '2']) {
+    ws.send({ ...start, turn_id }, loud, { ...stop, turn_id, frame_count: 1 });
+    const stt = await ws.next();
+    assert.equal(stt.type, 'stt');
+    assert.notEqual(stt.session_id, lastSession);
+    lastSession = stt.session_id;
+    assert.equal((await ws.next()).type, 'translation');
+    assert.equal((await ws.next()).state, 'skipped');
+    const ping = await ws.next();
+    assert.equal(ping.op, 9);
+    ws.raw(frame(ping.payload, 10));
+  }
+  ws.send({ ...start, turn_id: '3' }, loud);
+  assert.equal((await ws.next()).code, 'rate_limited');
+  assert.deepEqual([streams, frames], [2, 2]);
+});
+
+test('v6 advertises at most 3000 frames independently of the processing deadline', async t => {
+  for (const [seconds, deadline] of [[60, 25000], [61, 50]]) {
+    const s = await service(t, { env: { WS_MAX_AUDIO_SECONDS: seconds, WS_TURN_TIMEOUT_MS: deadline } });
+    const ws = await s.connect();
+    ws.send({ ...hello, version: 6 });
+    const ack = await ws.next();
+    assert.equal(ack.type, 'hello');
+    assert.equal(ack.max_frames, 3000);
+    assert.equal(ack.turn_timeout_ms, deadline);
+    ws.disconnect();
+  }
+});
+
+test('v6 renews a full start-ID set after aborts and retains both numeric and opaque tombstones', async t => {
+  let calls = 0;
+  const s = await service(t, {
+    env: { WS_MAX_TURNS_PER_SESSION: '1' }, asr: () => { calls++; return ''; }
+  });
+  const ws = await open(s, { ...hello, version: 6 });
+  for (const turn_id of ['opaque', '1']) {
+    ws.send({ ...start, turn_id }, { type: 'abort', turn_id });
+    assert.equal((await ws.next()).state, 'stop');
+  }
+  for (const turn_id of ['2', '3', '4']) {
+    ws.send({ ...start, turn_id }, loud, { ...stop, turn_id, frame_count: 1 });
+    assert.equal((await ws.next()).type, 'stt');
+    assert.equal((await ws.next()).state, 'skipped');
+  }
+  for (const turn_id of ['opaque', '1', '2', '3', '4']) {
+    ws.send({ ...start, turn_id });
+    assert.equal((await ws.next()).code, 'duplicate_turn');
+  }
+  assert.equal(calls, 3);
 });

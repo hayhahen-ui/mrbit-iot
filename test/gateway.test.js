@@ -166,17 +166,20 @@ test('rate-limit: 429 kèm Retry-After và RateLimit-*, XFF bị bỏ qua khi TR
 });
 
 test('rate-limit: TRUST_PROXY_HOPS=1 tách bucket theo XFF và có trần toàn cục', async () => {
+  const token = require('node:crypto').randomBytes(16).toString('hex');
+  const proxyHeaders = ip => ({ Authorization: 'Bearer ' + token, 'X-Forwarded-For': ip });
   const gateway = await startGateway({
     TRANSLATE_RATE_LIMIT_MAX: '1',
     TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '100',
+    TRANSLATE_ACCESS_TOKEN: token,
     TRUST_PROXY_HOPS: '1'
   });
   try {
-    const a1 = await jsonPost(gateway.port, samplePayload, { 'X-Forwarded-For': '198.51.100.10' });
+    const a1 = await jsonPost(gateway.port, samplePayload, proxyHeaders('198.51.100.10'));
     assert.equal(a1.status, 200);
-    const b1 = await jsonPost(gateway.port, samplePayload, { 'X-Forwarded-For': '198.51.100.20, 10.0.0.5' });
+    const b1 = await jsonPost(gateway.port, samplePayload, proxyHeaders('198.51.100.20, 10.0.0.5'));
     assert.equal(b1.status, 200);
-    const a2 = await jsonPost(gateway.port, samplePayload, { 'X-Forwarded-For': '198.51.100.10' });
+    const a2 = await jsonPost(gateway.port, samplePayload, proxyHeaders('198.51.100.10'));
     assert.equal(a2.status, 429);
     assert.ok(Number(a2.headers['retry-after']) >= 1);
   } finally {
@@ -186,12 +189,13 @@ test('rate-limit: TRUST_PROXY_HOPS=1 tách bucket theo XFF và có trần toàn 
   const globalGateway = await startGateway({
     TRANSLATE_RATE_LIMIT_MAX: '10',
     TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '2',
+    TRANSLATE_ACCESS_TOKEN: token,
     TRUST_PROXY_HOPS: '1'
   });
   try {
-    assert.equal((await jsonPost(globalGateway.port, samplePayload, { 'X-Forwarded-For': '192.0.2.1' })).status, 200);
-    assert.equal((await jsonPost(globalGateway.port, samplePayload, { 'X-Forwarded-For': '192.0.2.2' })).status, 200);
-    const limited = await jsonPost(globalGateway.port, samplePayload, { 'X-Forwarded-For': '192.0.2.3' });
+    assert.equal((await jsonPost(globalGateway.port, samplePayload, proxyHeaders('192.0.2.1'))).status, 200);
+    assert.equal((await jsonPost(globalGateway.port, samplePayload, proxyHeaders('192.0.2.2'))).status, 200);
+    const limited = await jsonPost(globalGateway.port, samplePayload, proxyHeaders('192.0.2.3'));
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers['retry-after']) >= 1);
   } finally {
@@ -532,7 +536,7 @@ for (const providerCase of [
   });
 }
 
-test('fallback không khớp từ điển: trả nguyên văn, provider none, matched false', async () => {
+test('fallback không khớp từ điển: trả rỗng, provider none, matched false', async () => {
   const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
   try {
     const res = await jsonPost(gateway.port, {
@@ -541,7 +545,7 @@ test('fallback không khớp từ điển: trả nguyên văn, provider none, ma
       target: 'ko'
     });
     assert.equal(res.status, 200);
-    assert.equal(res.json.translatedText, 'hello world');
+    assert.equal(res.json.translatedText, '');
     assert.equal(res.json.provider, 'none');
     assert.equal(res.json.fallback, false);
     assert.equal(res.json.matched, false);
@@ -568,7 +572,7 @@ test('chuẩn hóa alias/BCP-47 hoa/thường và gạch dưới cho cả 5 ngô
       assert.equal(res.status, 200, `${rawSource}->${rawTarget}`);
       assert.equal(res.json.source, source, `${rawSource}->${rawTarget}`);
       assert.equal(res.json.target, target, `${rawSource}->${rawTarget}`);
-      assert.equal(res.json.translatedText, body.text, `${rawSource}->${rawTarget}`);
+      assert.equal(res.json.translatedText, source === target ? body.text : '', `${rawSource}->${rawTarget}`);
       assert.equal(res.json.provider, source === target ? 'identity' : 'none');
       assert.equal(res.json.matched, source === target);
     }
@@ -828,7 +832,7 @@ test('Libre map đúng mã vi/ko/en/zh/ru cho các cặp', async () => {
   }
 });
 
-test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh bạch matched=false', async () => {
+test('dictionary chỉ khớp vi<->ko; cặp khác fallback rỗng matched=false', async () => {
   const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
   try {
     const viKo = await jsonPost(gateway.port, { text: 'xin chào', source: 'vi', target: 'ko' });
@@ -857,7 +861,7 @@ test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh b�
       assert.equal(res.json.provider, 'none', JSON.stringify(payload));
       assert.equal(res.json.matched, false, JSON.stringify(payload));
       assert.equal(res.json.fallback, false, JSON.stringify(payload));
-      assert.equal(res.json.translatedText, payload.text, JSON.stringify(payload));
+      assert.equal(res.json.translatedText, '', JSON.stringify(payload));
     }
   } finally {
     await gateway.close();
@@ -876,7 +880,7 @@ test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh b�
     assert.equal(res.result.json.provider, 'none');
     assert.equal(res.result.json.matched, false);
     assert.equal(res.result.json.fallback, true);
-    assert.equal(res.result.json.translatedText, 'xin chào');
+    assert.equal(res.result.json.translatedText, '');
     assert.equal(res.result.json.source, 'vi');
     assert.equal(res.result.json.target, 'en');
     assert.match(res.messages.join('\n'), /provider=google fallback reason=http_503/);
@@ -1295,72 +1299,31 @@ async function waitUntil(predicate, label) {
   throw new Error(`waitUntil timeout: ${label}`);
 }
 
-test('replay UI: mỗi bong bóng nghe lại bản dịch/bản gốc bằng TTS đúng ngôn ngữ, không gọi lại API dịch, toggle dừng, một bong bóng phát', async () => {
+test('conversation history is display-only; latest replay is local and clears on restart', async () => {
   const ui = createUiHarness();
-  await waitUntil(() => ui.fetchCalls.includes('/api/device/detect'), 'detect');
-  ui.elements.get('conv-manual').value = 'xin chào';
-  ui.elements.get('btn-conv-send').click();
-  await waitUntil(() => ui.elements.get('conv-log').children.length === 1, 'bubble');
-
-  const bubble = ui.elements.get('conv-log').children[0];
-  const actions = bubble.children[3];
-  const btnOrig = actions.children[0];
-  const btnTrans = actions.children[1];
-  assert.equal(bubble.dataset.origText, 'xin chào');
-  assert.equal(bubble.dataset.transText, 'Hello there');
-  assert.equal(bubble.dataset.origLang, 'vi');
-  assert.equal(bubble.dataset.transLang, 'en');
-  assert.equal(btnTrans.getAttribute('aria-label'), 'Nghe lại bản dịch');
-  assert.equal(btnOrig.getAttribute('aria-label'), 'Nghe lại bản gốc');
-
-  const autoUtter = ui.utterances[ui.utterances.length - 1];
-  assert.equal(autoUtter.text, 'Hello there');
-  assert.equal(autoUtter.lang, 'en-US');
-  if (autoUtter.onend) autoUtter.onend();
-
-  const fetchesBeforeReplay = ui.fetchCalls.length;
-  btnTrans.click();
-  const replayUtter = ui.utterances[ui.utterances.length - 1];
-  assert.equal(replayUtter.text, 'Hello there');
-  assert.equal(replayUtter.lang, 'en-US');
-  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay, 'nghe lại không được gọi lại API dịch');
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'true');
-  assert.equal(btnTrans.getAttribute('aria-label'), 'Dừng phát lại');
-  assert.equal(btnTrans.textContent, '⏹ Dừng');
-  assert.equal(bubble.classList.contains('playing'), true);
-
-  const cancelsBeforeStop = ui.tts.cancels;
-  btnTrans.click();
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
-  assert.equal(btnTrans.getAttribute('aria-label'), 'Nghe lại bản dịch');
-  assert.equal(btnTrans.textContent, '🔊 Nghe bản dịch');
-  assert.equal(bubble.classList.contains('playing'), false);
-  assert.ok(ui.tts.cancels > cancelsBeforeStop, 'bấm lần nữa phải dừng TTS');
-
-  btnOrig.click();
-  const origUtter = ui.utterances[ui.utterances.length - 1];
-  assert.equal(origUtter.text, 'xin chào');
-  assert.equal(origUtter.lang, 'vi-VN');
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'true');
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
-  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay);
-  origUtter.onend();
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'false');
-  assert.equal(bubble.classList.contains('playing'), false);
-  assert.equal(ui.elements.get('conv-status').textContent, 'Đã phát xong.');
-
-  btnTrans.click();
-  const firstReplay = ui.utterances[ui.utterances.length - 1];
-  btnOrig.click();
-  const secondReplay = ui.utterances[ui.utterances.length - 1];
-  assert.notEqual(firstReplay, secondReplay);
-  assert.equal(secondReplay.text, 'xin chào');
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'true');
-  assert.equal(bubble.classList.contains('playing'), true);
-  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay);
-  secondReplay.onend();
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'false');
+  const elements = ui.elements;
+  elements.get('conv-manual').value = 'xin chào';
+  elements.get('btn-conv-send').click();
+  await waitUntil(() => elements.get('conv-log').children.length === 1, 'bubble');
+  const bubble = elements.get('conv-log').children[0];
+  assert.equal(bubble.children.length, 3);
+  assert.equal(bubble.children[2].children[0].tagName, 'SPAN');
+  ui.utterances.at(-1).onend();
+  const button = elements.get('btn-conv-replay-latest');
+  const requests = ui.fetchCalls.length;
+  button.click();
+  assert.equal(ui.utterances.at(-1).text, 'Hello there');
+  assert.equal(button.getAttribute('aria-pressed'), 'true');
+  assert.equal(ui.fetchCalls.length, requests);
+  button.click();
+  assert.equal(button.getAttribute('aria-pressed'), 'false');
+  elements.get('btn-conv-mic').click();
+  const utterances = ui.utterances.length;
+  button.click();
+  assert.equal(ui.utterances.length, utterances);
+  assert.equal(button.disabled, true);
+  assert.equal(elements.get('conv-log').children.length, 1);
+  elements.get('btn-conv-mic').click();
 });
 
 test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái nghe sau khi phát xong', async () => {
@@ -1383,8 +1346,7 @@ test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái 
   const rec2 = ui.recordings[1];
   assert.equal(rec2.lang, 'en-US');
 
-  const bubble = ui.elements.get('conv-log').children[0];
-  const btnTrans = bubble.children[3].children[1];
+  const btnTrans = ui.elements.get('btn-conv-replay-latest');
   btnTrans.click();
   assert.equal(rec2.aborted, true, 'đang nghe lại phải tạm dừng ASR');
   const replayUtter = ui.utterances[ui.utterances.length - 1];
@@ -1395,4 +1357,23 @@ test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái 
   const rec3 = ui.recordings[2];
   assert.equal(rec3.started, true);
   assert.equal(rec3.lang, 'en-US', 'khôi phục đúng ngôn ngữ nghe trước khi phát lại');
+});
+
+test('production translate fails closed without auth and suppresses cloud echoes', async () => {
+  const gateway = await startGateway({ NODE_ENV: 'production' });
+  const body = { text: 'hello', source: 'en', target: 'vi' };
+  try {
+    assert.equal((await jsonPost(gateway.port, body)).status, 401);
+  } finally {
+    await gateway.close();
+  }
+  const echo = await startGateway({ TRANSLATE_PROVIDER: 'google', GOOGLE_TRANSLATE_API_KEY: 'test-only' },
+    async () => ({ ok: true, json: async () => ({ data: { translations: [{ translatedText: body.text }] } }) }));
+  try {
+    const result = await jsonPost(echo.port, body);
+    assert.equal(result.json.matched, false);
+    assert.equal(result.json.translatedText, '');
+  } finally {
+    await echo.close();
+  }
 });

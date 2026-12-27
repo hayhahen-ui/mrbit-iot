@@ -1,6 +1,8 @@
 'use strict';
 
 const { setTimeout: wait } = require('node:timers/promises');
+const { crc32 } = require('node:zlib');
+const { createTurnReplay } = require('./turn-replay');
 const { randomUUID } = require('node:crypto');
 const { AUDIO, FRAME_BYTES, createSpeech, validateApiKey } = require('./speech');
 const { normalizeLanguage, languageInfo } = require('./languages');
@@ -13,54 +15,85 @@ const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_.-]{1,96}$/.test(id
 const validToken = tok =>
   typeof tok === 'string' &&
   !/[\r\n\t\0-\x1F\x7F]/.test(tok) &&
-  tok.trim() !== 'CHANGE_ME' &&
-  /^[\x21-\x7E]{1,512}$/.test(tok.trim());
+  !tok.includes(',') && tok.trim() !== 'CHANGE_ME' &&
+  /^[\x21-\x7E]{8,256}$/.test(tok.trim());
 const textOK = text => typeof text === 'string' && text.trim() && text.length <= 2000;
+
+function validAudioParams(ap) {
+  return ap === undefined || (ap !== null && typeof ap === 'object' && !Array.isArray(ap) &&
+    Object.keys(ap).every(k => Object.hasOwn(AUDIO, k) && ap[k] === AUDIO[k]));
+}
 
 function normalizeTurnId(raw) {
   if (raw === undefined || raw === null) return { present: false, invalid: false, value: null };
-  const str = typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? String(raw) : raw;
+  const str = typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? String(raw) : raw;
   if (typeof str === 'string' && /^[a-zA-Z0-9_.:-]{1,64}$/.test(str)) {
     return { present: true, invalid: false, value: str };
   }
   return { present: true, invalid: true, value: null };
 }
 
-function deviceTokens(env, injected) {
+function sequenceOf(id) {
+  const n = Number(id);
+  return Number.isSafeInteger(n) && n >= 0 && String(n) === id ? n : null;
+}
+
+function deviceCredentials(env, injected) {
   const tokens = new Map();
+  const values = new Set();
+  const conflicts = new Set();
+  const reserved = new Set(Object.entries(env)
+    .filter(([name]) => /(_ACCESS_TOKEN|_API_KEY)$/.test(name))
+    .map(([, value]) => String(value).trim()));
+  let invalid = false;
+  function add(id, raw) {
+    const token = typeof raw === 'string' ? raw.trim() : '';
+    if (reserved.has(token)) conflicts.add(token);
+    if (!validToken(raw) || !validId(id) || tokens.has(id) || values.has(token)) invalid = true;
+    values.add(token);
+    tokens.set(id, token);
+  }
+
   const raw = injected ?? env.DEVICE_TOKENS;
-  if (typeof raw === 'string') {
-    if (!/[\r\n\0]/.test(raw)) {
-      for (const pair of raw.split(',')) {
-        const i = pair.indexOf(':');
-        if (i > 0) {
-          const id = pair.slice(0, i).trim();
-          const rawTok = pair.slice(i + 1);
-          if (validToken(rawTok)) tokens.set(id, rawTok.trim());
-        }
-      }
+  const single = typeof env.DEVICE_TOKEN === 'string' ? env.DEVICE_TOKEN.trim() : '';
+  if (single && reserved.has(single)) conflicts.add(single);
+  if (!injected && !raw && env.DEVICE_TOKEN) {
+    add(String(env.DEVICE_ID ?? '').trim(), env.DEVICE_TOKEN);
+  } else if (typeof raw === 'string') {
+    for (const pair of raw.split(',')) {
+      const i = pair.indexOf(':');
+      if (i > 0) add(pair.slice(0, i).trim(), pair.slice(i + 1));
+      else if (pair.trim()) invalid = true;
     }
+    if (/[\r\n\0]/.test(raw)) invalid = true;
   } else if (raw) {
-    for (const [k, v] of raw instanceof Map ? raw : Object.entries(raw)) {
-      if (validToken(v)) tokens.set(k, v.trim());
-    }
+    for (const [id, token] of raw instanceof Map ? raw : Object.entries(raw)) add(id, token);
   }
-  if (!injected && !raw && validToken(env.DEVICE_TOKEN)) {
-    const devId = typeof env.DEVICE_ID === 'string' ? env.DEVICE_ID.trim() : '';
-    tokens.set(devId || '*', env.DEVICE_TOKEN.trim());
+  // Reject the whole ambiguous map. Also deny shared values on privileged APIs.
+  if (invalid || conflicts.size) tokens.clear();
+  return { tokens, conflicts };
+}
+
+function secureUpgrade(req, env) {
+  if (req.socket.encrypted === true) return true;
+  const hops = Number(env.TRUST_PROXY_HOPS ?? 0);
+  if (Number.isSafeInteger(hops) && hops > 0 && env.WS_TRUST_TLS_PROXY === '1') {
+    return req.headers['x-forwarded-proto'] === 'https';
   }
-  for (const [id, token] of tokens) {
-    if ((!validId(id) && id !== '*') || !validToken(token)) tokens.delete(id);
-  }
-  return tokens;
+  return hops === 0 && env.WS_ALLOW_LOOPBACK === '1' && !env.RENDER &&
+    String(env.NODE_ENV).trim().toLowerCase() !== 'production' &&
+    req.headers['x-forwarded-proto'] === undefined &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
 }
 
 function createDeviceGateway(options) {
   const { env, authorize, makeLimiter, clientKey, now, translate, takeTranslation } = options;
+  const replay = createTurnReplay({ now });
   const speech = createSpeech(options);
   const trade = createTradeService(options);
-  const tokens = deviceTokens(env, options.deviceTokens);
-  const journalKey = validateApiKey(env.JOURNAL_ACCESS_TOKEN) || '';
+  const { tokens, conflicts } = deviceCredentials(env, options.deviceTokens);
+  const journalToken = validateApiKey(env.JOURNAL_ACCESS_TOKEN);
+  const journalKey = conflicts.has(journalToken) ? '' : journalToken;
   const upgrades = makeLimiter(env.WS_UPGRADE_RATE_LIMIT_PER_MINUTE || env.WS_RATE_LIMIT_PER_MINUTE);
   const controls = makeLimiter(env.WS_RATE_LIMIT_PER_MINUTE);
   const journal = makeLimiter(env.JOURNAL_RATE_LIMIT_PER_MINUTE);
@@ -71,7 +104,8 @@ function createDeviceGateway(options) {
 
   const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
   const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
-  const limit = Math.min(65536, Math.max(FRAME_BYTES, Number(env.WS_MAX_FRAME_BYTES) || 16384));
+  const pcmIdleMs = Math.min(30000, Math.max(50, Math.floor(Number(env.WS_PCM_IDLE_MS) || 15000)));
+  const limit = Math.min(65536, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || 16384)));
   const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
   const maxTurns = Math.min(1000, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || 100)));
   // Total per-turn processing deadline strictly < 30s (default 25s, hard ceiling 29.5s)
@@ -96,7 +130,10 @@ function createDeviceGateway(options) {
     const id = req.headers['device-id'] ?? req.headers['x-device-id'];
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
-    const expected = tokens.get(id) ?? tokens.get('*');
+    if (req.headers['x-device-id'] !== undefined && req.headers['x-device-id'] !== id) {
+      return { status: 401, code: 'unauthorized' };
+    }
+    const expected = tokens.get(id);
     if (!validId(id) || !expected || !authorize(req, [expected])) return { status: 401, code: 'unauthorized' };
     return { id };
   }
@@ -130,16 +167,36 @@ function createDeviceGateway(options) {
   }
 
   function session(deviceId, ip) {
-    const session_id = randomUUID();
+    let session_id = randomUUID();
     let ready = false, frames = null, job = null, turns = 0;
     let stream = null;
+    let pcmIdleTimer = null;
+    const seenClientTurns = new Set();
+    let retiredThrough = -1;
     let turnEpoch = 0, activeTurnId = null, turnReserved = false;
     let dropBinaryUntil = 0;
     let wsHandle = null;
     const idleWaiters = new Set();
     const lifetime = new AbortController();
     let source = 'vi', target = 'ko';
-    let clientVersion = 0;
+    let clientVersion = 0, bootId = '', pcmAck = false, prefixCrc = 0;
+    let claim = null, awaitingReceipt = null, stoppedCount = 0;
+
+    function releaseRecording() {
+      replay.finish(claim);
+      claim = null;
+    }
+
+    function appendFrame(ws, payload) {
+      watchPcm(ws);
+      frames.push(payload);
+      if (!pcmAck) return;
+      prefixCrc = crc32(payload, prefixCrc);
+      if (frames.length % 100 === 0) {
+        // The firmware checks this exact representation before advancing.
+        ws.json({ type: 'pcm_ack', turn_id: activeTurnId, seq: frames.length, crc32: prefixCrc });
+      }
+    }
 
     const send = (ws, message) => ws.json({ session_id, ...message });
     const error = (ws, code, extra) => send(ws, { type: 'error', code, ...extra });
@@ -152,8 +209,27 @@ function createDeviceGateway(options) {
       }
     }
 
+    function clearPcmIdle() {
+      clearTimeout(pcmIdleTimer);
+      pcmIdleTimer = null;
+    }
+
+    function watchPcm(ws) {
+      if (pcmIdleTimer) return pcmIdleTimer.refresh();
+      const epoch = turnEpoch;
+      pcmIdleTimer = setTimeout(() => {
+        if (!frames || turnEpoch !== epoch) return;
+        const id = activeTurnId;
+        abort(true);
+        error(ws, 'pcm_idle_timeout', { turn_id: id });
+      }, pcmIdleMs);
+      pcmIdleTimer.unref?.();
+    }
+
     function abort(setDropWindow = false) {
-      if (frames && frames.length) countAudio(frames.length, activeTurnId).catch(() => {});
+      clearPcmIdle();
+      if (frames?.length && claim?.owner !== false) countAudio(frames.length, activeTurnId).catch(() => {});
+      releaseRecording();
       try { stream?.cancel(); } catch (_) { /* ignore */ }
       stream = null;
       frames = null;
@@ -224,9 +300,10 @@ function createDeviceGateway(options) {
       const usage = countAudio(frameCount, turnId);
       let text;
       try {
+        const asrDeadlineAt = asrStageMs > 0 ? Math.min(deadlineAt, performance.now() + asrStageMs) : deadlineAt;
         const recognizePromise = asrStageMs > 0
           ? stage(signal, asrStageMs, speech.status.asrProvider === 'groq' ? 'groq' : 'asr',
-              (child) => speech.recognize(pcm, source, child, live, { deadlineAt }))
+              (child) => speech.recognize(pcm, source, child, live, { deadlineAt, asrDeadlineAt }))
               .catch((err) => {
                 if (err?.message === 'groq_timeout' || err?.message === 'asr_timeout') err.stageCode = err.message;
                 throw err;
@@ -273,7 +350,7 @@ function createDeviceGateway(options) {
           timeoutErr.turnTimeout = true;
           throw timeoutErr;
         }
-        error(ws, 'translation_failed', turnMeta);
+        return error(ws, 'translation_failed', turnMeta);
       }
       if (!isCurrent()) return;
 
@@ -364,9 +441,14 @@ function createDeviceGateway(options) {
       }
     }
 
-    function runTurn(ws, pcm, live, turnId, epoch) {
+    function runTurn(ws, pcm, live, turnId, epoch, reservation) {
       const current = (job = new AbortController());
       const deadlineAt = performance.now() + turnTimeoutMs;
+      const release = () => {
+        replay.finish(reservation);
+        try { live?.cancel(); } catch (_) { /* best effort */ }
+      };
+      current.signal.addEventListener('abort', release, { once: true });
       let timedOut = false;
       let timeoutHandled = false;
       let settled = false;
@@ -387,7 +469,6 @@ function createDeviceGateway(options) {
           return;
         }
         timedOut = true;
-        try { live?.cancel(); } catch (_) { /* ignore */ }
         turnEpoch += 1;
         dropBinaryUntil = now() + strayDropMs;
         if (current === job) job = null;
@@ -416,6 +497,8 @@ function createDeviceGateway(options) {
         })
         .finally(() => {
           settled = true;
+          current.signal.removeEventListener('abort', release);
+          release();
           clearTimeout(deadlineTimer);
           if (current === job) {
             job = null;
@@ -452,6 +535,8 @@ function createDeviceGateway(options) {
               badTurn ? { turn_id: badTurn } : undefined
             );
           }
+          // A duplicate collects bounded PCM only for the end-to-end comparison.
+          if (claim?.owner === false) return appendFrame(ws, payload);
           // Reserve the turn before the first upstream byte, including for aborted streams.
           if (!frames.length) {
             const fastQuota = trade.checkAsrQuotaCached(deviceId);
@@ -468,16 +553,20 @@ function createDeviceGateway(options) {
               });
             }
             if (speech.streaming) {
-              if (!turnReserved && !reserveTurn(ws)) { countAudio(1, activeTurnId).catch(() => {}); return; }
+              if (!turnReserved && !reserveTurn(ws)) {
+                countAudio(1, activeTurnId).catch(() => {});
+                abort(true);
+                return;
+              }
               turnReserved = true;
-              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs });
+              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: seconds * 50 * FRAME_BYTES });
             }
           }
-          frames.push(payload);
           stream?.send(payload);
+          appendFrame(ws, payload);
           if (stream?.reason?.() && !speech.canFallback) {
             const id = activeTurnId;
-            abort(false);
+            abort(true);
             return error(ws, 'asr_failed', id ? { turn_id: id } : undefined);
           }
           return;
@@ -527,6 +616,8 @@ function createDeviceGateway(options) {
         if (!ready && msg.type !== 'hello') return error(ws, 'hello_required');
         if (msg.type === 'listen' && msg.state === 'stop' && !frames && job) {
           const stale = normalizeTurnId(msg.turn_id ?? msg.turnId);
+          if (stale.invalid) return error(ws, 'invalid_turn_id');
+          if (stale.present && stale.value === activeTurnId && msg.frame_count === stoppedCount) return;
           if (stale.present && stale.value !== activeTurnId) {
             return error(ws, 'stale_turn', { turn_id: stale.value });
           }
@@ -535,19 +626,21 @@ function createDeviceGateway(options) {
           const parsedStopTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
           if (parsedStopTurn.invalid) return error(ws, 'invalid_turn_id');
           if (clientVersion >= 6 && !parsedStopTurn.present) return error(ws, 'stale_turn');
-          if ((msg.frame_count !== undefined && (!Number.isInteger(msg.frame_count) || msg.frame_count !== frames.length)) ||
-              (clientVersion >= 6 && msg.frame_count === undefined)) {
-            const n = frames.length, id = activeTurnId;
-            frames = null; activeTurnId = null; turnReserved = false; turnEpoch += 1;
-            try { stream?.cancel(); } catch (_) {}
-            stream = null;
-            countAudio(n, id).catch(() => {});
-            notifyIfIdle();
-            return error(ws, 'frame_count_mismatch', parsedStopTurn.present ? { turn_id: parsedStopTurn.value } : undefined);
-          }
           if (parsedStopTurn.present && parsedStopTurn.value !== activeTurnId) {
             return error(ws, 'stale_turn', { turn_id: parsedStopTurn.value });
           }
+          if ((msg.frame_count !== undefined && (!Number.isInteger(msg.frame_count) || msg.frame_count !== frames.length)) ||
+              (clientVersion >= 6 && msg.frame_count === undefined)) {
+            abort(true);
+            return error(ws, 'frame_count_mismatch', parsedStopTurn.present ? { turn_id: parsedStopTurn.value } : undefined);
+          }
+        }
+        if (msg.type === 'listen' && msg.state === 'start' && activeTurnId && (frames || job)) {
+          const repeat = normalizeTurnId(msg.turn_id ?? msg.turnId);
+          if (repeat.present && repeat.value === activeTurnId &&
+              normalizeLanguage(msg.source ?? source) === source &&
+              normalizeLanguage(msg.target ?? target) === target &&
+              validAudioParams(msg.audio_params)) return;
         }
         if (job) return error(ws, 'busy');
 
@@ -568,19 +661,49 @@ function createDeviceGateway(options) {
           const from = normalizeLanguage(msg.source ?? source);
           const to = normalizeLanguage(msg.target ?? target);
           if (!from || !to || from === to) return error(ws, 'unsupported_language');
-          const ap = msg.audio_params;
-          if (
-            ap !== undefined &&
-            (!ap ||
-              typeof ap !== 'object' ||
-              Array.isArray(ap) ||
-              Object.keys(ap).some((k) => !Object.hasOwn(AUDIO, k) || ap[k] !== AUDIO[k]))
-          ) {
-            return error(ws, 'invalid_audio_params');
-          }
+          if (!validAudioParams(msg.audio_params)) return error(ws, 'invalid_audio_params');
           if (msg.type === 'listen') {
             const parsedTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
             if (parsedTurn.invalid || (clientVersion >= 6 && !parsedTurn.present)) return error(ws, 'invalid_turn_id');
+            if (seenClientTurns.has(parsedTurn.value)) {
+              return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
+            }
+            // Only renew at an idle, validated v6 start, before any PCM or quota
+            // reservation. Empty and aborted starts also occupy the bounded ID set.
+            const renew = clientVersion >= 6 && (turns >= maxTurns || seenClientTurns.size >= maxTurns * 2);
+            if (renew) {
+              // Firmware IDs increase across sessions on this socket. Retire
+              // their whole prefix, but keep opaque IDs since they have no order.
+              for (const id of seenClientTurns) {
+                const sequence = sequenceOf(id);
+                if (sequence === null) continue;
+                retiredThrough = Math.max(retiredThrough, sequence);
+                seenClientTurns.delete(id);
+              }
+            }
+            const sequence = sequenceOf(parsedTurn.value);
+            if (sequence !== null && sequence <= retiredThrough) {
+              return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
+            }
+            if (parsedTurn.present && seenClientTurns.size >= maxTurns * 2) {
+              return error(ws, 'session_turn_limit', { status: 429 });
+            }
+            const nextSession = renew ? randomUUID() : session_id;
+            if (bootId) {
+              claim = replay.reserve(deviceId, bootId, parsedTurn.value, nextSession);
+              if (!claim) return error(ws, 'turn_capacity', { status: 503, turn_id: parsedTurn.value });
+            } else {
+              // A legacy board may restart its sequence at 1 on each boot.
+              replay.invalidate(deviceId);
+            }
+            if (claim?.owner !== false) {
+              if (renew) {
+                session_id = nextSession;
+                turns = 0;
+              }
+              if (parsedTurn.present) seenClientTurns.add(parsedTurn.value);
+            }
+            prefixCrc = stoppedCount = 0;
             source = from;
             target = to;
             activeTurnId = parsedTurn.present ? parsedTurn.value : 't' + ++turnSeq;
@@ -588,11 +711,20 @@ function createDeviceGateway(options) {
             turnReserved = false;
             dropBinaryUntil = 0;
             frames = [];
+            watchPcm(ws);
             return;
+          }
+          const version = Number(msg.version) || 0;
+          if (msg.boot_id !== undefined && (version < 6 || typeof msg.boot_id !== 'string' ||
+              !/^[a-f0-9]{32}$/.test(msg.boot_id))) return error(ws, 'invalid_boot_id');
+          if (ready && (bootId !== (msg.boot_id || '') || version !== clientVersion)) {
+            return error(ws, 'session_mismatch');
           }
           source = from;
           target = to;
-          clientVersion = Number(msg.version) || 0;
+          bootId = msg.boot_id || '';
+          clientVersion = version;
+          pcmAck = version >= 6 && msg.pcm_ack === 1;
           ready = true;
           return send(ws, {
             type: 'hello',
@@ -601,6 +733,7 @@ function createDeviceGateway(options) {
             source,
             target,
             audio_params: AUDIO,
+            ...(pcmAck ? { pcm_ack: 1 } : {}),
             max_frames: seconds * 50,
             turn_timeout_ms: turnTimeoutMs,
             heartbeat_ms: heartbeatMs
@@ -613,16 +746,36 @@ function createDeviceGateway(options) {
           if (parsedTurn.present && (!frames || parsedTurn.value !== activeTurnId)) {
             return error(ws, 'stale_turn', { turn_id: parsedTurn.value });
           }
+          clearPcmIdle();
           const chunks = frames;
           const turnId = activeTurnId;
           const epoch = turnEpoch;
           frames = null;
           dropBinaryUntil = now() + strayDropMs;
           if (!chunks?.length) {
+            releaseRecording();
             activeTurnId = null;
             turnReserved = false;
             notifyIfIdle();
             return error(ws, 'empty_audio');
+          }
+          stoppedCount = chunks.length;
+          const pcm = Buffer.concat(chunks);
+          const fingerprint = claim && replay.fingerprint(source, target, pcm);
+          if (claim?.owner === false) {
+            const cached = claim.entry;
+            claim = null;
+            return runSimple(ws, async signal => {
+              try {
+                const code = await replay.deliver(ws, cached, fingerprint, session_id,
+                  AbortSignal.any([signal, AbortSignal.timeout(turnTimeoutMs)]));
+                if (code && !signal.aborted) error(ws, code, { turn_id: turnId });
+              } catch {
+                if (!signal.aborted) error(ws, 'replay_failed', { turn_id: turnId });
+              } finally {
+                if (turnEpoch === epoch) activeTurnId = null;
+              }
+            }, 'replay_failed');
           }
           if (!turnReserved && !reserveTurn(ws)) {
             activeTurnId = null;
@@ -632,7 +785,10 @@ function createDeviceGateway(options) {
           turnReserved = false;
           const live = stream;
           stream = null;
-          return runTurn(ws, Buffer.concat(chunks), live, turnId, epoch);
+          const recording = replay.record(ws, claim, fingerprint, entry => { awaitingReceipt = entry; });
+          const reservation = claim;
+          claim = null;
+          return runTurn(recording, pcm, live, turnId, epoch, reservation);
         }
 
         if (msg.type === 'journal' && !frames) {
@@ -657,12 +813,16 @@ function createDeviceGateway(options) {
 
     function reserveTurn(ws) {
       if (++turns > maxTurns) {
+        clearPcmIdle();
+        releaseRecording();
         frames = null;
         error(ws, 'session_turn_limit', { status: 429 });
         return false;
       }
       const quota = takeTranslation(ip);
       if (quota.allowed) return true;
+      clearPcmIdle();
+      releaseRecording();
       frames = null;
       error(ws, 'rate_limited', { status: 429, retryAfter: quota.retryAfterSeconds });
       return false;
@@ -670,6 +830,9 @@ function createDeviceGateway(options) {
 
     const ctrl = {
       receive,
+      onPong(payload) {
+        if (replay.confirm(awaitingReceipt, payload)) awaitingReceipt = null;
+      },
       limit,
       heartbeatMs,
       setWs(ws) {
@@ -694,7 +857,9 @@ function createDeviceGateway(options) {
         abort(false);
       },
       onClose() {
+        replay.disconnect(awaitingReceipt);
         sessions.delete(ctrl);
+        seenClientTurns.clear();
         lifetime.abort();
         abort(false);
         for (const fn of Array.from(idleWaiters)) {
@@ -713,6 +878,7 @@ function createDeviceGateway(options) {
       socket.on('error', () => socket.destroy());
       socket.setTimeout(5000, () => socket.destroy());
       if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
+      if (!secureUpgrade(req, env)) return reject(socket, 403, 'wss_required');
       if (req.url !== WS_PATH) return reject(socket, 404, 'not_found');
       const ip = clientKey(req);
       const rate = upgrades.take(ip, now());
@@ -819,6 +985,7 @@ function createDeviceGateway(options) {
   return {
     attach,
     journalHttp,
+    authorizeApi: (req, candidates) => authorize(req, candidates.filter(value => !conflicts.has(value))),
     health: () => ({
       wsPath: WS_PATH,
       draining,

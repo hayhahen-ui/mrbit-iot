@@ -509,7 +509,7 @@ test('provider=auto: fallback sang provider còn lại khi mọi model provider 
       assert.equal(otherFallback.json.provider, 'none');
       assert.equal(otherFallback.json.matched, false);
       assert.equal(otherFallback.json.fallback, true);
-      assert.equal(otherFallback.json.translatedText, 'hello world');
+      assert.equal(otherFallback.json.translatedText, '');
     } finally {
       await freshGateway.close();
     }

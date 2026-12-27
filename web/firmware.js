@@ -48,7 +48,7 @@ async function run(action) {
 }
 
 async function download() {
-  const response = await fetch('/es3c28p/manifest.json');
+  const response = await fetch('/firmware/es3c28p/manifest.json');
   const manifest = await response.json();
   const build = manifest.builds[0];
   const layout = [
@@ -57,13 +57,13 @@ async function download() {
     ['boot_app0.bin', 0xe000, 0x2000],
     ['firmware.bin', 0x10000, 0x640000]
   ];
-  if (manifest.name !== 'ES3C28P' || manifest.flashSize !== '16MB' ||
+  if (!response.ok || manifest.board.model !== 'ES3C28P' || manifest.board.flashSize !== '16MB' ||
       build.chipFamily !== 'ESP32-S3' || build.parts.length !== layout.length) throw new Error();
 
   return Promise.all(layout.map(async ([path, address, limit], i) => {
     const part = build.parts[i];
     if (part.offset !== address || part.path !== path || !/^[a-f0-9]{32}$/.test(part.md5)) throw new Error();
-    const file = await fetch('/es3c28p/' + path);
+    const file = await fetch('/firmware/es3c28p/' + path);
     const bytes = new Uint8Array(await file.arrayBuffer());
     if (!file.ok || !bytes.length || bytes.length > limit || bytes.length % 4) throw new Error();
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -215,7 +215,7 @@ async function save() {
     return display('Kiểm tra SSID (1–32 byte) và ký tự điều khiển trong WiFi.');
   if ((password && (passSize < 8 || passSize > 63)) || password === 'CHANGE_ME')
     return display('Mật khẩu WiFi cần 8–63 byte hoặc để trống cho mạng mở.');
-  if (!/^[!-~]{8,256}$/.test(token) || token === 'CHANGE_ME')
+  if (!/^[!-~]{8,256}$/.test(token) || token.includes(',') || token === 'CHANGE_ME')
     return display('DEVICE_TOKEN cần 8–256 ký tự ASCII in được, không có khoảng trắng.');
 
   clearCredentials();

@@ -234,6 +234,10 @@ test('HTTP routes: /flash, /mindmap-es3c28p, /api/firmware/es3c28p, /firmware/es
     const manifestRes = await httpGetBuffer(gw.port, '/firmware/es3c28p/manifest.json');
     assert.equal(manifestRes.status, 200);
     assert.equal(manifestRes.json.builds[0].chipFamily, 'ESP32-S3');
+    assert.equal(sha256Hex(manifestRes.buffer), apiFw.json.manifestSha256);
+    assert.equal(manifestRes.headers['x-content-sha256'], apiFw.json.manifestSha256);
+    const legacy = await httpGetBuffer(gw.port, '/es3c28p/manifest.json');
+    assert.deepEqual(legacy.buffer, manifestRes.buffer);
 
     for (const part of manifestRes.json.builds[0].parts) {
       const binRes = await httpGetBuffer(gw.port, `/firmware/es3c28p/${part.path}`);
@@ -831,4 +835,83 @@ test('UI /mindmap-es3c28p: 5 nhánh tương tác lọc, tìm kiếm, đóng/mở
   checks[2].checked = true;
   checks[0].handler();
   assert.equal(progressEl.textContent, 'Tiến độ phiên: 2/5 mục');
+});
+
+
+test('only one published ES3C28P package and manifest digest covers metadata', t => {
+  assert.equal(fs.existsSync(path.resolve(FIRMWARE_DIR, '../../es3c28p/firmware.bin')), false);
+  const dir = copyFirmwareDirToTemp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file));
+  manifest.version = 'tampered';
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  assert.equal(verifyFirmwarePackage(dir).code, 'manifest_checksum_mismatch');
+  manifest.otaVersion++;
+  fs.writeFileSync(file, JSON.stringify(manifest));
+  assert.equal(verifyFirmwarePackage(dir).code, 'build_guard');
+});
+
+test('repack refuses unguarded apps and preserves the published package on rejection', t => {
+  const dir = copyFirmwareDirToTemp();
+  const out = copyFirmwareDirToTemp();
+  t.after(() => {
+    for (const tmp of [dir, out]) fs.rmSync(tmp, { recursive: true, force: true });
+  });
+  fs.copyFileSync(path.join(dir, 'bootloader.bin'), path.join(dir, 'firmware.bin'));
+  assert.throws(() => packageEs3c28pFirmware({ buildDir: dir, outDir: out, bootApp0Path: path.join(dir, 'boot_app0.bin') }), /guarded/);
+  assert.equal(verifyFirmwarePackage(out).ok, true);
+});
+
+test('reject extra raw or Base64 images before publishing and serving', t => {
+  const dir = copyFirmwareDirToTemp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['firmware.bin.b64', 'backup.bin']) {
+    const extra = path.join(dir, name);
+    fs.writeFileSync(extra, 'unexpected');
+    assert.equal(verifyFirmwarePackage(dir).code, 'extra_image');
+    assert.throws(() => packageEs3c28pFirmware({ buildDir: FIRMWARE_DIR, outDir: dir, bootApp0Path: path.join(FIRMWARE_DIR, 'boot_app0.bin') }), /Extra firmware/);
+    fs.unlinkSync(extra);
+    assert.equal(verifyFirmwarePackage(dir).ok, true);
+  }
+});
+
+test('same release inputs produce identical bytes, manifest and sums regardless of packaging time and output directory', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'iot-repro-test-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const before = process.env.SOURCE_DATE_EPOCH;
+  delete process.env.SOURCE_DATE_EPOCH;
+  t.after(() => { if (before === undefined) delete process.env.SOURCE_DATE_EPOCH; else process.env.SOURCE_DATE_EPOCH = before; });
+  const pack = name => packageEs3c28pFirmware({ buildDir: FIRMWARE_DIR, outDir: path.join(root, name),
+    bootApp0Path: path.join(FIRMWARE_DIR, 'boot_app0.bin') });
+  assert.equal(pack('first').ok, true);
+  t.mock.timers.enable({ apis: ['Date'] });
+  t.mock.timers.setTime(Date.UTC(2030, 0, 1));
+  assert.equal(pack('second').ok, true);
+  for (const name of ['firmware.bin', 'manifest.json', 'SHA256SUMS', 'bootloader.bin', 'partitions.bin', 'boot_app0.bin']) {
+    assert.deepEqual(fs.readFileSync(path.join(root, 'first', name)), fs.readFileSync(path.join(root, 'second', name)));
+  }
+  process.env.SOURCE_DATE_EPOCH = 'not-an-epoch';
+  assert.throws(() => pack('invalid'), /SOURCE_DATE_EPOCH/);
+});
+
+test('release marker, manifest epoch and all six published files match the packager', t => {
+  const dir = copyFirmwareDirToTemp();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const options = { buildDir: FIRMWARE_DIR, outDir: dir, bootApp0Path: path.join(FIRMWARE_DIR, 'boot_app0.bin') };
+  const epoch = fs.readFileSync(path.resolve(__dirname, '../firmware/release-epoch.txt'), 'utf8').trim();
+  const pkg = packageEs3c28pFirmware(options);
+  assert.equal(pkg.board.generatedAt, new Date(Number(epoch) * 1000).toISOString());
+  const names = fs.readdirSync(dir);
+  assert.equal(names.length, 6);
+  for (const name of names) assert.deepEqual(fs.readFileSync(path.join(dir, name)), fs.readFileSync(path.join(FIRMWARE_DIR, name)));
+  const file = path.join(dir, 'firmware.bin');
+  const app = fs.readFileSync(file);
+  const marker = 'MRBIT ES3C28P NVS-ONLY ' + pkg.otaVersion;
+  const index = app.indexOf(marker);
+  assert.notEqual(index, -1);
+  app.write('MRBIT ES3C28P NVS-ONLY ' + (pkg.otaVersion - 1), index);
+  fs.writeFileSync(file, app);
+  assert.throws(() => packageEs3c28pFirmware({ ...options, buildDir: dir, outDir: path.join(dir, 'out') }), /Stale firmware/);
+  assert.throws(() => packageEs3c28pFirmware({ ...options, bootApp0Path: path.join(dir, 'missing') }), /boot_app0/);
 });

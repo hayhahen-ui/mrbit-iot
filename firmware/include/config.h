@@ -2,13 +2,12 @@
 #include <cstddef>
 #include <cstdint>
 
-// secrets.h (gitignored) chua WIFI_SSID/WIFI_PASSWORD/GATEWAY_WSS_URL/DEVICE_TOKEN
-// va tuy chon GATEWAY_CA_PEM. Khong co secrets.h -> dung secrets.example.h (CHANGE_ME)
-// va firmware tu choi ket noi (fail-safe), khong hardcode secret trong ma nguon.
-#if __has_include("secrets.h")
-#include "secrets.h"
-#else
-#include "secrets.example.h"
+// Provision credentials at runtime only. Reject local overlays even on developer builds.
+#if __has_include("secrets.h") || __has_include("gateway_ca_local.h")
+#error "Remove local credential headers before building. Use NVS provisioning."
+#endif
+#if defined(WIFI_SSID) || defined(WIFI_PASSWORD) || defined(DEVICE_TOKEN) || defined(DEVICE_ID) || defined(GATEWAY_WSS_URL) || defined(GATEWAY_CA_PEM) || defined(MRBIT_ALLOW_INSECURE) || defined(MRBIT_ENABLE_TX) || defined(MRBIT_ENABLE_LTE) || defined(MRBIT_ENABLE_5G)
+#error "Only runtime provisioning and verified TLS are supported. Cellular TX is disabled."
 #endif
 
 // Pinout ESP32-S3 N16R8 — CAM GPIO 35/36/37 (Octal PSRAM) va strapping 0/3/45/46.
@@ -95,7 +94,7 @@ constexpr unsigned long kWsStableSessionMs = 30000;   // chi reset backoff sau p
 constexpr unsigned long kFaultHoldMs = 2000;          // giu trang thai Fault (LED) roi ve Idle
 constexpr unsigned long kWifiRetryMs = 5000;
 constexpr unsigned long kWsRetryBaseMs = 5000;
-constexpr unsigned long kWsRetryMaxMs = 60000;
+constexpr unsigned long kWsRetryMaxMs = 16 * kWsRetryBaseMs;
 constexpr int kLedBlinkFastMs = 120;
 constexpr int kLedBlinkSlowMs = 250;
 constexpr uint32_t kPttDebounceMs = 25;

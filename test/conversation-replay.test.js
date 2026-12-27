@@ -40,7 +40,7 @@ function success(source, partnerLang) {
   };
 }
 
-function page(partner, handler) {
+function page(partner, handler, provision) {
   const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element()]));
   const el = id => elements.get(id);
   el('source-lang').value = 'vi';
@@ -67,13 +67,17 @@ function page(partner, handler) {
     SpeechRecognition: Recognition,
     SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
     speechSynthesis: synth,
-    document: { getElementById: el, createElement: () => new Element(), addEventListener() {} },
+    document: {
+      getElementById: el, createElement: () => new Element(),
+      addEventListener(event, callback) { this['on' + event] = callback; }
+    },
     navigator: { language: 'vi', userAgent: 'test' },
     setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
     clearTimeout(fn) { timers.delete(fn); },
     async fetch(url, options) {
+      if (provision && url.startsWith('/api/') && url !== '/api/conversation/turn') return provision(url);
       if (url === '/api/device/detect') return { ok: true, json: async () => ({}) };
-      assert.equal(url, '/api/conversation/turn');
+      assert.ok(['/api/conversation/turn', '/translate'].includes(url));
       const body = JSON.parse(options.body);
       requests.push({ ...body, signal: options.signal });
       return handler ? handler(body) : success(body.hintLang || (body.text === words.vi ? 'vi' : partner), body.partnerLang);
@@ -87,7 +91,7 @@ function page(partner, handler) {
     }
   }
   return {
-    el, spoken, requests, mics, synth, advance, timers,
+    el, spoken, requests, mics, synth, advance, timers, document: context.document,
     bubbles: el('conv-log').children,
     async type(text) {
       el('conv-manual').value = text;
@@ -96,34 +100,29 @@ function page(partner, handler) {
     },
     end() { synth.speaking = false; spoken.at(-1).onend(); advance(); },
     partner(code) { el('partner-lang').value = code; el('partner-lang').onchange(); },
-    replay(bubble, label) {
-      const row = bubble.children.find(child => child.className === 'bubble-replay');
-      assert.equal(row.children.length, 2);
-      row.children.find(button => button.textContent.includes(label)).click();
-    }
+    replayLatest() { el('btn-conv-replay-latest').click(); }
   };
 }
 
 for (const partner of ['en', 'ko', 'zh', 'ru']) {
-  test('replay cả hai phía vi ↔ ' + partner + ' giữ nguyên câu, giọng và locale khi đổi đối phương', async () => {
+  test('latest-only replay in both directions vi ↔ ' + partner + '; partner change invalidates playback', async () => {
     const ui = page(partner);
-    await ui.type(words.vi);
-    ui.end();
-    await ui.type(words[partner]);
-    ui.end();
-    ui.partner(partner === 'ko' ? 'en' : 'ko');
-    assert.equal(ui.bubbles.length, 2);
-    for (const [idx, from, to] of [[0, 'vi', partner], [1, partner, 'vi']]) {
-      for (const [label, code] of [['bản dịch', to], ['bản gốc', from]]) {
-        ui.replay(ui.bubbles[idx], label);
-        const u = ui.spoken.at(-1);
-        assert.equal(u.text, words[code]);
-        assert.equal(u.lang, locales[code]);
-        assert.equal(u.voice.lang, locales[code]);
-        ui.end();
-      }
+    for (const [from, to] of [['vi', partner], [partner, 'vi']]) {
+      await ui.type(words[from]);
+      ui.end();
+      ui.replayLatest();
+      const u = ui.spoken.at(-1);
+      assert.equal(u.text, words[to]);
+      assert.equal(u.lang, locales[to]);
+      assert.equal(u.voice.lang, locales[to]);
+      ui.end();
     }
-    assert.equal(ui.spoken.length, 6);
+    ui.partner(partner === 'ko' ? 'en' : 'ko');
+    ui.replayLatest();
+    assert.equal(ui.bubbles.length, 2);
+    assert.ok(ui.bubbles.every(b => b.children.every(c => c.className !== 'bubble-replay')));
+    assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+    assert.equal(ui.spoken.length, 4);
     assert.equal(ui.requests.length, 2);
     assert.equal(ui.mics.length, 0);
   });
@@ -142,13 +141,13 @@ test('Auto chỉ gửi ASR final, chờ loa kết thúc, replay không đổi l�
   await flush();
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.spoken[0].lang, 'en-US');
-  ui.replay(ui.bubbles[0], 'bản gốc');
+  ui.replayLatest();
   ui.spoken[0].onend();
   ui.advance();
   assert.equal(ui.mics.length, 1);
   ui.end();
   assert.equal(ui.mics[1].lang, 'en-US');
-  ui.replay(ui.bubbles[0], 'bản dịch');
+  ui.replayLatest();
   assert.ok(ui.mics[1].aborted);
   ui.mics[1].result('stale');
   ui.mics[1].onend();
@@ -216,10 +215,13 @@ test('đổi đối phương hoặc xóa lịch sử vô hiệu hóa cả HTTP v
   await ui.type(words.vi);
   answer(success('vi', 'ru'));
   await flush();
-  ui.replay(ui.bubbles[0], 'bản dịch');
+  ui.replayLatest();
   ui.el('btn-conv-clear').click();
   ui.end();
   assert.equal(ui.el('conv-log').children.length, 0);
+  const spoken = ui.spoken.length;
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, spoken);
   assert.equal(ui.mics.length, 0);
 });
 
@@ -337,7 +339,7 @@ test('TTS chia câu và đọc hết, không có timer hủy 10 giây; replay c�
   assert.equal(ui.timers.size, 0);
 });
 
-test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bóng luôn hiển thị, replay không gọi API', async () => {
+test('chỉ bản dịch mới nhất có thể nghe lại, không gọi API', async () => {
   const transIndex = html.indexOf('id="translation"');
   const quickReplayIndex = html.indexOf('id="btn-replay-translation"');
   const logIndex = html.indexOf('id="conv-log"');
@@ -350,11 +352,7 @@ test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bó
   await ui.type(words.vi);
   const bubble = ui.bubbles[0];
   const row = bubble.children.find(child => child.className === 'bubble-replay');
-  assert.ok(row && row.children.length === 2, 'mỗi bong bóng phải có 2 nút nghe lại');
-  assert.equal(row.children[0]['aria-label'], 'Nghe lại bản gốc');
-  assert.equal(row.children[1]['aria-label'], 'Nghe lại bản dịch');
-  assert.match(row.children[0].textContent, /bản gốc/);
-  assert.match(row.children[1].textContent, /bản dịch/);
+  assert.equal(row, undefined, 'lịch sử chỉ hiển thị, không phát lại');
   assert.equal(ui.el('conv-latest-trans').textContent, words.en);
   assert.equal(ui.el('btn-conv-replay-latest').disabled, false);
   assert.match(html, /id="btn-replay-translation"[^>]*disabled/, 'nút nghe lại nhanh bắt đầu ở trạng thái chờ bản dịch');
@@ -368,4 +366,257 @@ test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bó
   assert.equal(ui.el('btn-conv-replay-latest').textContent, '⏹ Dừng');
   ui.el('btn-conv-replay-latest').click();
   assert.equal(ui.el('btn-conv-replay-latest').textContent, '🔊 Nghe bản dịch mới nhất');
+});
+
+test('quick requestId ignores stale success and error after a newer response or language swap', async () => {
+  const pending = [];
+  const ui = page('ko', () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  function submit(value) {
+    ui.el('manual-text').value = value;
+    ui.el('btn-manual').click();
+  }
+  submit('first');
+  submit('second');
+  submit('third');
+  assert.deepEqual(ui.requests.map(r => r.signal.aborted), [true, true, false]);
+  pending[2].resolve(success('vi', 'ko'));
+  await flush();
+  pending[1].reject(new Error('late failure'));
+  pending[0].resolve(success('vi', 'en'));
+  await flush();
+  assert.equal(ui.el('translation').textContent, words.ko);
+  assert.equal(ui.el('status').textContent, 'Hoàn tất.');
+  assert.equal(ui.spoken.length, 1);
+  submit('fourth');
+  ui.el('btn-swap').click();
+  pending[3].resolve(success('vi', 'ko'));
+  await flush();
+  assert.equal(ui.el('translation').textContent, '');
+  assert.equal(ui.spoken.length, 1);
+});
+
+test('quick translation rejects unmatched, echo and wrong-language results before replay or speech', async () => {
+  for (const patch of [{ matched: false }, { translatedText: words.vi }, { target: 'en' },
+    { translatedText: '  ' }, { provider: 'none' }, { provider: null }]) {
+    const result = await success('vi', 'ko').json();
+    const ui = page('ko', () => ({ ok: true, json: async () => ({ ...result, ...patch }) }));
+    ui.el('manual-text').value = words.vi;
+    ui.el('btn-manual').click();
+    await flush();
+    assert.equal(ui.el('translation').textContent, '');
+    assert.equal(ui.el('btn-replay-translation').disabled, true);
+    assert.equal(ui.spoken.length, 0);
+  }
+});
+
+test('hiding the PWA invalidates quick translation while decoding a delayed JSON response', async () => {
+  let finish;
+  const ui = page('ko', () => ({ ok: true, json: () => new Promise(resolve => { finish = resolve; }) }));
+  ui.el('manual-text').value = words.vi;
+  ui.el('btn-manual').click();
+  await flush();
+  ui.document.hidden = true;
+  ui.document.onvisibilitychange();
+  assert.equal(ui.requests[0].signal.aborted, true);
+  finish(await success('vi', 'ko').json());
+  await flush();
+  assert.equal(ui.el('translation').textContent, '');
+  assert.equal(ui.el('status').textContent, '');
+  assert.equal(ui.spoken.length, 0);
+});
+
+test('provision requestId suppresses stale detection, claim chaining and profile display after token edits', async () => {
+  const pending = [];
+  const ui = page('ko', null, url => new Promise((resolve, reject) => {
+    pending.push({ url, reply: data => resolve({ ok: true, json: async () => data }), reject });
+  }));
+  ui.el('btn-claim').click();
+  ui.el('btn-claim').click();
+  pending[0].reject(new Error('late detect'));
+  pending[1].reply({ claimCode: 'stale' });
+  await flush();
+  assert.equal(pending.length, 3);
+  assert.match(ui.el('provision-status').textContent, /Đang xin/);
+  pending[2].reply({ claimCode: 'current' });
+  await flush();
+  assert.equal(pending[3].url, '/api/provision/profile');
+  ui.el('provision-token').oninput();
+  pending[3].reply({ platform: 'old' });
+  await flush();
+  assert.equal(ui.el('provision-output').children.length, 0);
+  assert.equal(ui.el('provision-status').textContent, '');
+});
+
+test('starting a new turn clears the prior replay immediately, including while HTTP is pending', async () => {
+  let answer;
+  let count = 0;
+  const ui = page('en', () => ++count === 1 ? success('vi', 'en') : new Promise(resolve => { answer = resolve; }));
+  await ui.type(words.vi);
+  ui.end();
+  await ui.type(words.en);
+  const spoken = ui.spoken.length;
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, spoken);
+  answer(success('en', 'en'));
+  await flush();
+  ui.end();
+  ui.replayLatest();
+  assert.equal(ui.spoken.at(-1).text, words.vi);
+  assert.equal(ui.requests.length, 2);
+  ui.end();
+});
+
+test('manual speaker selection clears replay before the microphone captures the next turn', async () => {
+  const ui = page('en');
+  await ui.type(words.vi);
+  ui.end();
+  ui.replayLatest();
+  const oldReplay = ui.spoken.at(-1);
+  ui.el('btn-conv-partner').click();
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  assert.equal(ui.synth.speaking, false);
+  assert.equal(ui.mics[0].lang, 'en-US');
+  oldReplay.onend();
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, 2);
+  assert.equal(ui.mics.length, 1);
+  assert.equal(ui.mics[0].aborted, undefined);
+  assert.equal(ui.bubbles.length, 1);
+});
+
+test('the first nonempty automatic recognition result makes the previous translation non-replayable', async () => {
+  const ui = page('en');
+  ui.el('btn-conv-mic').click();
+  ui.mics[0].result(words.vi);
+  ui.advance(3000);
+  await flush();
+  ui.end();
+  const next = ui.mics[1];
+  next.result('   ', false);
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, false);
+  next.result(words.en, false);
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, 1);
+  assert.equal(next.aborted, undefined);
+  next.result(words.en);
+  ui.advance(3000);
+  await flush();
+  assert.equal(ui.requests.length, 2);
+  assert.equal(ui.el('conv-latest-trans').textContent, words.vi);
+});
+
+test('clear removes latest translation and stops an active replay including late speech callbacks', async () => {
+  const ui = page('en');
+  await ui.type(words.vi);
+  ui.end();
+  const button = ui.el('btn-conv-replay-latest');
+  button.click();
+  const stale = ui.spoken.at(-1);
+  assert.equal(ui.spoken.length, 2);
+  ui.el('btn-conv-clear').click();
+  stale.onend();
+  ui.advance();
+  assert.equal(ui.el('conv-log').children.length, 0);
+  assert.equal(ui.el('conv-latest-trans').textContent, '—');
+  assert.equal(ui.el('conv-latest').dataset.text, undefined);
+  assert.equal(ui.el('conv-latest').dataset.lang, undefined);
+  assert.equal(button.disabled, true);
+  button.click();
+  assert.equal(ui.spoken.length, 2);
+  assert.equal(ui.requests.length, 1);
+  await ui.type(words.vi);
+  assert.equal(button.disabled, false);
+  assert.equal(ui.el('conv-latest-trans').textContent, words.en);
+});
+
+test('switching to conversation retires pending quick JSON and switching back disables old conversation replay', async () => {
+  let finish;
+  const ui = page('en', body => body.partnerLang ? success('vi', 'en') :
+    { ok: true, json: () => new Promise(resolve => { finish = resolve; }) });
+  const submit = () => { ui.el('manual-text').value = words.vi; ui.el('btn-manual').click(); };
+  submit();
+  await flush();
+  await ui.type(words.vi);
+  assert.equal(ui.requests[0].signal.aborted, true);
+  finish(await success('vi', 'ko').json());
+  await flush();
+  ui.el('btn-replay-translation').click();
+  assert.equal(ui.spoken.length, 1);
+  submit();
+  ui.replayLatest();
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  assert.equal(ui.spoken.length, 1);
+});
+
+test('clear, visibility and token changes retire quick playback and both pending modes', async () => {
+  for (const action of ['hide', 'token', 'clear']) {
+    const ui = page('ko', () => success('vi', 'ko'));
+    ui.el('manual-text').value = words.vi;
+    ui.el('btn-manual').click();
+    await flush();
+    assert.equal(ui.el('btn-replay-translation').disabled, false);
+    if (action === 'hide') { ui.document.hidden = true; ui.document.onvisibilitychange(); }
+    if (action === 'token') ui.el('provision-token').oninput();
+    if (action === 'clear') ui.el('btn-conv-clear').click();
+    ui.el('btn-replay-translation').click();
+    assert.equal(ui.el('btn-replay-translation').disabled, true);
+    assert.equal(ui.spoken.length, 1);
+  }
+});
+
+test('PTT submits only final speech once, even with late interim and repeated end', async () => {
+  const ui = page('ko', () => success('vi', 'ko'));
+  const ptt = ui.el('btn-ptt');
+  ptt.onpointerdown({ preventDefault() {} });
+  const first = ui.mics[0];
+  first.result('draft', false);
+  ptt.onpointerup();
+  first.onend();
+  assert.equal(ui.requests.length, 0);
+  ptt.onpointerdown({ preventDefault() {} });
+  const next = ui.mics[1];
+  first.result('old');
+  next.onresult({ results: [
+    Object.assign([{ transcript: 'ok' }], { isFinal: true }),
+    Object.assign([{ transcript: 'draft' }], { isFinal: false })
+  ] });
+  ptt.onpointerup();
+  next.onend();
+  next.onend();
+  await flush();
+  assert.deepEqual(ui.requests.map(r => r.text), ['ok']);
+  assert.equal(ui.spoken.length, 1);
+});
+
+test('stale confirmation cannot restore history after clear or send the same phrase twice', async () => {
+  const ui = page('en', body => body.hintLang ? success('vi', 'en') :
+    { status: 422, ok: false, json: async () => ({ needsConfirmation: true }) });
+  await ui.type('OK');
+  const old = ui.el('conv-candidates').children[0];
+  ui.el('btn-conv-clear').click();
+  old.click();
+  await flush();
+  assert.equal(ui.requests.length, 1);
+  await ui.type('OK');
+  const current = ui.el('conv-candidates').children[0];
+  current.click();
+  current.click();
+  await flush();
+  assert.equal(ui.requests.length, 3);
+  assert.equal(ui.spoken.length, 1);
+});
+
+test('onend ends that recognition generation, even before auto restart', async () => {
+  const ui = page('ko');
+  ui.el('btn-conv-mic').click();
+  const old = ui.mics[0];
+  old.result('first');
+  old.onend();
+  old.result('stale');
+  ui.advance(500);
+  ui.advance(3000);
+  await flush();
+  assert.deepEqual(ui.requests.map(r => r.text), ['first']);
 });

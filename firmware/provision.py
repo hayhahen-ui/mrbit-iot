@@ -22,7 +22,7 @@ def ask_config():
         raise ValueError
     if not 1 <= len(ssid.encode()) <= 32 or (password and not 8 <= len(password.encode()) <= 63):
         raise ValueError
-    if not re.fullmatch(r"[!-~]{1,256}", token) or "\0" in ssid + password:
+    if not re.fullmatch(r"[!-~]{8,256}", token) or token == "CHANGE_ME" or "," in token or "\0" in ssid + password:
         raise ValueError
     return dict(op="provision", deviceId=device, ssid=ssid, password=password, token=token)
 

@@ -16,8 +16,11 @@ function validateApiKey(raw) {
 function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) {
   const cleanKey = validateApiKey(key);
   const safeTimeout = Math.max(50, Math.floor(Number(timeout) || 20000));
-  const keepAliveMs = Math.max(25, Math.floor(Number(options.keepAliveMs) || 8000));
+  const keepAliveMs = Math.min(8000, Math.max(25, Math.floor(Number(options.keepAliveMs) || 4000)));
   const maxBufferedBytes = Math.max(640, Math.floor(Number(options.maxBufferedBytes) || 512 * 1024));
+  const maxReplayBytes = Math.min(60 * 32000, Math.max(640,
+    Math.floor(Number(options.maxReplayBytes) || 60 * 32000)));
+  const maxChunks = Math.ceil(maxReplayBytes / 640);
   const maxReconnects = Number.isInteger(options.maxReconnects) ? Math.max(0, options.maxReconnects) : 1;
   const reconnectBaseMs = Math.max(0, Math.floor(Number(options.reconnectBaseMs) || 0));
   let reconnectTimer = null;
@@ -51,26 +54,26 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
   });
   const endpointUrl = 'wss://api.deepgram.com/v1/listen?' + query;
 
-  const pending = [];
-  let pendingBytes = 0;
-  const unflushedChunks = [];
-  let unflushedBytes = 0;
-  let replayable = true;
-  const parts = [];
-  let finalCoveredSec = 0;
-  let sawFinalTiming = false;
+  // A turn owns one bounded PCM journal. The cursor belongs to an upstream
+  // socket generation, never to the caller or to the previous conversation.
+  const chunks = [];
+  let retainedBytes = 0;
+  let cursor = 0;
+  let flushTimer = null;
+  let closeSent = false;
+  const finals = [];
+  let finalBytes = 0;
+  let finalEnd = 0;
 
   let socket = null;
   let socketSentBytes = 0;
   let stopping = false;
   let done = false;
-  let metadataReceived = false;
   let abortedByCaller = false;
   let noReconnect = false;
   let reconnects = 0;
   let failureReason = null;
   let failureMeta = null;
-  let lastSendAt = Date.now();
   let keepAliveTimer = null;
   let resolveResult;
 
@@ -86,7 +89,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
 
   function clearKeepAlive() {
     if (keepAliveTimer) {
-      clearInterval(keepAliveTimer);
+      clearTimeout(keepAliveTimer);
       keepAliveTimer = null;
     }
   }
@@ -107,10 +110,9 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
     clearTimeout(timer);
     if (reconnectTimer) clearTimeout(reconnectTimer);
     clearKeepAlive();
-    pending.length = 0;
-    pendingBytes = 0;
-    unflushedChunks.length = 0;
-    unflushedBytes = 0;
+    clearTimeout(flushTimer);
+    chunks.length = 0;
+    finals.length = 0;
     const ws = socket;
     socket = null;
     resolveResult(text);
@@ -137,72 +139,115 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
   }
 
   function tryReconnect(prevSocket, closeCode) {
-    if (
-      done ||
-      stopping ||
-      abortedByCaller ||
-      noReconnect ||
-      !replayable ||
-      reconnects >= maxReconnects
-    ) {
+    if (done || prevSocket !== socket || abortedByCaller || noReconnect || reconnects >= maxReconnects) {
       return false;
     }
     reconnects += 1;
-    parts.length = 0; finalCoveredSec = 0; sawFinalTiming = false; // discard old finals
+    // Detach first: late events and synchronous close callbacks are stale.
+    socket = null;
     clearKeepAlive();
+    clearTimeout(flushTimer);
+    flushTimer = null;
+    finals.length = 0;
+    finalBytes = 0;
+    finalEnd = 0;
     terminateSocket(prevSocket);
     log?.('reconnect', { attempt: reconnects, code: closeCode || 0 });
-    pending.length = 0;
-    pendingBytes = 0;
-    for (const chunk of unflushedChunks) {
-      pending.push(chunk);
-      pendingBytes += chunk.length;
-    }
-    const delay = reconnectBaseMs ? reconnectBaseMs * 2 ** (reconnects - 1) : 0;
+    const delay = reconnectBaseMs * 2 ** (reconnects - 1);
     if (delay > 0) {
-      reconnectTimer = setTimeout(() => { reconnectTimer = null; if (!done && !stopping) connectSocket(); }, delay);
+      reconnectTimer = setTimeout(() => { reconnectTimer = null; connectSocket(); }, delay);
       reconnectTimer.unref?.();
     } else connectSocket();
     return true;
   }
 
-  function startKeepAlive(ws) {
+  function rawSend(ws, item) {
+    try {
+      ws.send(item, err => {
+        if (err && !done && socket === ws && !tryReconnect(ws, 0)) fail('send_failed');
+      });
+      if (socket !== ws || done) return false;
+      armKeepAlive(ws);
+      return true;
+    } catch (_) {
+      if (!tryReconnect(ws, 0) && socket === ws) fail('send_failed');
+      return false;
+    }
+  }
+
+  function flush(ws) {
+    if (done || ws !== socket || ws.readyState !== WebSocket.OPEN || flushTimer) return;
+    const defer = () => {
+      flushTimer = setTimeout(() => { flushTimer = null; flush(ws); }, 5);
+      flushTimer.unref?.();
+    };
+    // Bound both the ws write queue and work per event-loop iteration.
+    for (let sent = 0; cursor < chunks.length; sent++) {
+      const item = chunks[cursor];
+      if (sent >= 64 || (ws.bufferedAmount || 0) + item.length > maxBufferedBytes) return defer();
+      if (!rawSend(ws, item)) return;
+      cursor++;
+      socketSentBytes += item.length;
+    }
+    if (stopping && !closeSent) {
+      const close = JSON.stringify({ type: 'CloseStream' });
+      if ((ws.bufferedAmount || 0) + Buffer.byteLength(close) > maxBufferedBytes) return defer();
+      closeSent = true;
+      rawSend(ws, close);
+    }
+  }
+
+  function armKeepAlive(ws) {
+    if (done || stopping || ws !== socket || ws.readyState !== WebSocket.OPEN) return;
+    // Reset the idle deadline on a successful write. The old periodic check
+    // could skip just after PCM, then postpone KeepAlive for up to 16 seconds.
     clearKeepAlive();
-    keepAliveTimer = setInterval(() => {
-      if (done || stopping || ws !== socket) {
-        clearKeepAlive();
+    keepAliveTimer = setTimeout(() => {
+      keepAliveTimer = null;
+      if (done || stopping || ws !== socket || ws.readyState !== WebSocket.OPEN) return;
+      const keepAlive = JSON.stringify({ type: 'KeepAlive' });
+      if ((ws.bufferedAmount || 0) + Buffer.byteLength(keepAlive) > maxBufferedBytes) {
+        if (!tryReconnect(ws, 0)) fail('backpressure');
         return;
       }
-      if (ws.readyState !== WebSocket.OPEN) return;
-      if (Date.now() - lastSendAt < Math.max(10, keepAliveMs - 5)) return;
-      try {
-        ws.send(JSON.stringify({ type: 'KeepAlive' }));
-        lastSendAt = Date.now();
-      } catch (_) {
-        if (!tryReconnect(ws, 0)) fail('keepalive_send_failed');
-      }
+      rawSend(ws, keepAlive);
     }, keepAliveMs);
     keepAliveTimer.unref?.();
   }
 
-  function rawSendOnOpen(ws, item) {
-    const len = typeof item === 'string' ? Buffer.byteLength(item) : item.length;
-    if ((ws.bufferedAmount || 0) + len > maxBufferedBytes) {
-      noReconnect = true;
-      fail('backpressure');
-      return false;
+  function addFinal(text, msg) {
+    // Compare half-open ranges in PCM samples so adjacent decimal timestamps
+    // (e.g. 0.1 + 0.2 and 0.3) cannot create a spurious overlap.
+    const timed = Number.isFinite(msg.start) && msg.start >= 0 &&
+      Number.isFinite(msg.duration) && msg.duration >= 0;
+    const start = timed ? Math.round(msg.start * 16000) : null;
+    const end = timed ? Math.max(start + 1, Math.round((msg.start + msg.duration) * 16000)) : null;
+    if (timed) {
+      if (!Number.isSafeInteger(end)) return fail('ambiguous_final');
+      // An empty, timed final can acknowledge silence without replacing speech.
+      finalEnd = Math.max(finalEnd, end);
     }
-    try {
-      ws.send(item);
-      lastSendAt = Date.now();
-      if (Buffer.isBuffer(item) || item instanceof Uint8Array) {
-        socketSentBytes += item.length;
+    if (!text) return;
+    let insert = finals.length;
+    if (timed) {
+      // A cumulative revision supersedes *every* range it contains. Keep its
+      // first arrival position if untimed segments prevent a chronological sort.
+      for (let i = finals.length - 1; i >= 0; --i) {
+        const old = finals[i];
+        if (old.start === null || end <= old.start || start >= old.end) continue;
+        if (old.start <= start && old.end >= end) {
+          if (old.start === start && old.end === end && old.text !== text) return fail('ambiguous_final');
+          return; // duplicate or late subset of a longer final
+        }
+        if (start > old.start || end < old.end) return fail('ambiguous_final');
+        finalBytes -= Buffer.byteLength(old.text);
+        finals.splice(i, 1);
+        insert = i;
       }
-      return true;
-    } catch (_) {
-      if (!tryReconnect(ws, 0)) fail('send_failed');
-      return false;
     }
+    finalBytes += Buffer.byteLength(text);
+    if (finals.length >= maxChunks || finalBytes > 64 * 1024) return fail('result_limit');
+    finals.splice(insert, 0, { start, end, text });
   }
 
   function connectSocket() {
@@ -223,6 +268,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
 
     socket = ws;
     socketSentBytes = 0;
+    cursor = 0;
+    closeSent = false;
 
     ws.on('unexpected-response', (req, res) => {
       if (ws !== socket || done) {
@@ -234,6 +281,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
       const rawRetry = Number(res?.headers?.['retry-after']);
       const retryAfterSeconds =
         Number.isFinite(rawRetry) && rawRetry > 0 ? Math.ceil(rawRetry) : undefined;
+      if (statusCode >= 400 && statusCode < 500) noReconnect = true;
       try {
         res?.resume?.();
         res?.destroy?.();
@@ -241,9 +289,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
       } catch (_) {
         // ignore cleanup errors
       }
-      if (statusCode === 401 || statusCode === 403 || statusCode === 429 || (statusCode >= 400 && statusCode < 500)) {
-        noReconnect = true;
-      }
+      if (ws !== socket || done) return;
       const code = statusCode ? `http_${statusCode}` : 'unexpected_response';
       if (!noReconnect && tryReconnect(ws, statusCode)) return;
       fail(code, { statusCode: statusCode || undefined, retryAfterSeconds });
@@ -260,17 +306,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
         terminateSocket(ws);
         return;
       }
-      lastSendAt = Date.now();
-      const queued = pending.splice(0, pending.length);
-      pendingBytes = 0;
-      for (const item of queued) {
-        if (!rawSendOnOpen(ws, item)) return;
-      }
-      if (stopping) {
-        rawSendOnOpen(ws, JSON.stringify({ type: 'CloseStream' }));
-      } else {
-        startKeepAlive(ws);
-      }
+      if (!stopping) armKeepAlive(ws);
+      flush(ws);
     });
 
     ws.on('message', (data) => {
@@ -288,37 +325,33 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
           ? msg.channel.alternatives
           : null;
         const first = alternatives && alternatives.length > 0 ? alternatives[0] : null;
-        const text = first && typeof first.transcript === 'string' ? first.transcript.trim() : '';
-        if (msg.is_final) {
-          if (text) parts.push(text);
-          if (Number.isFinite(msg.start) && Number.isFinite(msg.duration)) {
-            sawFinalTiming = true;
-            finalCoveredSec = Math.max(finalCoveredSec, msg.start + msg.duration);
-          }
-          replayable = true; // keep PCM for whole-recording replay on reconnect (Devin)
+        if (msg.is_final === true && typeof first?.transcript === 'string') {
+          addFinal(first.transcript.trim(), msg);
         }
         return;
       }
 
       if (msg.type === 'Metadata') {
-        if (typeof msg.duration === 'number' && Number.isFinite(msg.duration)) {
-          const expectedSec = socketSentBytes / 32000;
-          // Detect truncated stream where processed audio duration is substantially shorter than sent PCM
-          if (
-            expectedSec > 0 &&
-            (msg.duration <= 0 || Math.abs(msg.duration - expectedSec) > Math.max(0.05, expectedSec * 0.5) ||
-             (sawFinalTiming && finalCoveredSec + 0.005 < expectedSec * 0.9))
-          ) {
-            noReconnect = true;
-            fail('duration_short', { expectedSec: Number(expectedSec.toFixed(3)), actualSec: msg.duration });
-            return;
+        if (!stopping || !closeSent) return;
+        if (!Number.isFinite(msg.duration)) return fail('missing_metadata');
+        // Only Metadata measures audio received. Even a one-frame loss fails.
+        const expectedSec = socketSentBytes / 32000;
+        if (expectedSec > 0 && (msg.duration <= 0 || Math.abs(msg.duration - expectedSec) > 0.005)) {
+          return fail('duration_short', { expectedSec, actualSec: msg.duration });
+        }
+        if (finals.length && finals.every(part => part.start !== null)) {
+          finals.sort((a, b) => a.start - b.start);
+          // Speech can end before PCM. Allow one trailing frame plus clock
+          // rounding, capped proportionally for very short clips. Mixed timing
+          // has no reliable endpoint, so preserve arrival order and skip this test.
+          const speechEnd = finalEnd / 16000;
+          const tailTolerance = 0.005 + Math.min(0.020, expectedSec * 0.1);
+          if (speechEnd + tailTolerance < expectedSec) {
+            return fail('incomplete_final', { expectedSec, speechEnd });
           }
         }
-        if (stopping) {
-          metadataReceived = true;
-          onSuccess?.();
-          settle(parts.join(' '));
-        }
+        onSuccess?.();
+        settle(finals.map(part => part.text).join(' '));
         return;
       }
 
@@ -333,7 +366,7 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
       if (tryReconnect(ws, code)) return;
       // Even on clean 1000 close, missing Metadata after CloseStream means the final tail
       // was never confirmed flushed — fail over to Groq WAV fallback instead of returning partial text.
-      if (stopping && code === 1000 && !metadataReceived) {
+      if (stopping && code === 1000) {
         fail('missing_metadata', { closeCode: code });
         return;
       }
@@ -343,53 +376,33 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
 
   connectSocket();
 
+  function handOffDuringBackoff() {
+    if (!reconnectTimer || !options.batchOnGap) return false;
+    failureReason = 'reconnect_gap';
+    settle(null);
+    return true;
+  }
+
   function send(data) {
-    if (done) return;
-    const isBinary = Buffer.isBuffer(data) || data instanceof Uint8Array;
-    if (isBinary && !stopping) {
-      if (replayable && unflushedBytes + data.length <= maxBufferedBytes) {
-        unflushedChunks.push(data);
-        unflushedBytes += data.length;
-      } else {
-        replayable = false;
-        unflushedChunks.length = 0;
-        unflushedBytes = 0;
-      }
+    if (done || stopping || handOffDuringBackoff()) return;
+    if (!(Buffer.isBuffer(data) || data instanceof Uint8Array) || !data.length || data.length > maxBufferedBytes) {
+      return fail('backpressure');
     }
-
-    if (!socket) {
-      fail(failureReason || 'socket_closed');
-      return;
+    if (chunks.length >= maxChunks || retainedBytes + data.length > maxReplayBytes) return fail('replay_limit');
+    if ((!reconnects && retainedBytes - socketSentBytes + data.length > maxBufferedBytes) ||
+        (socket?.readyState === WebSocket.OPEN && (socket.bufferedAmount || 0) >= maxBufferedBytes)) {
+      return fail('backpressure');
     }
-
-    if (socket.readyState === WebSocket.CONNECTING) {
-      const len = typeof data === 'string' ? Buffer.byteLength(data) : data.length;
-      if (pendingBytes + len > maxBufferedBytes) {
-        noReconnect = true;
-        fail('backpressure');
-        return;
-      }
-      pending.push(data);
-      pendingBytes += len;
-      return;
-    }
-
-    if (socket.readyState === WebSocket.OPEN) {
-      rawSendOnOpen(socket, data);
-      return;
-    }
-
-    if (!tryReconnect(socket, 0)) {
-      fail(failureReason || 'socket_not_open');
-    } else if (!done) {
-      send(data);
-    }
+    chunks.push(Buffer.from(data));
+    retainedBytes += data.length;
+    if (socket?.readyState === WebSocket.OPEN) flush(socket);
+    else if (socket && socket.readyState !== WebSocket.CONNECTING && !tryReconnect(socket, 0)) fail('socket_not_open');
   }
 
   async function finish(signal, finishTimeoutMs) {
     signal.throwIfAborted();
     const waitMs = Math.max(25, Math.min(safeTimeout, Math.floor(Number(finishTimeoutMs) || safeTimeout)));
-    if (!done && !stopping) {
+    if (!done && !stopping && !handOffDuringBackoff()) {
       stopping = true;
       clearKeepAlive();
       clearTimeout(timer);
@@ -400,8 +413,8 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
       timer.unref?.();
       signal.addEventListener('abort', cancel, { once: true });
       if (socket && socket.readyState === WebSocket.OPEN) {
-        rawSendOnOpen(socket, JSON.stringify({ type: 'CloseStream' }));
-      } else if (!socket || socket.readyState !== WebSocket.CONNECTING) {
+        flush(socket);
+      } else if (!reconnectTimer && (!socket || socket.readyState !== WebSocket.CONNECTING) && !tryReconnect(socket, 0)) {
         fail(failureReason || 'socket_closed');
       }
     } else if (!done) {

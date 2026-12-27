@@ -19,8 +19,12 @@
 #include "ptt.h"
 #include "ws_client.h"
 
-#if __has_include("gateway_ca_local.h")
-#include "gateway_ca_local.h"
+#ifdef MRBIT_BOARD_ES3C28P
+#include "ota_policy.h"
+namespace ota {
+bool enroll(const std::string& hex);
+bool update(const std::string& args);
+}
 #endif
 
 // Luong E2E /ws/audio:
@@ -40,7 +44,7 @@ WssClient wss;
 pcm::Framer framer;
 DisplayEs3 display;
 
-// Cau hinh provisioning: NVS (namespace "mrbit") thang secrets.h neu co.
+// Cau hinh provisioning: NVS (namespace "mrbit").
 // Khong co API key cloud tren thiet bi; chi WiFi + device token rieng tung may.
 struct ProvisionedCfg {
   String ssid, pass, url, deviceId, token;
@@ -52,14 +56,8 @@ int gTouchZone = -1;
 bool gCaOk = false;
 
 void loadProvisionedCfg() {
-  gCfg.ssid = WIFI_SSID;
-  gCfg.pass = WIFI_PASSWORD;
-  gCfg.url = GATEWAY_WSS_URL;
-  gCfg.deviceId = DEVICE_ID;
-  gCfg.token = DEVICE_TOKEN;
-#ifdef MRBIT_BOARD_ES3C28P
-  if (gCfg.url == "wss://iot.example.com/ws") gCfg.url = "wss://mrbit-iot.onrender.com/ws/audio";
-#endif
+  gCfg = ProvisionedCfg{};
+  gCfg.url = "wss://mrbit-iot.onrender.com/ws/audio";
   Preferences prefs;
   if (prefs.begin("mrbit", true)) {
     if (prefs.isKey("wifi_ssid")) gCfg.ssid = prefs.getString("wifi_ssid", gCfg.ssid);
@@ -90,11 +88,20 @@ bool isValidProvValue(const String& key, const String& val) {
 // Tuyet doi KHONG in wifi_pass / device_token ra serial log.
 void pollSerialProvisioning() {
   static String line;
+  static bool overflow = false;
   while (Serial.available() > 0) {
     const char c = static_cast<char>(Serial.read());
     if (c == '\n' || c == '\r') {
+      if (overflow) {
+        overflow = false;
+        line = "";
+        Serial.println("MRBIT INVALID");
+        continue;
+      }
       line.trim();
-      if (line == "MRBIT?") {
+      if (line == "MRBIT WEB?") {
+        Serial.println("MRBIT ES3C28P WEB READY");
+      } else if (line == "MRBIT?") {
         Serial.println("MRBIT ES3C28P READY");
       } else if (line.startsWith("{")) {
         const std::string raw(line.c_str(), line.length());
@@ -118,8 +125,13 @@ void pollSerialProvisioning() {
             if (hasGwUrl && !gwUrl.empty()) {
               prefs.putString("gw_url", gwUrl.c_str());
             }
+            const bool saved = prefs.getString("device_id") == dev.c_str() &&
+                prefs.getString("wifi_ssid") == ssid.c_str() && prefs.isKey("wifi_pass") &&
+                prefs.getString("wifi_pass") == pass.c_str() &&
+                prefs.getString("device_token") == tok.c_str() &&
+                (gwUrl.empty() || prefs.getString("gw_url") == gwUrl.c_str());
             prefs.end();
-            Serial.println("MRBIT SAVED");
+            Serial.println(saved ? "MRBIT SAVED" : "MRBIT INVALID");
           } else {
             Serial.println("MRBIT INVALID");
           }
@@ -138,8 +150,10 @@ void pollSerialProvisioning() {
             Preferences prefs;
             if (prefs.begin("mrbit", false)) {
               prefs.putString(key.c_str(), val.c_str());
+              const bool saved = prefs.isKey(key.c_str()) && prefs.getString(key.c_str()) == val;
               prefs.end();
-              Serial.printf("[prov] saved %s (len=%u)\n", key.c_str(),
+              if (!saved) Serial.println("MRBIT INVALID");
+              else Serial.printf("[prov] saved %s (len=%u)\n", key.c_str(),
                             static_cast<unsigned>(val.length()));
             }
           }
@@ -160,14 +174,26 @@ void pollSerialProvisioning() {
             tokSet ? static_cast<unsigned>(gCfg.token.length()) : 0u,
             gCfg.url.c_str(),
             gCaOk ? 1 : 0);
+#ifdef MRBIT_BOARD_ES3C28P
+      } else if (line.startsWith("ota_key ")) {
+        Serial.println(ota::enroll(line.substring(8).c_str()) ? "OTA ENROLLED" : "OTA REJECTED");
+      } else if (line.startsWith("ota_install ")) {
+        if (fsm.state == State::Idle && WiFi.status() == WL_CONNECTED && time(nullptr) > 1700000000) {
+          wss.closeNow("ota");
+          if (ota::update(line.substring(12).c_str())) ESP.restart();
+        }
+        Serial.println("OTA REJECTED");
+#endif
       } else if (line == "prov_reboot") {
         Serial.println("[prov] reboot");
         delay(50);
         ESP.restart();
       }
       line = "";
-    } else if (line.length() < 1024) {
+    } else if (line.length() < 1024 && c != '\0') {
       line += c;
+    } else {
+      overflow = true;
     }
   }
 }
@@ -178,14 +204,13 @@ bool gWifiBegun = false;
 bool gTimeConfigured = false;
 bool gWasWsConnected = false;
 bool gHelloSent = false;
-bool gHelloReady = false;
+proto::VoiceTurn voice;
 bool gTtsStopReceived = false;
 uint32_t gWsOpenMs = 0;
 uint32_t gLastWifiAttemptMs = 0;
 uint32_t gTurnStartMs = 0;
 uint32_t gLastBinaryMs = 0;
 uint32_t gPlaybackStartMs = 0;
-uint32_t gTurnSeq = 0;
 size_t gFramesSent = 0;
 size_t gServerMaxFrames = cfg::kDefaultMaxFrames;
 std::string gActiveTurnId;
@@ -213,9 +238,6 @@ bool secretsLookValid() {
 }
 
 String loadGatewayCaPem() {
-#if defined(GATEWAY_CA_PEM)
-  if (strlen(GATEWAY_CA_PEM) > 0) return String(GATEWAY_CA_PEM);
-#endif
   if (LittleFS.begin(false)) {
     File f = LittleFS.open("/certs/gateway_ca.pem", "r");
     if (f) {
@@ -236,13 +258,14 @@ void enterTurnFault(const char* reason, uint32_t now, bool closeWs) {
   audio.micEnable(false);
   audio.ampEnable(false);
   framer.reset();
+  wss.endStream();
+  if (wss.ready()) voice.abort();
   gActiveTurnId.clear();
   gTtsStopReceived = false;
   if (closeWs) {
     wss.closeNow(reason);
     gWasWsConnected = false;
     gHelloSent = false;
-    gHelloReady = false;
   } else {
     wss.discardBinary();
   }
@@ -255,12 +278,13 @@ void enterFault(const char* reason, uint32_t now) {
 
 void sendAbortForActiveTurn() {
   if (!wss.connected()) return;
-  const std::string ab = proto::buildAbort(gActiveTurnId.empty() ? nullptr : gActiveTurnId.c_str());
+  const std::string ab = voice.abort();
   wss.sendText(ab.data(), ab.size());
   wss.discardBinary();
 }
 
 void endPlayback(uint32_t now) {
+  wss.endStream();
   (void)now;
   audio.ampEnable(false);  // mute ngay; giu WSS mo cho luot sau (ping giu song)
   wss.discardBinary();
@@ -275,7 +299,6 @@ void maintainSessionHello(uint32_t now) {
     if (gWasWsConnected) {
       gWasWsConnected = false;
       gHelloSent = false;
-      gHelloReady = false;
       gActiveTurnId.clear();
       gTtsStopReceived = false;
     }
@@ -284,12 +307,10 @@ void maintainSessionHello(uint32_t now) {
   if (!gWasWsConnected) {
     gWasWsConnected = true;
     gHelloSent = false;
-    gHelloReady = false;
     gWsOpenMs = now;
   }
   if (!gHelloSent) {
-    const std::string hello = proto::buildHello(cfg::kSourceLang, cfg::kTargetLang);
-    if (!wss.sendText(hello.data(), hello.size())) {
+    if (!wss.sendHello(voice)) {
       wss.closeNow("hello_send");
       return;
     }
@@ -297,7 +318,7 @@ void maintainSessionHello(uint32_t now) {
     Serial.println("[wss] sent hello");
     return;
   }
-  if (!gHelloReady && (now - gWsOpenMs) > cfg::kHelloTimeoutMs) {
+  if (!wss.ready() && (now - gWsOpenMs) > cfg::kHelloTimeoutMs) {
     Serial.println("[wss] hello timeout");
     wss.closeNow("hello_timeout");
   }
@@ -316,20 +337,18 @@ void beginTurn(Direction dir, uint32_t now) {
     enterTurnFault("ws_down", now, false);
     return;
   }
-  if (!gHelloReady) {
+  if (!wss.ready()) {
     Serial.println("[turn] waiting hello ack");
     return;
   }
 
   const char* src = (dir == Direction::ViToForeign) ? cfg::kSourceLang : cfg::kTargetLang;
   const char* dst = (dir == Direction::ViToForeign) ? cfg::kTargetLang : cfg::kSourceLang;
-  char turnBuf[24];
-  std::snprintf(turnBuf, sizeof(turnBuf), "t%lu", static_cast<unsigned long>(++gTurnSeq));
-  gActiveTurnId = turnBuf;
+  const std::string start = voice.start(dir == Direction::ForeignToVi, cfg::kTargetLang);
+  gActiveTurnId = voice.turnId();
   gTtsStopReceived = false;
   wss.discardBinary();
 
-  const std::string start = proto::buildListenStart(src, dst, gActiveTurnId.c_str());
   if (!wss.sendText(start.data(), start.size())) {
     enterFault("start_send", now);
     return;
@@ -338,6 +357,7 @@ void beginTurn(Direction dir, uint32_t now) {
     gActiveTurnId.clear();
     return;
   }
+  wss.beginStream(gActiveTurnId, now);
   gTurnStartMs = now;
   gFramesSent = 0;
   audio.ampEnable(false);  // fail-safe: im loa suot luc thu
@@ -382,6 +402,7 @@ void endTurn(uint32_t now) {
   }
 
   if (gFramesSent == 0) {
+    wss.endStream();
     sendAbortForActiveTurn();
     gActiveTurnId.clear();
     fsm.toIdle();
@@ -389,11 +410,12 @@ void endTurn(uint32_t now) {
     return;
   }
 
-  const std::string stop = proto::buildListenStop(gActiveTurnId.c_str());
+  const std::string stop = voice.stop(gFramesSent);
   if (!wss.sendText(stop.data(), stop.size())) {
     enterFault("end_send", now);
     return;
   }
+  wss.waitingReply(now);
   fsm.toWaiting(now);
   Serial.printf("[turn] stop id=%s frames=%lu\n", gActiveTurnId.c_str(),
                 static_cast<unsigned long>(gFramesSent));
@@ -433,15 +455,15 @@ void pumpControlMessages(uint32_t now) {
     }
 
     if (m.kind == proto::MsgKind::Hello) {
-      gHelloReady = true;
-      wss.markHelloAcked(now);
-      if (m.maxFrames > 0) {
-        gServerMaxFrames = m.maxFrames < cfg::kDefaultMaxFrames
-                               ? static_cast<size_t>(m.maxFrames)
-                               : cfg::kDefaultMaxFrames;
-      } else {
-        gServerMaxFrames = cfg::kDefaultMaxFrames;
+      unsigned long ack = 0;
+      proto::jsonGetUint(text, "pcm_ack", &ack);
+      if (!gHelloSent || wss.ready() || voice.receive(text) != proto::Event::Hello ||
+          !wss.markHelloAcked(now, ack == 1)) {
+        wss.closeNow("invalid_hello", wsproto::Failure::Fatal);
+        enterTurnFault("invalid_hello", now, false);
+        return;
       }
+      gServerMaxFrames = voice.maxFrames < cfg::kDefaultMaxFrames ? voice.maxFrames : cfg::kDefaultMaxFrames;
       Serial.printf("[wss] hello ack max_frames=%u\n", static_cast<unsigned>(gServerMaxFrames));
       continue;
     }
@@ -460,9 +482,11 @@ void pumpControlMessages(uint32_t now) {
 
     if (m.kind == proto::MsgKind::Error) {
       Serial.printf("[gateway] error=%s\n", m.error.c_str());
-      const bool fatalAuth = (m.error == "unauthorized" || m.error == "auth_not_configured" ||
-                              m.error == "hello_required" || m.error == "server_draining");
-      enterTurnFault("gateway_error", now, fatalAuth);
+      if (m.error == "unauthorized" || m.error == "forbidden" || m.error == "auth_not_configured") {
+        wss.closeNow("auth_failed", wsproto::Failure::Fatal);
+      }
+      enterTurnFault("gateway_error", now, !wss.ready() || m.error == "hello_required" ||
+                     m.error == "server_draining");
       return;
     }
 
@@ -471,6 +495,13 @@ void pumpControlMessages(uint32_t now) {
       continue;
     }
 
+    const auto event = voice.receive(text);
+    if (!wss.ready() || m.turnId.empty() || event == proto::Event::Error || event == proto::Event::Ignore) {
+      enterFault("unexpected_sequence", now);
+      return;
+    }
+    if (event == proto::Event::Skip || event == proto::Event::Stop) wss.endStream();
+    else wss.validReply(now, event == proto::Event::Play);
     if (m.kind == proto::MsgKind::Stt) {
       Serial.printf("[stt] %s\n", m.transcript.c_str());
       continue;
@@ -509,16 +540,6 @@ void pumpControlMessages(uint32_t now) {
           gLastBinaryMs = now;
         }
       }
-      continue;
-    }
-
-    if (m.kind == proto::MsgKind::LegacyResult) {
-      if (!m.translated.empty()) gLastTranslated = m.translated.c_str();
-      gTtsStopReceived = true;
-      audio.ampEnable(true);
-      gPlaybackStartMs = now;
-      gLastBinaryMs = now;
-      fsm.toPlaying(now);
     }
   }
 }
@@ -533,6 +554,11 @@ void runFsm(uint32_t now) {
   pttA.update(digitalRead(cfg::kPttViToForeign) == LOW || gTouchZone == 0, now);
   pttB.update(digitalRead(cfg::kPttForeignToVi) == LOW || gTouchZone == 1, now);
 
+  // A press while waiting or playing must not start a new turn after TTS.
+  if (fsm.state != State::Idle) {
+    pttA.consumePress();
+    pttB.consumePress();
+  }
   maintainSessionHello(now);
   pumpControlMessages(now);
   if (fsm.state != State::Playing) {
@@ -666,7 +692,7 @@ void updateDisplay() {
       display.showStatus("FAULT", "CHECK SERIAL", 0xF81F);
       break;
     default:
-      display.showStatus(gHelloReady ? "READY" : "CONNECTING",
+      display.showStatus(wss.ready() ? "READY" : "CONNECTING",
                          gLastTranslated.c_str(), 0x07FF);
       break;
   }
@@ -695,6 +721,9 @@ void maintainWifi(uint32_t now) {
 
 void setup() {
   Serial.begin(115200);
+#ifdef MRBIT_BOARD_ES3C28P
+  Serial.println(ota::kBuildMarker);
+#endif
   delay(50);
   pinMode(cfg::kPttViToForeign, INPUT_PULLUP);
   pinMode(cfg::kPttForeignToVi, INPUT_PULLUP);
@@ -721,8 +750,8 @@ void setup() {
   gSecretsOk = secretsLookValid();
   const String pem = loadGatewayCaPem();
   gCaOk = pem.indexOf("BEGIN CERTIFICATE") >= 0 && pem.indexOf("END CERTIFICATE") > 0;
-  if (!gSecretsOk) Serial.println("[boot] secrets.h chua cau hinh (CHANGE_ME)");
-  if (!gCaOk) Serial.println("[boot] thieu CA pin gateway (GATEWAY_CA_PEM hoac /certs/gateway_ca.pem)");
+  if (!gSecretsOk) Serial.println("[boot] NVS chua cau hinh");
+  if (!gCaOk) Serial.println("[boot] thieu CA pin gateway (/certs/gateway_ca.pem)");
 
   if (gSecretsOk && gCaOk) {
     wss.configure(gCfg.url.c_str(), pem.c_str(), gCfg.deviceId.c_str(), gCfg.token.c_str());
@@ -738,12 +767,13 @@ void setup() {
 
 void loop() {
   esp_task_wdt_reset();
-  const uint32_t now = millis();
+  uint32_t now = millis();
   pollSerialProvisioning();
   maintainWifi(now);
   const bool wifiUp = gSecretsOk && WiFi.status() == WL_CONNECTED;
   const bool timeOk = time(nullptr) > 1700000000;
   wss.tick(now, wifiUp && timeOk);
+  now = millis();
   runFsm(now);
   updateLed(now);
   updateDisplay();

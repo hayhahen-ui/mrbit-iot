@@ -2,7 +2,7 @@
 
 const CACHE_PREFIX = 'mrbit-translate-shell-';
 // Bump this version when the offline shell or its static assets change.
-const CACHE_NAME = CACHE_PREFIX + 'v1';
+const CACHE_NAME = CACHE_PREFIX + 'v5';
 const SHELL_FILES = [
   '/',
   '/manifest.webmanifest',

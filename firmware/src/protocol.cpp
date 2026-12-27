@@ -1,5 +1,6 @@
 #include "protocol.h"
 
+#include <climits>
 #include <cstdio>
 #include <cstring>
 
@@ -190,6 +191,7 @@ bool jsonGetUint(const std::string& json, const char* key, unsigned long* out) {
   unsigned long val = 0;
   while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') {
     const unsigned digit = static_cast<unsigned>(json[pos] - '0');
+    if (val > (ULONG_MAX - digit) / 10UL) return false;
     val = val * 10UL + digit;
     ++pos;
   }
@@ -402,7 +404,7 @@ bool compatibleAudio(const std::string& json) {
 }
 unsigned numField(const std::string& json, const char* key) {
   unsigned long v = 0;
-  return jsonGetUint(json, key, &v) ? static_cast<unsigned>(v) : 0;
+  return jsonGetUint(json, key, &v) && v <= UINT_MAX ? static_cast<unsigned>(v) : 0;
 }
 }  // namespace
 
@@ -426,6 +428,7 @@ std::string VoiceTurn::stop(unsigned frames) {
       "\",\"frame_count\":" + std::to_string(frames) + "}";
 }
 std::string VoiceTurn::abort() {
+  if (!maxFrames || id.empty()) return {};
   phase = Phase::Ready;
   return buildAbort(id.empty() ? nullptr : id.c_str());
 }
@@ -440,14 +443,16 @@ Event VoiceTurn::receive(const std::string& json) {
     }
     maxFrames = numField(json, "max_frames");
     deadlineMs = numField(json, "turn_timeout_ms");
-    if (!maxFrames || !deadlineMs || deadlineMs >= 30000 || maxFrames > deadlineMs / 20 + 1500) {
+    // The gateway allows 60 s of 20 ms PCM. The processing clock starts at stop.
+    constexpr unsigned kGatewayMaxFrames = 60000 / 20;
+    if (!maxFrames || maxFrames > kGatewayMaxFrames || !deadlineMs || deadlineMs >= 30000) {
       maxFrames = 0; error = "invalid_limits"; return Event::Error;
     }
     phase = Phase::Ready; return Event::Hello;
   }
   if (type == "journal" || type == "shadow" || type == "pong") return Event::Ignore;
   jsonGetString(json, "turn_id", &turn);
-  if (turn != id || phase == Phase::Ready) return Event::Ignore;
+  if (phase == Phase::Hello || turn != id || phase == Phase::Ready) return Event::Ignore;
   if (type == "error") {
     if (!jsonGetString(json, "code", &error)) error = "gateway_error";
     phase = Phase::Ready; return Event::Error;

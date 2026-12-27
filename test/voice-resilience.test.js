@@ -59,7 +59,7 @@ async function startHarness(t, { env = {}, ...options } = {}) {
   const file = path.join(dir, 'journal.jsonl');
   const logs = [];
   const config = {
-    env: { JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
+    env: { WS_ALLOW_LOOPBACK: '1', JOURNAL_FILE: file, DEVICE_TOKENS: 'board:' + key, ...env },
     fetchImpl: async () => {
       throw new Error('unexpected network');
     },
@@ -890,8 +890,9 @@ test('Compiled C++ firmware protocol+drain and C host-protocol talk live E2E ove
   const { wss: dgWss, Socket: DgSocket } = await localDeepgram(t);
   dgWss.on('connection', (socket, req) => {
     const lang = new URL(req.url, 'http://localhost').searchParams.get('language');
+    let bytes = 0;
     socket.on('message', (data, isBinary) => {
-      if (isBinary) return;
+      if (isBinary) { bytes += data.length; return; }
       if (JSON.parse(data.toString()).type === 'CloseStream') {
         const phrase = lang === 'vi' ? 'xin chào' : '감사합니다';
         socket.send(
@@ -901,7 +902,8 @@ test('Compiled C++ firmware protocol+drain and C host-protocol talk live E2E ove
             channel: { alternatives: [{ transcript: phrase }] }
           })
         );
-        socket.send(JSON.stringify({ type: 'Metadata', duration: 0.06 }));
+        assert.equal(bytes, lang === 'vi' ? 3 * 640 : 640);
+        socket.send(JSON.stringify({ type: 'Metadata', duration: bytes / 32000 }));
       }
     });
   });
@@ -1138,7 +1140,7 @@ int main(int argc, char** argv) {
     driverBin
   ]);
 
-  const { stdout } = await execFileAsync(driverBin, [String(h.port), h.key]);
+  const { stdout } = await execFileAsync(driverBin, [String(h.port), h.key], { timeout: 10000 });
   assert.match(stdout, /E2E_FIRMWARE_GATEWAY_OK/);
 
   // Verify gateway recorded all 4 frames (3 from Turn 1 + 1 from Turn 2 = 80 ms)
