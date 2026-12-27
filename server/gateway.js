@@ -298,6 +298,7 @@ function isRetryableProviderError(err) {
     /^http_5\d\d$/.test(code) ||
     code === 'invalid_response' ||
     code === 'empty_response' ||
+    code === 'echo_response' ||
     code === 'network_error' ||
     code === 'freemodel_rpm_limit' ||
     code === 'freemodel_concurrency_limit'
@@ -977,7 +978,11 @@ function splitZhAtBoundary(text, failureCode) {
   // A shorter request can recover an echo, empty translation or size rejection.
   // Avoid multiplying requests on transport errors and provider outages.
   const chars = Array.from(clean);
-  const retrySmaller = !failureCode || failureCode === 'empty_response' || failureCode === 'http_413';
+  const retrySmaller =
+    !failureCode ||
+    failureCode === 'empty_response' ||
+    failureCode === 'echo_response' ||
+    failureCode === 'http_413';
   if (retrySmaller && chars.length > 1) {
     const cut = zhBreakOffset(clean, chars, Math.ceil(chars.length / 2));
     if (cut < clean.length) return [clean.slice(0, cut).trim(), clean.slice(cut).trim()];
@@ -1033,11 +1038,23 @@ function joinChunkSegments(segments) {
   return out;
 }
 
+function isEchoTranslation(translated, originalText, source, target) {
+  if (source && target && source === target) return false;
+  const cleanTranslated = typeof translated === 'string' ? translated.trim() : '';
+  if (!cleanTranslated) return false;
+  return cleanTranslated.normalize() === String(originalText ?? '').trim().normalize();
+}
+
 function normalizeMatchedResult(result, originalText) {
   if (result.source === result.target && result.provider === 'identity') return result;
   const translated = typeof result.translatedText === 'string' ? result.translatedText.trim() : '';
-  if (result.matched !== true || !result.provider || result.provider === 'none' ||
-      !translated || translated.normalize() === String(originalText ?? '').trim().normalize()) {
+  if (
+    result.matched !== true ||
+    !result.provider ||
+    result.provider === 'none' ||
+    !translated ||
+    isEchoTranslation(translated, originalText, result.source, result.target)
+  ) {
     return { ...result, translatedText: '', matched: false, provider: 'none', model: null };
   }
   return { ...result, translatedText: translated };
@@ -1048,10 +1065,63 @@ function isLocalRateLimitCode(code) {
 }
 
 function canSubsplitFailure(code) {
+  return code === 'empty_response' || code === 'echo_response' || code === 'http_413';
+}
+
+function canSameTextRetryCode(code, inChunkedMode) {
+  if (!code || code === 'freemodel_rpm_limit' || code === 'http_413') return false;
+  if (code === 'echo_response') return !inChunkedMode;
   return (
-    code !== 'timeout' &&
-    code !== 'http_429' &&
-    !isLocalRateLimitCode(code)
+    code === 'empty_response' ||
+    code === 'timeout' ||
+    code === 'http_429' ||
+    /^http_5\d\d$/.test(code) ||
+    code === 'network_error' ||
+    code === 'invalid_response' ||
+    code === 'freemodel_concurrency_limit'
+  );
+}
+
+function retryBackoffMs(code, baseMs = 25) {
+  const safeBase = Number.isFinite(baseMs) && baseMs >= 0 ? Math.min(200, Math.floor(baseMs)) : 25;
+  if (
+    code === 'http_429' ||
+    code === 'freemodel_concurrency_limit' ||
+    code === 'all_models_cooling_down'
+  ) {
+    return Math.min(200, safeBase * 2);
+  }
+  return safeBase;
+}
+
+function abortableDelay(ms, signal) {
+  if (ms <= 0) {
+    signal?.throwIfAborted?.();
+    return Promise.resolve();
+  }
+  signal?.throwIfAborted?.();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason || new DOMException('Aborted', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+  });
+}
+
+function hasAnyConfiguredTranslationProvider(env) {
+  if (getCloudStatus(env).configured) return true;
+  const provider = String(env.TRANSLATE_PROVIDER || 'none').trim().toLowerCase();
+  if (provider === 'none') return false;
+  return Boolean(
+    getProviderBaseTransport('river', env).ok && String(env.RIVER_MODEL || '').trim() ||
+    getProviderBaseTransport('freemodel', env).ok ||
+    String(env.GOOGLE_TRANSLATE_API_KEY || '').trim() ||
+    String(env.TRANSLATE_API_URL || '').trim()
   );
 }
 
@@ -1061,8 +1131,10 @@ async function translateZhViChunked(request, options = {}) {
     fetchImpl = globalThis.fetch,
     registry = null,
     freeModelLimiter = null,
-    now = null
+    now = null,
+    retryBaseMs
   } = options;
+  const clock = typeof now === 'function' ? now : () => Date.now();
   const signal = request.signal;
   signal?.throwIfAborted?.();
 
@@ -1091,13 +1163,12 @@ async function translateZhViChunked(request, options = {}) {
     Number.isFinite(request.totalTimeoutMs) && request.totalTimeoutMs > 0
       ? Math.min(envTotalTimeoutMs, Math.floor(request.totalTimeoutMs))
       : envTotalTimeoutMs;
-  const deadline = Date.now() + totalTimeoutMs;
+  const deadline = clock() + totalTimeoutMs;
 
-  const reg =
-    registry || createModelRegistry({ env, fetchImpl, now: now || (() => Date.now()) });
-  const fmLimiter =
-    freeModelLimiter ||
-    createFreeModelLimiter({ env, now: now || (() => Date.now()) });
+  const reg = registry || createModelRegistry({ env, fetchImpl, now: clock });
+  const fmLimiter = freeModelLimiter || createFreeModelLimiter({ env, now: clock });
+  const discoveryMemo = new Map();
+  const failedProbeModels = new Set();
 
   const chunks = splitZhForTranslation(cleanText);
   const segments = [];
@@ -1126,9 +1197,9 @@ async function translateZhViChunked(request, options = {}) {
     }
   };
 
-  const translateUnit = async (chunk, depth) => {
+  const translateUnit = async (chunk, depth, reserveAfter = remainingChunks) => {
     signal?.throwIfAborted?.();
-    const rem = deadline - Date.now();
+    const rem = deadline - clock();
     if (rateLimited || callsUsed >= ZH_VI_MAX_TOTAL_CALLS || rem <= ZH_VI_MIN_REMAINING_MS) {
       const dictHit = lookupDictionary(chunk, 'zh', 'vi');
       if (dictHit && dictHit.trim().normalize() !== chunk.normalize()) {
@@ -1149,12 +1220,21 @@ async function translateZhViChunked(request, options = {}) {
       return [{ text: chunk, translated: false }];
     }
 
-    callsUsed += 1;
-    const diagnostics = { lastFailureCode: null, rateLimited: false };
+    const maxCallsForUnit = Math.max(1, ZH_VI_MAX_TOTAL_CALLS - callsUsed - reserveAfter);
+    const diagnostics = {
+      lastFailureCode: null,
+      rateLimited: false,
+      callsMade: 0,
+      maxCalls: maxCallsForUnit,
+      discoveryMemo,
+      failedProbeModels,
+      deferSameTextRetryForSplit: depth < 1
+    };
     const rawResult = await translateCandidate(
       { ...request, text: chunk, source: 'zh', target: 'vi', totalTimeoutMs: rem },
-      { env, fetchImpl, registry: reg, freeModelLimiter: fmLimiter, now, diagnostics }
+      { env, fetchImpl, registry: reg, freeModelLimiter: fmLimiter, now: clock, retryBaseMs, diagnostics }
     );
+    callsUsed += diagnostics.callsMade;
     const result = normalizeMatchedResult(rawResult, chunk);
     if (result.matched) {
       recordTranslated(result);
@@ -1171,17 +1251,18 @@ async function translateZhViChunked(request, options = {}) {
       !rateLimited &&
       canSubsplitFailure(diagnostics.lastFailureCode) &&
       callsUsed < ZH_VI_MAX_TOTAL_CALLS &&
-      deadline - Date.now() > ZH_VI_MIN_REMAINING_MS
+      deadline - clock() > ZH_VI_MIN_REMAINING_MS
     ) {
       const subParts = splitZhAtBoundary(chunk, diagnostics.lastFailureCode);
       // Reserve one attempt for each remaining primary chunk.
-      const spareCalls = ZH_VI_MAX_TOTAL_CALLS - callsUsed - remainingChunks;
+      const spareCalls = ZH_VI_MAX_TOTAL_CALLS - callsUsed - reserveAfter;
       if (subParts.length >= 2 && subParts.length <= Math.min(spareCalls, ZH_VI_MAX_SUBSPLIT_PARTS)) {
         const subSegments = [];
         const beforeCount = translatedCount;
         const beforeLeaves = totalLeafChunks;
-        for (const sub of subParts) {
-          subSegments.push(...(await translateUnit(sub, depth + 1)));
+        for (let i = 0; i < subParts.length; i += 1) {
+          const subReserve = reserveAfter + (subParts.length - 1 - i);
+          subSegments.push(...(await translateUnit(subParts[i], depth + 1, subReserve)));
         }
         if (translatedCount > beforeCount) {
           return subSegments;
@@ -1198,7 +1279,7 @@ async function translateZhViChunked(request, options = {}) {
 
   for (const chunk of chunks) {
     remainingChunks -= 1;
-    segments.push(...(await translateUnit(chunk, 0)));
+    segments.push(...(await translateUnit(chunk, 0, remainingChunks)));
   }
 
   if (translatedCount === 0) {
@@ -1247,8 +1328,7 @@ async function translateText(request, options = {}) {
     normTarget === 'vi' &&
     Array.from(cleanText).length > ZH_VI_CHUNK_THRESHOLD
   ) {
-    const cloud = getCloudStatus(env);
-    if (cloud.provider !== 'none' && cloud.configured && typeof fetchImpl === 'function') {
+    if (hasAnyConfiguredTranslationProvider(env) && typeof fetchImpl === 'function') {
       return translateZhViChunked(request, options);
     }
   }
@@ -1264,10 +1344,12 @@ async function translateCandidate(
     registry = null,
     freeModelLimiter = null,
     now = null,
+    retryBaseMs,
     diagnostics = null
   } = {}
 ) {
   signal?.throwIfAborted?.();
+  const clock = typeof now === 'function' ? now : () => Date.now();
   const cleanText = String(text || '').trim();
   const normSource = normalizeLang(source);
   const normTarget = normalizeLang(target);
@@ -1307,33 +1389,41 @@ async function translateCandidate(
     Number.isFinite(rawTotalTimeout) && rawTotalTimeout > 0
       ? rawTotalTimeout
       : Math.min(30000, Math.max(timeoutMs * 2, 15000));
-  const totalTimeoutMs =
-    Number.isFinite(totalOverride) && totalOverride > 0
-      ? Math.min(envTotalTimeoutMs, Math.floor(totalOverride))
-      : envTotalTimeoutMs;
+  const totalTimeoutMs = Number.isFinite(totalOverride)
+    ? totalOverride <= 0
+      ? 0
+      : Math.min(envTotalTimeoutMs, Math.floor(totalOverride))
+    : envTotalTimeoutMs;
   const rawReviseTimeout = Number(env.TRANSLATE_REVISE_TIMEOUT_MS);
   const reviseTimeoutMs =
     Number.isFinite(rawReviseTimeout) && rawReviseTimeout > 0
       ? rawReviseTimeout
       : DEFAULT_REVISE_TIMEOUT_MS;
-  const deadline = Date.now() + totalTimeoutMs;
-  const remainingMs = () => deadline - Date.now();
-  const reg =
-    registry || createModelRegistry({ env, fetchImpl, now: now || (() => Date.now()) });
-  const fmLimiter =
-    freeModelLimiter ||
-    createFreeModelLimiter({ env, now: now || (() => Date.now()) });
+  const deadline = clock() + totalTimeoutMs;
+  const remainingMs = () => deadline - clock();
+  const reg = registry || createModelRegistry({ env, fetchImpl, now: clock });
+  const fmLimiter = freeModelLimiter || createFreeModelLimiter({ env, now: clock });
 
+  const inChunkedMode = Boolean(diagnostics);
+  const maxCalls = diagnostics && Number.isInteger(diagnostics.maxCalls) ? diagnostics.maxCalls : null;
+  let callsMade = 0;
   let cloudFailed = false;
   let fatalProviderError = null;
   let lastFailureCode = null;
 
-  const buildSuccess = ({ provider, model, translatedText, revised, usedContext, usedGlossary }) => ({
+  const syncDiagnostics = () => {
+    if (!diagnostics) return;
+    diagnostics.callsMade = callsMade;
+    diagnostics.lastFailureCode = lastFailureCode;
+    diagnostics.rateLimited = isLocalRateLimitCode(lastFailureCode);
+  };
+
+  const buildSuccess = ({ provider, model, translatedText, revised, usedContext, usedGlossary, fallback }) => ({
     translatedText,
     source: normSource,
     target: normTarget,
     provider,
-    fallback: false,
+    fallback: Boolean(fallback),
     matched: true,
     model,
     quality: options.quality,
@@ -1384,6 +1474,10 @@ async function translateCandidate(
             { role: 'user', content: reviseUser }
           ]
         });
+        if (isEchoTranslation(revised, cleanText, normSource, normTarget)) {
+          logProviderFailure(cand.provider, createProviderError('echo_response'), cand.model);
+          continue;
+        }
         reg.markSuccess(cand.provider, cand.model);
         return { translatedText: revised, provider: cand.provider, model: cand.model, revised: true };
       } catch (err) {
@@ -1396,36 +1490,206 @@ async function translateCandidate(
     return { translatedText: draft, provider, model, revised: false };
   };
 
-  if (cloud.provider !== 'none' && cloud.configured && typeof fetchImpl === 'function') {
-    if (cloud.provider === 'libre' || cloud.provider === 'google') {
-      try {
-        const stepMs = Math.max(25, Math.min(timeoutMs, remainingMs()));
-        const translatedText =
-          cloud.provider === 'libre'
-            ? await callLibreTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs: stepMs, signal })
-            : await callGoogleTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs: stepMs, signal });
+  const canSpendCall = () => maxCalls === null || callsMade < maxCalls;
+
+  const attemptProviderCandidate = async (cand, { plan = null, isFallbackProvider = false, isProbe = false } = {}) => {
+    signal?.throwIfAborted?.();
+    const rem = remainingMs();
+    if (rem <= 250) {
+      lastFailureCode = 'timeout';
+      return { ok: false, stop: true, failureCode: 'timeout' };
+    }
+    if (!canSpendCall()) {
+      return { ok: false, stop: true, failureCode: lastFailureCode };
+    }
+    if (cand.checkCooldown && !isProbe && reg.isCoolingDown(cand.provider, cand.model)) {
+      return { ok: false, skipped: true };
+    }
+
+    let counted = false;
+    try {
+      let translatedText;
+      if (cand.kind === 'openai') {
+        const systemPrompt = buildTranslationSystemPrompt(normSource, normTarget, options);
+        callsMade += 1;
+        counted = true;
+        const draft = await callOpenAICompatibleChat({
+          provider: cand.provider,
+          model: cand.model,
+          transport: cand.transport,
+          env,
+          fetchImpl,
+          timeoutMs: Math.min(timeoutMs, rem),
+          freeModelLimiter: fmLimiter,
+          signal,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: cleanText }
+          ]
+        });
+        if (isEchoTranslation(draft, cleanText, normSource, normTarget)) {
+          throw createProviderError('echo_response', 'Nhà cung cấp dịch trả về nguyên văn nguồn', {
+            provider: cand.provider,
+            model: cand.model
+          });
+        }
+        if (cand.trackCooldown) reg.markSuccess(cand.provider, cand.model);
+        const revision = await runRevision({
+          provider: cand.provider,
+          model: cand.model,
+          transport: cand.transport,
+          draft,
+          plan
+        });
         return {
-          translatedText,
-          source: normSource,
-          target: normTarget,
-          provider: cloud.provider,
-          fallback: false,
-          matched: true,
-          model: null,
-          quality: options.quality,
-          revised: false,
-          contextUsed: 0,
-          glossaryUsed: 0
+          ok: true,
+          result: buildSuccess({
+            provider: revision.provider,
+            model: revision.model,
+            translatedText: revision.translatedText,
+            revised: revision.revised,
+            usedContext: true,
+            usedGlossary: true,
+            fallback: isFallbackProvider
+          })
         };
-      } catch (err) {
-        if (signal?.aborted) throw signal.reason || err;
-        logProviderFailure(cloud.provider, err);
-        lastFailureCode = err && err.providerCode ? err.providerCode : null;
+      }
+
+      const stepMs = Math.max(25, Math.min(timeoutMs, rem));
+      callsMade += 1;
+      counted = true;
+      translatedText =
+        cand.provider === 'libre'
+          ? await callLibreTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs: stepMs, signal })
+          : await callGoogleTranslate({ text: cleanText, source: normSource, target: normTarget, env, fetchImpl, timeoutMs: stepMs, signal });
+      if (isEchoTranslation(translatedText, cleanText, normSource, normTarget)) {
+        throw createProviderError('echo_response', 'Nhà cung cấp dịch trả về nguyên văn nguồn', {
+          provider: cand.provider
+        });
+      }
+      return {
+        ok: true,
+        result: buildSuccess({
+          provider: cand.provider,
+          model: null,
+          translatedText,
+          revised: false,
+          usedContext: false,
+          usedGlossary: false,
+          fallback: isFallbackProvider
+        })
+      };
+    } catch (err) {
+      if (signal?.aborted) throw signal.reason || err;
+      const code = err && typeof err.providerCode === 'string' ? err.providerCode : null;
+      if (counted && isLocalRateLimitCode(code)) {
+        callsMade -= 1;
+      }
+      if (!err.provider && cand.provider) err.provider = cand.provider;
+      if (!err.model && cand.model) err.model = cand.model;
+      logProviderFailure(cand.provider, err, cand.trackCooldown ? cand.model : undefined);
+      if (cand.trackCooldown) reg.markFailure(cand.provider, cand.model, code);
+      if (isProbe && diagnostics?.failedProbeModels && cand.model) {
+        diagnostics.failedProbeModels.add(`${cand.provider}:${cand.model}`);
+      }
+      if (!isRetryableProviderError(err)) {
+        fatalProviderError = err;
+        return { ok: false, stop: true, fatal: true, failureCode: code };
+      }
+      lastFailureCode = code;
+      cloudFailed = true;
+      return { ok: false, stop: false, failureCode: code };
+    }
+  };
+
+  if (cloud.provider !== 'none' && typeof fetchImpl === 'function') {
+    const candidates = [];
+    let autoPlan = null;
+    const seenSimple = new Set();
+    const seenOpenAI = new Set();
+
+    const addSimpleIfConfigured = (name, isFallback) => {
+      if (seenSimple.has(name)) return;
+      if (name === 'google' && !String(env.GOOGLE_TRANSLATE_API_KEY || '').trim()) return;
+      if (name === 'libre' && !String(env.TRANSLATE_API_URL || '').trim()) return;
+      seenSimple.add(name);
+      candidates.push({ kind: 'simple', provider: name, model: null, isFallback });
+    };
+
+    const addOpenAIFixed = (name, isFallback) => {
+      const config = getOpenAICompatibleConfig(name, env);
+      if (!config.ok) return config.error;
+      const key = `${name}:${config.model}`;
+      if (seenOpenAI.has(key)) return null;
+      seenOpenAI.add(key);
+      candidates.push({
+        kind: 'openai',
+        provider: name,
+        model: config.model,
+        transport: getProviderBaseTransport(name, env),
+        trackCooldown: false,
+        checkCooldown: false,
+        isFallback
+      });
+      return null;
+    };
+
+    const addOpenAIDiscovered = async (name, isFallback) => {
+      const transport = getProviderBaseTransport(name, env);
+      if (!transport.ok) return;
+      const memo = diagnostics?.discoveryMemo;
+      const state = memo && memo.has(name) ? memo.get(name) : await reg.getProviderState(name);
+      if (memo && !memo.has(name)) memo.set(name, state);
+      signal?.throwIfAborted?.();
+      if (!state || state.status !== 'ok') return;
+      for (const item of state.candidates || []) {
+        const key = `${name}:${item.id}`;
+        if (seenOpenAI.has(key)) continue;
+        seenOpenAI.add(key);
+        candidates.push({
+          kind: 'openai',
+          provider: name,
+          model: item.id,
+          transport,
+          trackCooldown: true,
+          checkCooldown: true,
+          isFallback
+        });
+      }
+    };
+
+    const appendForwardFallbacks = async (afterProvider) => {
+      const chain = ['river', 'freemodel', 'google', 'libre'];
+      const startIdx = chain.indexOf(afterProvider);
+      if (startIdx === -1) return;
+      for (let i = startIdx + 1; i < chain.length; i += 1) {
+        const next = chain[i];
+        if (next === 'google' || next === 'libre') {
+          addSimpleIfConfigured(next, true);
+        } else {
+          const fixedErr = addOpenAIFixed(next, true);
+          if (fixedErr) {
+            await addOpenAIDiscovered(next, true);
+          }
+        }
+      }
+    };
+
+    if (cloud.provider === 'libre' || cloud.provider === 'google') {
+      if (cloud.configured) {
+        addSimpleIfConfigured(cloud.provider, false);
+      } else {
+        logProviderFailure(cloud.provider, createProviderError('missing_config'));
+        lastFailureCode = 'missing_config';
         cloudFailed = true;
       }
+      await appendForwardFallbacks(cloud.provider);
     } else if (cloud.provider === 'auto') {
       try {
-        const autoPlan = await reg.getAutoPlan();
+        autoPlan = await reg.getAutoPlan(
+          diagnostics?.discoveryMemo ? { signal, discoveryMemo: diagnostics.discoveryMemo } : undefined
+        );
+        signal?.throwIfAborted?.();
         if (autoPlan.fatalError) {
           const fatal = createProviderError(autoPlan.fatalError.code, undefined, {
             provider: autoPlan.fatalError.provider,
@@ -1443,60 +1707,18 @@ async function translateCandidate(
           cloudFailed = true;
         } else {
           for (const item of autoPlan.plan) {
-            if (signal?.aborted) throw signal.reason || new Error('aborted');
-            const rem = remainingMs();
-            if (rem <= 250) {
-              lastFailureCode = 'timeout';
-              break;
-            }
-            if (reg.isCoolingDown(item.provider, item.model)) continue;
             const transport = getProviderBaseTransport(item.provider, env);
             if (!transport.ok) continue;
-            try {
-              const systemPrompt = buildTranslationSystemPrompt(normSource, normTarget, options);
-              const draft = await callOpenAICompatibleChat({
-                provider: item.provider,
-                model: item.model,
-                transport,
-                env,
-                fetchImpl,
-                timeoutMs: Math.min(timeoutMs, rem),
-                freeModelLimiter: fmLimiter,
-                signal,
-                messages: [
-                  { role: 'system', content: systemPrompt },
-                  { role: 'user', content: cleanText }
-                ]
-              });
-              reg.markSuccess(item.provider, item.model);
-              const revision = await runRevision({
-                provider: item.provider,
-                model: item.model,
-                transport,
-                draft,
-                plan: autoPlan.plan
-              });
-              return buildSuccess({
-                provider: revision.provider,
-                model: revision.model,
-                translatedText: revision.translatedText,
-                revised: revision.revised,
-                usedContext: true,
-                usedGlossary: true
-              });
-            } catch (err) {
-              if (signal?.aborted) throw signal.reason || err;
-              logProviderFailure(item.provider, err, item.model);
-              reg.markFailure(item.provider, item.model, err && err.providerCode);
-              if (!isRetryableProviderError(err)) {
-                if (!err.provider) err.provider = item.provider;
-                if (!err.model) err.model = item.model;
-                fatalProviderError = err;
-                break;
-              }
-              lastFailureCode = err && err.providerCode ? err.providerCode : null;
-              cloudFailed = true;
-            }
+            seenOpenAI.add(`${item.provider}:${item.model}`);
+            candidates.push({
+              kind: 'openai',
+              provider: item.provider,
+              model: item.model,
+              transport,
+              trackCooldown: true,
+              checkCooldown: true,
+              isFallback: false
+            });
           }
         }
       } catch (err) {
@@ -1505,59 +1727,102 @@ async function translateCandidate(
         lastFailureCode = err && err.providerCode ? err.providerCode : null;
         cloudFailed = true;
       }
+      if (!fatalProviderError) {
+        addSimpleIfConfigured('google', true);
+        addSimpleIfConfigured('libre', true);
+      }
     } else {
-      let configuredModel = null;
-      try {
-        const config = getOpenAICompatibleConfig(cloud.provider, env);
-        if (!config.ok) {
-          throw createProviderError(config.error, undefined, { provider: cloud.provider });
+      const primaryErr = addOpenAIFixed(cloud.provider, false);
+      if (primaryErr) {
+        logProviderFailure(cloud.provider, createProviderError(primaryErr));
+        lastFailureCode = primaryErr;
+        cloudFailed = true;
+      }
+      await appendForwardFallbacks(cloud.provider);
+    }
+
+    if (!fatalProviderError) {
+      const retryableAttempts = [];
+      let nonSkippedAttempts = 0;
+      const planForRevision = autoPlan && Array.isArray(autoPlan.plan) ? autoPlan.plan : null;
+      for (const cand of candidates) {
+        const outcome = await attemptProviderCandidate(cand, {
+          plan: cand.provider === 'river' || cand.provider === 'freemodel' ? planForRevision : null,
+          isFallbackProvider: cand.isFallback
+        });
+        if (outcome.ok) {
+          syncDiagnostics();
+          return outcome.result;
         }
-        configuredModel = config.model;
-        const transport = getProviderBaseTransport(cloud.provider, env);
-        const remDraft = remainingMs();
-        if (remDraft <= 250) {
-          throw createProviderError('timeout', undefined, {
-            provider: cloud.provider,
-            model: configuredModel
-          });
+        if (outcome.skipped) continue;
+        nonSkippedAttempts += 1;
+        if (outcome.fatal || outcome.stop) break;
+        if (canSameTextRetryCode(outcome.failureCode, inChunkedMode)) {
+          retryableAttempts.push({ cand, code: outcome.failureCode });
         }
-        const draft = await callOpenAICompatibleTranslate({
-          provider: cloud.provider,
-          text: cleanText,
-          source: normSource,
-          target: normTarget,
-          env,
-          fetchImpl,
-          timeoutMs: Math.min(timeoutMs, remDraft),
-          promptOptions: options,
-          freeModelLimiter: fmLimiter,
-          signal
-        });
-        const revision = await runRevision({
-          provider: cloud.provider,
-          model: config.model,
-          transport,
-          draft,
-          plan: null
-        });
-        return buildSuccess({
-          provider: revision.provider,
-          model: revision.model,
-          translatedText: revision.translatedText,
-          revised: revision.revised,
-          usedContext: true,
-          usedGlossary: true
-        });
-      } catch (err) {
-        if (signal?.aborted) throw signal.reason || err;
-        if (!err.provider) err.provider = cloud.provider;
-        if (!err.model && configuredModel) err.model = configuredModel;
-        logProviderFailure(cloud.provider, err);
-        if (!isRetryableProviderError(err)) {
-          fatalProviderError = err;
-        } else {
-          lastFailureCode = err && err.providerCode ? err.providerCode : null;
-          cloudFailed = true;
+      }
+
+      const canRetryNow =
+        !fatalProviderError &&
+        !signal?.aborted &&
+        canSpendCall() &&
+        !(
+          diagnostics?.deferSameTextRetryForSplit &&
+          canSubsplitFailure(lastFailureCode) &&
+          splitZhAtBoundary(cleanText, lastFailureCode).length >= 2
+        );
+
+      if (canRetryNow) {
+        let retryTarget = retryableAttempts[0] || null;
+        let isProbe = false;
+
+        // If every auto model is cooling down and no fallback provider succeeded,
+        // allow one bounded half-open probe on the soonest-expiring cooling model.
+        if (
+          !retryTarget &&
+          autoPlan &&
+          !autoPlan.plan.length &&
+          autoPlan.coolingCandidates &&
+          autoPlan.coolingCandidates.length &&
+          nonSkippedAttempts === 0
+        ) {
+          const probeItem = autoPlan.coolingCandidates.find(
+            (item) => !diagnostics?.failedProbeModels?.has(`${item.provider}:${item.model}`)
+          );
+          if (probeItem) {
+            const transport = getProviderBaseTransport(probeItem.provider, env);
+            if (transport.ok) {
+              retryTarget = {
+                cand: {
+                  kind: 'openai',
+                  provider: probeItem.provider,
+                  model: probeItem.model,
+                  transport,
+                  trackCooldown: true,
+                  checkCooldown: false,
+                  isFallback: false
+                },
+                code: 'all_models_cooling_down'
+              };
+              isProbe = true;
+            }
+          }
+        }
+
+        if (retryTarget) {
+          const delayMs = retryBackoffMs(retryTarget.code, retryBaseMs);
+          if (remainingMs() - delayMs > ZH_VI_MIN_REMAINING_MS) {
+            await abortableDelay(delayMs, signal);
+            const retryOutcome = await attemptProviderCandidate(retryTarget.cand, {
+              plan: planForRevision,
+              isFallbackProvider: retryTarget.cand.isFallback,
+              isProbe
+            });
+            if (retryOutcome.ok) {
+              syncDiagnostics();
+              return retryOutcome.result;
+            }
+          }
         }
       }
     }
@@ -1581,7 +1846,8 @@ async function translateCandidate(
   }
 
   const dictHit = lookupDictionary(cleanText, normSource, normTarget);
-  if (dictHit) {
+  if (dictHit && !isEchoTranslation(dictHit, cleanText, normSource, normTarget)) {
+    syncDiagnostics();
     return {
       translatedText: dictHit,
       source: normSource,
@@ -1597,11 +1863,7 @@ async function translateCandidate(
     };
   }
 
-  if (diagnostics) {
-    diagnostics.lastFailureCode = lastFailureCode;
-    diagnostics.rateLimited = isLocalRateLimitCode(lastFailureCode);
-  }
-
+  syncDiagnostics();
   return {
     translatedText: '',
     source: normSource,
@@ -3160,7 +3422,7 @@ function createServer({
       try {
         result = await translateText(
           { text: rawText.normalize('NFC'), source: detectedSource, target, ...translationOptions },
-          { env, fetchImpl, registry: modelRegistry, freeModelLimiter }
+          { env, fetchImpl, registry: modelRegistry, freeModelLimiter, now }
         );
       } catch (err) {
         return sendProviderErrorResponse(res, err, rateHeaders);
@@ -3342,7 +3604,7 @@ function createServer({
       try {
         result = await translateText(
           { text: rawText, source, target, ...translationOptions },
-          { env, fetchImpl, registry: modelRegistry, freeModelLimiter }
+          { env, fetchImpl, registry: modelRegistry, freeModelLimiter, now }
         );
       } catch (err) {
         return sendProviderErrorResponse(res, err, rateHeaders);
