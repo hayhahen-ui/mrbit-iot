@@ -17,14 +17,14 @@ bool jsonGetUint(const std::string& json, const char* key, unsigned long* out);
 
 // {"type":"hello","source":"vi","target":"ko",
 //  "audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
-std::string buildHello(const char* source, const char* target);
+std::string buildHello(const char* source, const char* target, unsigned version = 0);
 
 // {"type":"listen","state":"start","source":"vi","target":"ko","turn_id":"t1",
 //  "audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}}
 std::string buildListenStart(const char* source, const char* target, const char* turnId = nullptr);
 
 // {"type":"listen","state":"stop","turn_id":"t1"} (bo turn_id neu rong/null)
-std::string buildListenStop(const char* turnId = nullptr);
+std::string buildListenStop(const char* turnId = nullptr, unsigned frameCount = 0);
 
 // {"type":"abort","turn_id":"t1"} (bo turn_id neu rong/null)
 std::string buildAbort(const char* turnId = nullptr);
@@ -49,6 +49,8 @@ struct ServerMsg {
   MsgKind kind = MsgKind::Invalid;
   bool ok = false;
   bool matched = false;
+  bool compatibleAudio = false;
+  unsigned long version = 0;
   bool aborted = false;
   unsigned long maxFrames = 0;
   unsigned long turnTimeoutMs = 0;

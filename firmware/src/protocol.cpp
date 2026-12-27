@@ -6,6 +6,8 @@
 namespace proto {
 namespace {
 
+bool compatibleAudio(const std::string& json);
+
 constexpr const char* kAudioParamsJson =
     "{\"format\":\"pcm16\",\"sample_rate\":16000,\"channels\":1,\"frame_duration\":20}";
 
@@ -200,13 +202,14 @@ bool jsonGetUint(const std::string& json, const char* key, unsigned long* out) {
   return true;
 }
 
-std::string buildHello(const char* source, const char* target) {
+std::string buildHello(const char* source, const char* target, unsigned version) {
   std::string s = "{\"type\":\"hello\",\"source\":\"";
   s += jsonEscape(source && source[0] ? source : "vi");
   s += "\",\"target\":\"";
   s += jsonEscape(target && target[0] ? target : "ko");
   s += "\",\"audio_params\":";
   s += kAudioParamsJson;
+  if (version) s += ",\"version\":" + std::to_string(version);
   s += "}";
   return s;
 }
@@ -228,11 +231,13 @@ std::string buildListenStart(const char* source, const char* target, const char*
   return s;
 }
 
-std::string buildListenStop(const char* turnId) {
+std::string buildListenStop(const char* turnId, unsigned frameCount) {
   if (turnId && turnId[0]) {
     std::string s = "{\"type\":\"listen\",\"state\":\"stop\",\"turn_id\":\"";
     s += jsonEscape(turnId);
-    s += "\"}";
+    s += "\"";
+    if (frameCount) s += ",\"frame_count\":" + std::to_string(frameCount);
+    s += "}";
     return s;
   }
   return "{\"type\":\"listen\",\"state\":\"stop\"}";
@@ -270,6 +275,8 @@ bool parseServerMessage(const std::string& json, ServerMsg* out) {
   if (type == "hello") {
     out->kind = MsgKind::Hello;
     out->ok = true;
+    out->compatibleAudio = compatibleAudio(json);
+    jsonGetUint(json, "version", &out->version);
     jsonGetString(json, "source", &out->sourceLang);
     jsonGetString(json, "target", &out->destLang);
     jsonGetUint(json, "max_frames", &out->maxFrames);
@@ -307,6 +314,7 @@ bool parseServerMessage(const std::string& json, ServerMsg* out) {
     }
     out->kind = MsgKind::Tts;
     out->ok = true;
+    out->compatibleAudio = compatibleAudio(json);
     jsonGetString(json, "target", &out->destLang);
     jsonGetString(json, "reason", &out->reason);
     jsonGetBool(json, "aborted", &out->aborted);
@@ -387,9 +395,8 @@ namespace proto {
 namespace {
 bool compatibleAudio(const std::string& json) {
   // Anti jsonGet* is top-level only: isolate nested audio_params object first.
-  const size_t at = json.find("\"audio_params\"");
-  if (at == std::string::npos) return false;
-  const size_t open = json.find('{', at);
+  size_t open = 0;
+  if (!findTopLevelValue(json, "audio_params", &open) || json[open] != '{') return false;
   const size_t close = open == std::string::npos ? open : json.find('}', open);
   if (open == std::string::npos || close == std::string::npos) return false;
   const std::string params = json.substr(open, close - open + 1);

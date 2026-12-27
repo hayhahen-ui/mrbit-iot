@@ -176,16 +176,21 @@ size_t ServerFrameParser::feed(const uint8_t* data, size_t n) {
       }
     } else if (hdrLen_ == hdrNeed_ && hdrNeed_ == 4) {
       remaining_ = (static_cast<uint64_t>(hdr_[2]) << 8) | hdr_[3];
+      if (remaining_ < 126) return fail_("invalid_length"), used;
       if (opcode_ >= 8 && remaining_ > 125) return fail_("control_too_large"), used;
       state_ = kPayload;
     } else if (hdrLen_ == 10) {
       uint64_t v = 0;
       for (int i = 2; i < 10; ++i) v = (v << 8) | hdr_[i];
-      if (v > 0xFFFFFFFFull) return fail_("frame_too_large"), used;
+      if (v < 65536 || v > 0xFFFFFFFFull) return fail_("invalid_length"), used;
       remaining_ = v;
       if (opcode_ >= 8 && remaining_ > 125) return fail_("control_too_large"), used;
       state_ = kPayload;
     }
+  }
+  if (state_ == kPayload && ((opcode_ == kText && remaining_ > kMaxTextPayload) ||
+                            (opcode_ == kBinary && remaining_ > kMaxBinaryPayload))) {
+    fail_("frame_too_large");
   }
   return used;
 }
