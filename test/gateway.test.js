@@ -1299,72 +1299,31 @@ async function waitUntil(predicate, label) {
   throw new Error(`waitUntil timeout: ${label}`);
 }
 
-test('replay UI: mỗi bong bóng nghe lại bản dịch/bản gốc bằng TTS đúng ngôn ngữ, không gọi lại API dịch, toggle dừng, một bong bóng phát', async () => {
+test('conversation history is display-only; latest replay is local and clears on restart', async () => {
   const ui = createUiHarness();
-  await waitUntil(() => ui.fetchCalls.includes('/api/device/detect'), 'detect');
-  ui.elements.get('conv-manual').value = 'xin chào';
-  ui.elements.get('btn-conv-send').click();
-  await waitUntil(() => ui.elements.get('conv-log').children.length === 1, 'bubble');
-
-  const bubble = ui.elements.get('conv-log').children[0];
-  const actions = bubble.children[3];
-  const btnOrig = actions.children[0];
-  const btnTrans = actions.children[1];
-  assert.equal(bubble.dataset.origText, 'xin chào');
-  assert.equal(bubble.dataset.transText, 'Hello there');
-  assert.equal(bubble.dataset.origLang, 'vi');
-  assert.equal(bubble.dataset.transLang, 'en');
-  assert.equal(btnTrans.getAttribute('aria-label'), 'Nghe lại bản dịch');
-  assert.equal(btnOrig.getAttribute('aria-label'), 'Nghe lại bản gốc');
-
-  const autoUtter = ui.utterances[ui.utterances.length - 1];
-  assert.equal(autoUtter.text, 'Hello there');
-  assert.equal(autoUtter.lang, 'en-US');
-  if (autoUtter.onend) autoUtter.onend();
-
-  const fetchesBeforeReplay = ui.fetchCalls.length;
-  btnTrans.click();
-  const replayUtter = ui.utterances[ui.utterances.length - 1];
-  assert.equal(replayUtter.text, 'Hello there');
-  assert.equal(replayUtter.lang, 'en-US');
-  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay, 'nghe lại không được gọi lại API dịch');
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'true');
-  assert.equal(btnTrans.getAttribute('aria-label'), 'Dừng phát lại');
-  assert.equal(btnTrans.textContent, '⏹ Dừng');
-  assert.equal(bubble.classList.contains('playing'), true);
-
-  const cancelsBeforeStop = ui.tts.cancels;
-  btnTrans.click();
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
-  assert.equal(btnTrans.getAttribute('aria-label'), 'Nghe lại bản dịch');
-  assert.equal(btnTrans.textContent, '🔊 Nghe bản dịch');
-  assert.equal(bubble.classList.contains('playing'), false);
-  assert.ok(ui.tts.cancels > cancelsBeforeStop, 'bấm lần nữa phải dừng TTS');
-
-  btnOrig.click();
-  const origUtter = ui.utterances[ui.utterances.length - 1];
-  assert.equal(origUtter.text, 'xin chào');
-  assert.equal(origUtter.lang, 'vi-VN');
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'true');
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
-  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay);
-  origUtter.onend();
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'false');
-  assert.equal(bubble.classList.contains('playing'), false);
-  assert.equal(ui.elements.get('conv-status').textContent, 'Đã phát xong.');
-
-  btnTrans.click();
-  const firstReplay = ui.utterances[ui.utterances.length - 1];
-  btnOrig.click();
-  const secondReplay = ui.utterances[ui.utterances.length - 1];
-  assert.notEqual(firstReplay, secondReplay);
-  assert.equal(secondReplay.text, 'xin chào');
-  assert.equal(btnTrans.getAttribute('aria-pressed'), 'false');
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'true');
-  assert.equal(bubble.classList.contains('playing'), true);
-  assert.equal(ui.fetchCalls.length, fetchesBeforeReplay);
-  secondReplay.onend();
-  assert.equal(btnOrig.getAttribute('aria-pressed'), 'false');
+  const elements = ui.elements;
+  elements.get('conv-manual').value = 'xin chào';
+  elements.get('btn-conv-send').click();
+  await waitUntil(() => elements.get('conv-log').children.length === 1, 'bubble');
+  const bubble = elements.get('conv-log').children[0];
+  assert.equal(bubble.children.length, 3);
+  assert.equal(bubble.children[2].children[0].tagName, 'SPAN');
+  ui.utterances.at(-1).onend();
+  const button = elements.get('btn-conv-replay-latest');
+  const requests = ui.fetchCalls.length;
+  button.click();
+  assert.equal(ui.utterances.at(-1).text, 'Hello there');
+  assert.equal(button.getAttribute('aria-pressed'), 'true');
+  assert.equal(ui.fetchCalls.length, requests);
+  button.click();
+  assert.equal(button.getAttribute('aria-pressed'), 'false');
+  elements.get('btn-conv-mic').click();
+  const utterances = ui.utterances.length;
+  button.click();
+  assert.equal(ui.utterances.length, utterances);
+  assert.equal(button.disabled, true);
+  assert.equal(elements.get('conv-log').children.length, 1);
+  elements.get('btn-conv-mic').click();
 });
 
 test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái nghe sau khi phát xong', async () => {
@@ -1387,8 +1346,7 @@ test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái 
   const rec2 = ui.recordings[1];
   assert.equal(rec2.lang, 'en-US');
 
-  const bubble = ui.elements.get('conv-log').children[0];
-  const btnTrans = bubble.children[3].children[1];
+  const btnTrans = ui.elements.get('btn-conv-replay-latest');
   btnTrans.click();
   assert.equal(rec2.aborted, true, 'đang nghe lại phải tạm dừng ASR');
   const replayUtter = ui.utterances[ui.utterances.length - 1];

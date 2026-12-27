@@ -853,8 +853,8 @@ test('Firmware v6 requires IDs and rejects stale controls without ending the act
   }
   assert.equal((await ws.next()).type, 'stt');
   assert.equal((await ws.next()).state, 'skipped');
-  ws.send({ ...start, turn_id: 'a' }, { ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'b' });
-  assert.equal((await ws.next()).code, 'invalid_turn_id');
+  ws.send({ ...start, turn_id: 'b' }, loud, { ...stop, turn_id: 'a' }, { ...stop, turn_id: 'b' });
+  assert.equal((await ws.next()).code, 'stale_turn');
   assert.equal((await ws.next()).code, 'frame_count_mismatch');
   assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
 });
@@ -1082,4 +1082,38 @@ test('fragmented text cannot exceed 16 KiB even when the WS session allows 64 Ki
   ws.raw(Buffer.concat([frame(exact, 1, false), frame(Buffer.from('p'), 9), Buffer.from([128, 129])]));
   assert.equal((await ws.next()).op, 10);
   assert.equal((await ws.next()).payload.readUInt16BE(), 1009);
+});
+
+test('no-PCM timeout releases the turn; silent PCM keeps a healthy stream alive', async t => {
+  const s = await service(t, { env: { WS_PCM_IDLE_MS: '90' }, asr: () => '' });
+  const ws = await open(s, { ...hello, version: 6 });
+  ws.send({ ...start, turn_id: 'idle' }, pcm);
+  const timeout = await ws.next();
+  assert.equal(timeout.code, 'pcm_idle_timeout');
+  assert.equal(timeout.turn_id, 'idle');
+  ws.send({ ...start, turn_id: 'healthy' });
+  for (let i = 0; i < 6; i++) {
+    ws.send(pcm); // valid PCM of zeros, not transport inactivity
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  ws.send({ ...stop, turn_id: 'healthy', frame_count: 6 });
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).state, 'skipped');
+});
+
+test('retransmitted control messages cannot process or bill an explicit turn twice', async t => {
+  let calls = 0;
+  const s = await service(t, { asr: () => { calls++; return 'xin chào'; } });
+  const ws = await open(s, { ...hello, version: 6 });
+  const begin = { ...start, turn_id: 'once' };
+  const end = { ...stop, turn_id: 'once', frame_count: 1 };
+  ws.send(begin, loud, end);
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).type, 'translation');
+  assert.equal((await ws.next()).state, 'skipped');
+  ws.send(begin, end);
+  assert.equal((await ws.next()).code, 'duplicate_turn');
+  assert.equal((await ws.next()).code, 'stale_turn');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 20 / 60000);
 });

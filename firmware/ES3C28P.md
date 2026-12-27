@@ -98,10 +98,18 @@ xác nhận bằng đo mic/loa trên bo thật.
 
 ## Build
 
-Để đối chiếu SHA của bản phát hành, dùng cùng phiên bản toolchain, đặt
-`SOURCE_DATE_EPOCH` theo Unix timestamp (giây UTC) của `board.generatedAt`
-trong manifest cho cả build và đóng gói. Chạy `pio run -d firmware -e es3c28p -t clean`
-từ thư mục gốc trước khi build để loại bỏ thời điểm biên dịch cũ trong cache.
+Để tạo gói có thể tái lập từ thư mục gốc, chạy:
+
+```bash
+bash tools/build-es3c28p-release.sh /tmp/mrbit-release
+(cd /tmp/mrbit-release && sha256sum -c SHA256SUMS)
+```
+
+Script dùng thư mục build tạm mới mỗi lần, và truyền cùng `SOURCE_DATE_EPOCH`
+cho trình biên dịch lẫn packager. Mặc định là mốc cố định `1798352324`; muốn
+đổi mốc, đặt biến rõ ràng trước khi chạy. Dùng cùng phiên bản PlatformIO,
+ESP32 platform và toolchain cho hai lần build. Đầu ra là gói kiểm thử local,
+không thay gói đang phục vụ nếu không chọn chính thư mục đó làm đầu ra.
 
 ```bash
 cd firmware
@@ -110,7 +118,7 @@ bash test/run_host_tests.sh   # host test, gồm test_board_es3c28p
 ```
 
 Platform/framework ghim như env cũ: `espressif32@9.0.0`,
-Arduino-ESP32 4.0.0 (xem `docs/references/VERSIONS.lock.md`).
+Arduino-ESP32 4.0.0.
 Không thêm thư viện ngoài cho profile này.
 
 ## Bản nạp trên web

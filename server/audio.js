@@ -91,6 +91,7 @@ function createDeviceGateway(options) {
 
   const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
   const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
+  const pcmIdleMs = Math.min(30000, Math.max(50, Math.floor(Number(env.WS_PCM_IDLE_MS) || 15000)));
   const limit = Math.min(65536, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || 16384)));
   const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
   const maxTurns = Math.min(1000, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || 100)));
@@ -156,6 +157,8 @@ function createDeviceGateway(options) {
     const session_id = randomUUID();
     let ready = false, frames = null, job = null, turns = 0;
     let stream = null;
+    let pcmIdleTimer = null;
+    const seenClientTurns = new Set();
     let turnEpoch = 0, activeTurnId = null, turnReserved = false;
     let dropBinaryUntil = 0;
     let wsHandle = null;
@@ -175,7 +178,25 @@ function createDeviceGateway(options) {
       }
     }
 
+    function clearPcmIdle() {
+      clearTimeout(pcmIdleTimer);
+      pcmIdleTimer = null;
+    }
+
+    function watchPcm(ws) {
+      if (pcmIdleTimer) return pcmIdleTimer.refresh();
+      const epoch = turnEpoch;
+      pcmIdleTimer = setTimeout(() => {
+        if (!frames || turnEpoch !== epoch) return;
+        const id = activeTurnId;
+        abort(true);
+        error(ws, 'pcm_idle_timeout', { turn_id: id });
+      }, pcmIdleMs);
+      pcmIdleTimer.unref?.();
+    }
+
     function abort(setDropWindow = false) {
+      clearPcmIdle();
       if (frames && frames.length) countAudio(frames.length, activeTurnId).catch(() => {});
       try { stream?.cancel(); } catch (_) { /* ignore */ }
       stream = null;
@@ -493,9 +514,10 @@ function createDeviceGateway(options) {
             if (speech.streaming) {
               if (!turnReserved && !reserveTurn(ws)) { countAudio(1, activeTurnId).catch(() => {}); return; }
               turnReserved = true;
-              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs });
+              stream = speech.startStream(source, { timeoutMs: turnTimeoutMs, maxReplayBytes: seconds * 50 * FRAME_BYTES });
             }
           }
+          watchPcm(ws);
           frames.push(payload);
           stream?.send(payload);
           if (stream?.reason?.() && !speech.canFallback) {
@@ -558,18 +580,19 @@ function createDeviceGateway(options) {
           const parsedStopTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
           if (parsedStopTurn.invalid) return error(ws, 'invalid_turn_id');
           if (clientVersion >= 6 && !parsedStopTurn.present) return error(ws, 'stale_turn');
+          if (parsedStopTurn.present && parsedStopTurn.value !== activeTurnId) {
+            return error(ws, 'stale_turn', { turn_id: parsedStopTurn.value });
+          }
           if ((msg.frame_count !== undefined && (!Number.isInteger(msg.frame_count) || msg.frame_count !== frames.length)) ||
               (clientVersion >= 6 && msg.frame_count === undefined)) {
             const n = frames.length, id = activeTurnId;
+            clearPcmIdle();
             frames = null; activeTurnId = null; turnReserved = false; turnEpoch += 1;
             try { stream?.cancel(); } catch (_) {}
             stream = null;
             countAudio(n, id).catch(() => {});
             notifyIfIdle();
             return error(ws, 'frame_count_mismatch', parsedStopTurn.present ? { turn_id: parsedStopTurn.value } : undefined);
-          }
-          if (parsedStopTurn.present && parsedStopTurn.value !== activeTurnId) {
-            return error(ws, 'stale_turn', { turn_id: parsedStopTurn.value });
           }
         }
         if (job) return error(ws, 'busy');
@@ -604,6 +627,15 @@ function createDeviceGateway(options) {
           if (msg.type === 'listen') {
             const parsedTurn = normalizeTurnId(msg.turn_id ?? msg.turnId);
             if (parsedTurn.invalid || (clientVersion >= 6 && !parsedTurn.present)) return error(ws, 'invalid_turn_id');
+            if (parsedTurn.present && seenClientTurns.has(parsedTurn.value)) {
+              return error(ws, 'duplicate_turn', { turn_id: parsedTurn.value });
+            }
+            // Even aborted/empty explicit IDs cannot be reused on this socket.
+            // Bound bookkeeping independently of the processing-quota counter.
+            if (parsedTurn.present && seenClientTurns.size >= maxTurns * 2) {
+              return error(ws, 'session_turn_limit', { status: 429 });
+            }
+            if (parsedTurn.present) seenClientTurns.add(parsedTurn.value);
             source = from;
             target = to;
             activeTurnId = parsedTurn.present ? parsedTurn.value : 't' + ++turnSeq;
@@ -611,6 +643,7 @@ function createDeviceGateway(options) {
             turnReserved = false;
             dropBinaryUntil = 0;
             frames = [];
+            watchPcm(ws);
             return;
           }
           source = from;
@@ -636,6 +669,7 @@ function createDeviceGateway(options) {
           if (parsedTurn.present && (!frames || parsedTurn.value !== activeTurnId)) {
             return error(ws, 'stale_turn', { turn_id: parsedTurn.value });
           }
+          clearPcmIdle();
           const chunks = frames;
           const turnId = activeTurnId;
           const epoch = turnEpoch;
@@ -680,12 +714,14 @@ function createDeviceGateway(options) {
 
     function reserveTurn(ws) {
       if (++turns > maxTurns) {
+        clearPcmIdle();
         frames = null;
         error(ws, 'session_turn_limit', { status: 429 });
         return false;
       }
       const quota = takeTranslation(ip);
       if (quota.allowed) return true;
+      clearPcmIdle();
       frames = null;
       error(ws, 'rate_limited', { status: 429, retryAfter: quota.retryAfterSeconds });
       return false;

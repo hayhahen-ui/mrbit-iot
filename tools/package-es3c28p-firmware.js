@@ -4,6 +4,7 @@
 const fs = require('fs');
 const crypto = require('node:crypto');
 const os = require('os');
+const { releaseTimestamp } = require('./release-epoch');
 const path = require('path');
 const {
   ES3C28P_EXPECTED_PARTS,
@@ -14,17 +15,10 @@ const {
 } = require('../server/es3c28p-firmware');
 
 function findBootApp0Bin(explicitPath) {
-  if (explicitPath && fs.existsSync(explicitPath)) return explicitPath;
+  if (explicitPath) return fs.existsSync(explicitPath) ? explicitPath : null;
   const pioHome = process.env.PLATFORMIO_CORE_DIR || path.join(os.homedir(), '.platformio');
-  const pkgRoot = path.join(pioHome, 'packages');
-  if (fs.existsSync(pkgRoot)) {
-    for (const entry of fs.readdirSync(pkgRoot)) {
-      if (!entry.startsWith('framework-arduinoespressif32')) continue;
-      const candidate = path.join(pkgRoot, entry, 'tools', 'partitions', 'boot_app0.bin');
-      if (fs.existsSync(candidate)) return candidate;
-    }
-  }
-  return null;
+  const candidate = path.join(pioHome, 'packages', 'framework-arduinoespressif32', 'tools', 'partitions', 'boot_app0.bin');
+  return fs.existsSync(candidate) ? candidate : null;
 }
 
 function packageEs3c28pFirmware(options = {}) {
@@ -34,11 +28,7 @@ function packageEs3c28pFirmware(options = {}) {
   const temp = fs.mkdtempSync(path.join(parent, '.package-'));
   const stage = path.join(temp, 'verified');
   try {
-    const verified = assemble({
-      ...options,
-      outDir: stage,
-      bootApp0Path: options.bootApp0Path || path.join(outDir, 'boot_app0.bin')
-    });
+    const verified = assemble({ ...options, outDir: stage });
     // Validate before publishing. Replace each file atomically, manifest last.
     // During a mixed generation the gateway's SHA checks reject the package.
     fs.mkdirSync(outDir, { recursive: true });
@@ -58,9 +48,7 @@ function assemble({
   outDir,
   bootApp0Path = null,
   version = null,
-  generatedAt = process.env.SOURCE_DATE_EPOCH
-    ? new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000).toISOString()
-    : null
+  generatedAt = releaseTimestamp()
 } = {}) {
   let pkgVersion = version;
   if (!pkgVersion) {
@@ -74,9 +62,7 @@ function assemble({
     }
   }
 
-  const resolvedBootApp0 = findBootApp0Bin(
-    bootApp0Path || path.join(outDir, 'boot_app0.bin')
-  );
+  const resolvedBootApp0 = findBootApp0Bin(bootApp0Path);
   if (!resolvedBootApp0) {
     throw new Error('Không tìm thấy boot_app0.bin trong PlatformIO framework-arduinoespressif32');
   }
@@ -130,7 +116,7 @@ function assemble({
     version: pkgVersion,
     otaVersion,
     partsMeta,
-    generatedAt: generatedAt || new Date().toISOString()
+    generatedAt
   });
 
   const manifestText = JSON.stringify(manifest, null, 2) + '\n';

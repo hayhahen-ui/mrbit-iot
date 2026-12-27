@@ -353,19 +353,18 @@
       border: none;
       cursor: pointer;
     }
-    .bubble-replay { display: flex; flex-wrap: wrap; margin-top: 10px; }
     .chip.replay { padding: 8px 12px; font-size: .84rem; background: #263b55; border: 1px solid #587599; }
     .chip.replay:focus { outline: 2px solid #a5f3d0; outline-offset: 2px; }
     .chip.flip { background: #0f766e; }
     .chip:hover { background: #475569; }
     /* Margins also space wrapping flex rows on Safari versions without flex gap. */
-    .fallback-row, .download-row, .conv-controls, .bubble-actions, .bubble-meta, .bubble-replay {
+    .fallback-row, .download-row, .conv-controls, .bubble-actions, .bubble-meta {
       margin-left: -4px;
       margin-right: -4px;
       margin-bottom: -8px;
     }
     .fallback-row > *, .download-row > *, .conv-controls > *,
-    .bubble-actions > *, .bubble-meta > *, .bubble-replay > * {
+    .bubble-actions > *, .bubble-meta > * {
       margin: 0 4px 8px;
       max-width: calc(100% - 8px);
     }
@@ -1191,7 +1190,6 @@
 
       const replay = {
         session: 0,
-        bubble: null,
         button: null,
         kind: null,
         labels: null,
@@ -1362,20 +1360,17 @@
 
       function stopReplay(options) {
         const restore = !options || options.restore !== false;
-        const wasBubble = replay.bubble;
         const wasButton = replay.button;
         const wasKind = replay.kind;
         const wasLabels = replay.labels;
         const wasReplaying = conv.replaying;
         replay.session += 1;
-        replay.bubble = null;
         replay.button = null;
         replay.kind = null;
         replay.labels = null;
         replay.chunks = [];
         replay.chunkIndex = 0;
         replay.playback = null;
-        if (wasBubble) wasBubble.classList.remove('playing');
         if (wasButton) updateReplayButton(wasButton, wasKind, false, wasLabels);
         if (!wasReplaying) return;
         cancelSpeech();
@@ -1400,7 +1395,7 @@
         }
       }
 
-      function startReplayText(text, langCode, buttonEl, kind, bubbleEl, labels) {
+      function startReplayText(text, langCode, buttonEl, kind, labels) {
         const clean = String(text || '').trim();
         if (!clean) {
           setConvStatus('Không có nội dung để phát lại.', 'warn');
@@ -1424,13 +1419,11 @@
         if (!wasReplaying) cancelSpeech();
         const session = replay.session + 1;
         replay.session = session;
-        replay.bubble = bubbleEl || null;
         replay.button = buttonEl || null;
         replay.kind = kind;
         replay.labels = labels || null;
         replay.chunks = splitForSpeech(clean);
         replay.chunkIndex = 0;
-        if (bubbleEl) bubbleEl.classList.add('playing');
         updateReplayButton(buttonEl, kind, true, replay.labels);
         const meta = LANGUAGES[langCode] || LANGUAGES.vi;
         const playback = startSpeechQueue(replay.chunks, langCode, function (error) {
@@ -1466,12 +1459,6 @@
           );
         }
         playback.start();
-      }
-
-      function startReplay(bubbleEl, buttonEl, kind) {
-        const text = kind === 'orig' ? bubbleEl.dataset.origText : bubbleEl.dataset.transText;
-        const langCode = kind === 'orig' ? bubbleEl.dataset.origLang : bubbleEl.dataset.transLang;
-        startReplayText(text, langCode, buttonEl, kind, bubbleEl, null);
       }
 
       function resetSilenceTimer() {
@@ -1625,8 +1612,17 @@
         startListening();
       }
 
+      function clearLatestConversation() {
+        if (!convLatestEl.dataset) convLatestEl.dataset = {};
+        convLatestEl.dataset.text = '';
+        convLatestEl.dataset.lang = '';
+        convLatestTransEl.textContent = '—';
+        if (btnConvReplayLatest) btnConvReplayLatest.disabled = true;
+      }
+
       function stopConversation(message) {
         stopReplay({ restore: false });
+        clearLatestConversation();
         conv.active = false;
         conv.forcedLang = null;
         abortTurn();
@@ -1785,20 +1781,9 @@
         const speakerText = speaker === 'self' ? 'Tôi' : 'Đối phương';
         const confPct = Math.round((Number(data.confidence) || 0) * 100);
         const detected = data.detectedSource;
-        const flipHint = data.target;
-        appendMetaChip(
-          metaRow,
-          speakerText + ' | ' + langLabel(detected) + ' (' + confPct + '%)',
-          'Chạm để lật chiều dịch lại (nguồn: ' + langLabel(flipHint) + ')',
-          function () {
-            if (data.partnerLang !== partnerEl.value) {
-              setConvStatus('Chọn lại ' + langLabel(data.partnerLang) + ' để dịch lại câu này.', 'warn');
-              return;
-            }
-            handleConversationTurn(originalText || data.originalText, flipHint);
-          },
-          'flip'
-        );
+        const speakerLabel = document.createElement('span');
+        speakerLabel.textContent = speakerText + ' | ' + langLabel(detected) + ' (' + confPct + '%)';
+        metaRow.appendChild(speakerLabel);
         const route = document.createElement('span');
         route.textContent = langLabel(detected) + ' → ' + langLabel(data.target) +
           (data.confirmedBy === 'hint' ? ' (chọn tay)' : '') +
@@ -1806,33 +1791,6 @@
         metaRow.appendChild(route);
 
         bubble.appendChild(metaRow);
-
-        const actionsRow = document.createElement('div');
-        actionsRow.className = 'bubble-replay';
-        const btnOrig = document.createElement('button');
-        btnOrig.type = 'button';
-        btnOrig.className = 'replay-btn';
-        btnOrig.title = 'Nghe lại bản gốc (' + langLabel(bubble.dataset.origLang) + ')';
-        updateReplayButton(btnOrig, 'orig', false);
-        if (!origTextValue) btnOrig.disabled = true;
-        btnOrig.addEventListener('click', function () {
-          if (replay.button === btnOrig) stopReplay();
-          else startReplay(bubble, btnOrig, 'orig');
-        });
-        actionsRow.appendChild(btnOrig);
-
-        const btnTrans = document.createElement('button');
-        btnTrans.type = 'button';
-        btnTrans.className = 'replay-btn';
-        btnTrans.title = 'Nghe lại bản dịch (' + langLabel(bubble.dataset.transLang) + ')';
-        updateReplayButton(btnTrans, 'trans', false);
-        if (!transTextValue) btnTrans.disabled = true;
-        btnTrans.addEventListener('click', function () {
-          if (replay.button === btnTrans) stopReplay();
-          else startReplay(bubble, btnTrans, 'trans');
-        });
-        actionsRow.appendChild(btnTrans);
-        bubble.appendChild(actionsRow);
 
         convLogEl.appendChild(bubble);
         convLogEl.scrollTop = convLogEl.scrollHeight;
@@ -1889,6 +1847,7 @@
           return;
         }
         stopReplay({ restore: false });
+        clearLatestConversation();
         abortCurrentRecognition();
         cancelSpeech();
         abortTurn();
@@ -1982,7 +1941,7 @@
           if (replay.button === btnReplayTranslation) {
             stopReplay();
           } else {
-            startReplayText(latestQuick.text, latestQuick.lang, btnReplayTranslation, 'trans', null, null);
+            startReplayText(latestQuick.text, latestQuick.lang, btnReplayTranslation, 'trans', null);
           }
         });
       }
@@ -1997,7 +1956,7 @@
           if (replay.button === btnConvReplayLatest) {
             stopReplay();
           } else {
-            startReplayText(latestText, latestLang, btnConvReplayLatest, 'trans', null, REPLAY_LATEST_LABELS);
+            startReplayText(latestText, latestLang, btnConvReplayLatest, 'trans', REPLAY_LATEST_LABELS);
           }
         });
       }

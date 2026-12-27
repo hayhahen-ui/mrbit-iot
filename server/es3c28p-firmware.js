@@ -1,5 +1,6 @@
 'use strict';
 
+const { releaseTimestamp } = require('../tools/release-epoch');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -286,7 +287,7 @@ function buildEs3c28pManifest({ version, otaVersion, partsMeta, generatedAt } = 
       },
       forbiddenGpios: [35, 36, 37],
       hardwareVerified: false,
-      generatedAt: generatedAt || new Date().toISOString()
+      generatedAt: generatedAt ?? releaseTimestamp()
     },
     builds: [
       {

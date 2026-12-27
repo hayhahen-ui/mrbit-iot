@@ -100,34 +100,29 @@ function page(partner, handler, provision) {
     },
     end() { synth.speaking = false; spoken.at(-1).onend(); advance(); },
     partner(code) { el('partner-lang').value = code; el('partner-lang').onchange(); },
-    replay(bubble, label) {
-      const row = bubble.children.find(child => child.className === 'bubble-replay');
-      assert.equal(row.children.length, 2);
-      row.children.find(button => button.textContent.includes(label)).click();
-    }
+    replayLatest() { el('btn-conv-replay-latest').click(); }
   };
 }
 
 for (const partner of ['en', 'ko', 'zh', 'ru']) {
-  test('replay cả hai phía vi ↔ ' + partner + ' giữ nguyên câu, giọng và locale khi đổi đối phương', async () => {
+  test('latest-only replay in both directions vi ↔ ' + partner + '; partner change invalidates playback', async () => {
     const ui = page(partner);
-    await ui.type(words.vi);
-    ui.end();
-    await ui.type(words[partner]);
-    ui.end();
-    ui.partner(partner === 'ko' ? 'en' : 'ko');
-    assert.equal(ui.bubbles.length, 2);
-    for (const [idx, from, to] of [[0, 'vi', partner], [1, partner, 'vi']]) {
-      for (const [label, code] of [['bản dịch', to], ['bản gốc', from]]) {
-        ui.replay(ui.bubbles[idx], label);
-        const u = ui.spoken.at(-1);
-        assert.equal(u.text, words[code]);
-        assert.equal(u.lang, locales[code]);
-        assert.equal(u.voice.lang, locales[code]);
-        ui.end();
-      }
+    for (const [from, to] of [['vi', partner], [partner, 'vi']]) {
+      await ui.type(words[from]);
+      ui.end();
+      ui.replayLatest();
+      const u = ui.spoken.at(-1);
+      assert.equal(u.text, words[to]);
+      assert.equal(u.lang, locales[to]);
+      assert.equal(u.voice.lang, locales[to]);
+      ui.end();
     }
-    assert.equal(ui.spoken.length, 6);
+    ui.partner(partner === 'ko' ? 'en' : 'ko');
+    ui.replayLatest();
+    assert.equal(ui.bubbles.length, 2);
+    assert.ok(ui.bubbles.every(b => b.children.every(c => c.className !== 'bubble-replay')));
+    assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+    assert.equal(ui.spoken.length, 4);
     assert.equal(ui.requests.length, 2);
     assert.equal(ui.mics.length, 0);
   });
@@ -146,13 +141,13 @@ test('Auto chỉ gửi ASR final, chờ loa kết thúc, replay không đổi l�
   await flush();
   assert.equal(ui.requests.length, 1);
   assert.equal(ui.spoken[0].lang, 'en-US');
-  ui.replay(ui.bubbles[0], 'bản gốc');
+  ui.replayLatest();
   ui.spoken[0].onend();
   ui.advance();
   assert.equal(ui.mics.length, 1);
   ui.end();
   assert.equal(ui.mics[1].lang, 'en-US');
-  ui.replay(ui.bubbles[0], 'bản dịch');
+  ui.replayLatest();
   assert.ok(ui.mics[1].aborted);
   ui.mics[1].result('stale');
   ui.mics[1].onend();
@@ -220,10 +215,13 @@ test('đổi đối phương hoặc xóa lịch sử vô hiệu hóa cả HTTP v
   await ui.type(words.vi);
   answer(success('vi', 'ru'));
   await flush();
-  ui.replay(ui.bubbles[0], 'bản dịch');
+  ui.replayLatest();
   ui.el('btn-conv-clear').click();
   ui.end();
   assert.equal(ui.el('conv-log').children.length, 0);
+  const spoken = ui.spoken.length;
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, spoken);
   assert.equal(ui.mics.length, 0);
 });
 
@@ -341,7 +339,7 @@ test('TTS chia câu và đọc hết, không có timer hủy 10 giây; replay c�
   assert.equal(ui.timers.size, 0);
 });
 
-test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bóng luôn hiển thị, replay không gọi API', async () => {
+test('chỉ bản dịch mới nhất có thể nghe lại, không gọi API', async () => {
   const transIndex = html.indexOf('id="translation"');
   const quickReplayIndex = html.indexOf('id="btn-replay-translation"');
   const logIndex = html.indexOf('id="conv-log"');
@@ -354,11 +352,7 @@ test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bó
   await ui.type(words.vi);
   const bubble = ui.bubbles[0];
   const row = bubble.children.find(child => child.className === 'bubble-replay');
-  assert.ok(row && row.children.length === 2, 'mỗi bong bóng phải có 2 nút nghe lại');
-  assert.equal(row.children[0]['aria-label'], 'Nghe lại bản gốc');
-  assert.equal(row.children[1]['aria-label'], 'Nghe lại bản dịch');
-  assert.match(row.children[0].textContent, /bản gốc/);
-  assert.match(row.children[1].textContent, /bản dịch/);
+  assert.equal(row, undefined, 'lịch sử chỉ hiển thị, không phát lại');
   assert.equal(ui.el('conv-latest-trans').textContent, words.en);
   assert.equal(ui.el('btn-conv-replay-latest').disabled, false);
   assert.match(html, /id="btn-replay-translation"[^>]*disabled/, 'nút nghe lại nhanh bắt đầu ở trạng thái chờ bản dịch');
@@ -451,4 +445,24 @@ test('provision requestId suppresses stale detection, claim chaining and profile
   await flush();
   assert.equal(ui.el('provision-output').children.length, 0);
   assert.equal(ui.el('provision-status').textContent, '');
+});
+
+test('starting a new turn clears the prior replay immediately, including while HTTP is pending', async () => {
+  let answer;
+  let count = 0;
+  const ui = page('en', () => ++count === 1 ? success('vi', 'en') : new Promise(resolve => { answer = resolve; }));
+  await ui.type(words.vi);
+  ui.end();
+  await ui.type(words.en);
+  const spoken = ui.spoken.length;
+  assert.equal(ui.el('btn-conv-replay-latest').disabled, true);
+  ui.replayLatest();
+  assert.equal(ui.spoken.length, spoken);
+  answer(success('en', 'en'));
+  await flush();
+  ui.end();
+  ui.replayLatest();
+  assert.equal(ui.spoken.at(-1).text, words.vi);
+  assert.equal(ui.requests.length, 2);
+  ui.end();
 });
