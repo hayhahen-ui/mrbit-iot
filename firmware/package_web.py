@@ -1,4 +1,4 @@
-"""Build a public ES3C28P image using PlatformIO and the system GTS Root R4."""
+"""Build a public ES3C28P image using PlatformIO and package into the single canonical web/firmware/es3c28p directory."""
 import hashlib
 import json
 import shutil
@@ -11,7 +11,9 @@ from pathlib import Path
 from platformio.project.config import ProjectConfig
 
 ROOT = Path(__file__).resolve().parent
-OUTPUT = ROOT.parent / "web" / "es3c28p"
+REPO_ROOT = ROOT.parent
+OUTPUT = REPO_ROOT / "web" / "firmware" / "es3c28p"
+PACKAGER_JS = REPO_ROOT / "tools" / "package-es3c28p-firmware.js"
 ROOT_R4 = "349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d"
 
 
@@ -32,25 +34,17 @@ def build(project):
 
 def package(build_dir):
     framework = Path(ProjectConfig.get_instance().get("platformio", "packages_dir")) / "framework-arduinoespressif32"
-    images = [
-        (0, build_dir / "bootloader.bin"),
-        (0x8000, build_dir / "partitions.bin"),
-        (0xE000, framework / "tools/partitions/boot_app0.bin"),
-        (0x10000, build_dir / "firmware.bin"),
-    ]
-    parts = []
-    OUTPUT.mkdir(exist_ok=True)
-    for offset, path in images:
-        data = path.read_bytes()
-        if not data or len(data) % 4:
-            raise ValueError(path)
-        if offset == 0 and (data[0] != 0xE9 or data[3] >> 4 != 4 or data[12:14] != b"\x09\x00"):
-            raise ValueError("Expected ESP32-S3 16MB bootloader")
-        (OUTPUT / path.name).write_bytes(data)
-        parts.append(dict(path=path.name, offset=offset, sha256=hashlib.sha256(data).hexdigest(),
-                          md5=hashlib.md5(data, usedforsecurity=False).hexdigest()))
-    manifest = dict(name="ES3C28P", flashSize="16MB", builds=[dict(chipFamily="ESP32-S3", parts=parts)])
-    (OUTPUT / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    boot_app0 = framework / "tools/partitions/boot_app0.bin"
+    script = (
+        "const { packageEs3c28pFirmware } = require(process.argv[1]);"
+        "const res = packageEs3c28pFirmware({ buildDir: process.argv[2], outDir: process.argv[3], bootApp0Path: process.argv[4] });"
+        "console.log(JSON.stringify(res, null, 2));"
+    )
+    subprocess.run(
+        ["node", "-e", script, str(PACKAGER_JS), str(build_dir), str(OUTPUT), str(boot_app0)],
+        cwd=REPO_ROOT,
+        check=True,
+    )
 
 
 if __name__ == "__main__":

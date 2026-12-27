@@ -94,7 +94,7 @@ void pollSerialProvisioning() {
     const char c = static_cast<char>(Serial.read());
     if (c == '\n' || c == '\r') {
       line.trim();
-      if (line == "MRBIT?") {
+      if (line == "MRBIT?" || line == "MRBIT WEB?") {
         Serial.println("MRBIT ES3C28P READY");
       } else if (line.startsWith("{")) {
         const std::string raw(line.c_str(), line.length());

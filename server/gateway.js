@@ -23,6 +23,7 @@ const {
   ALLOWED_FIRMWARE_FILES,
   verifyFirmwarePackage
 } = require('./es3c28p-firmware');
+const { buildOtaReleaseManifest } = require('./ota');
 
 const SERVICE_NAME = 'mrbit-iot-gateway';
 const DEFAULT_PORT = 8080;
@@ -84,10 +85,7 @@ const DEVICE_FILES = new Map([
   ['/guide', ['guide.html', 'text/html; charset=utf-8']],
   ['/device.css', ['device.css', 'text/css']],
   ['/firmware.js', ['firmware.js', 'text/javascript']],
-  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']],
-  ['/es3c28p/manifest.json', ['es3c28p/manifest.json', 'application/json']],
-  ...['bootloader', 'partitions', 'boot_app0', 'firmware'].map(name =>
-    [`/es3c28p/${name}.bin`, [`es3c28p/${name}.bin`, 'application/octet-stream']])
+  ['/esptool.js', ['../node_modules/esptool-js/bundle.js', 'text/javascript']]
 ]);
 const PWA_FILES = new Map([
   ['/manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
@@ -1800,7 +1798,7 @@ function createServer({
       return sendJson(res, 200, checked);
     }
 
-    if (pathname.startsWith('/firmware/es3c28p/')) {
+    if (pathname === '/api/ota/es3c28p') {
       if (method !== 'GET' && method !== 'HEAD') {
         return sendJson(
           res,
@@ -1809,7 +1807,39 @@ function createServer({
           { Allow: 'GET, HEAD' }
         );
       }
-      const fileName = pathname.slice('/firmware/es3c28p/'.length);
+      const ota = buildOtaReleaseManifest({ firmwareDir: firmwareEs3c28pDir, env });
+      if (!ota.ok) {
+        return sendJson(res, ota.status || 503, {
+          ok: false,
+          verified: false,
+          code: ota.code,
+          error: ota.error
+        });
+      }
+      if (method === 'HEAD') {
+        setSecurityHeaders(res);
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        return res.end();
+      }
+      return sendJson(res, 200, ota);
+    }
+
+    const fwPrefix = pathname.startsWith('/firmware/es3c28p/')
+      ? '/firmware/es3c28p/'
+      : (pathname.startsWith('/es3c28p/') ? '/es3c28p/' : null);
+    if (fwPrefix) {
+      if (method !== 'GET' && method !== 'HEAD') {
+        return sendJson(
+          res,
+          405,
+          { error: 'Phương thức không được hỗ trợ' },
+          { Allow: 'GET, HEAD' }
+        );
+      }
+      const fileName = pathname.slice(fwPrefix.length);
       const contentType = ALLOWED_FIRMWARE_FILES.get(fileName);
       if (!contentType) {
         return sendJson(res, 404, { error: 'Không tìm thấy tệp firmware ES3C28P' });

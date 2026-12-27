@@ -10,6 +10,8 @@ enum Opcode : uint8_t { kContinuation = 0, kText = 1, kBinary = 2, kClose = 8, k
 
 // Translation includes both text and translatedText. Allow UTF-8 and JSON escaping.
 constexpr size_t kMaxTextPayload = 32768;
+// Binary PCM/control frames from server are bounded to 64 KiB on ESP32-S3 SRAM.
+constexpr size_t kMaxBinaryPayload = 65536;
 
 std::string base64Encode(const uint8_t* data, size_t n);
 void sha1(const uint8_t* data, size_t len, uint8_t out[20]);

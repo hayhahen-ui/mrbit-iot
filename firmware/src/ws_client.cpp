@@ -394,6 +394,13 @@ void WssClient::readSocket_(unsigned long now) {
       const int got = tls_.read(tmp, want);
       if (got <= 0) break;
       const size_t used = parser_.feed(tmp, static_cast<size_t>(got));
+      if (parser_.error()) {
+        const char* err = parser_.errorText();
+        const bool tooLarge = std::strcmp(err, "frame_too_large") == 0 || std::strcmp(err, "text_too_large") == 0;
+        Serial.printf("[wss] protocol error: %s\n", err);
+        closeNow(tooLarge ? err : "ws_protocol");
+        return;
+      }
       if (used != static_cast<size_t>(got)) {
         closeNow("ws_header");
         return;
@@ -407,6 +414,11 @@ void WssClient::readSocket_(unsigned long now) {
             return;
           }
           textBuf_.clear();
+        } else if (curOpcode_ == wsframe::kBinary) {
+          if (parser_.payloadRemaining() > wsframe::kMaxBinaryPayload) {
+            closeNow("frame_too_large");
+            return;
+          }
         } else if (curOpcode_ == wsframe::kPing) {
           pingLen_ = 0;
         }
@@ -450,8 +462,16 @@ void WssClient::closeNow(const char* reason) {
   const bool wasOpen = (state_ == kOpen);
   state_ = kIdle;
   if (wasOpen && tls_.connected()) {
-    const std::string closeFrame = wsframe::encodeClientFrame(wsframe::kClose, nullptr, 0, esp_random());
-    writeAll_(closeFrame);
+    const bool tooLarge =
+        reason && (std::strcmp(reason, "frame_too_large") == 0 || std::strcmp(reason, "text_too_large") == 0);
+    if (tooLarge) {
+      const uint8_t code1009[2] = {0x03, 0xF1};  // 1009 Message Too Big
+      const std::string closeFrame = wsframe::encodeClientFrame(wsframe::kClose, code1009, 2, esp_random());
+      writeAll_(closeFrame);
+    } else {
+      const std::string closeFrame = wsframe::encodeClientFrame(wsframe::kClose, nullptr, 0, esp_random());
+      writeAll_(closeFrame);
+    }
   }
   tls_.stop();
   if (wasOpen) {

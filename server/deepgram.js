@@ -207,12 +207,16 @@ function openDeepgram(key, language, timeout, Socket = WebSocket, options = {}) 
 
   function connectSocket() {
     if (done) return;
+    const maxPayloadBytes = Math.min(
+      1024 * 1024,
+      Math.max(4096, Math.floor(Number(options.maxPayloadBytes) || 256 * 1024))
+    );
     let ws;
     try {
       ws = new Socket(endpointUrl, {
         headers: { Authorization: 'Token ' + cleanKey },
         handshakeTimeout: safeTimeout,
-        maxPayload: 1024 * 1024,
+        maxPayload: maxPayloadBytes,
         perMessageDeflate: false
       });
     } catch (_) {

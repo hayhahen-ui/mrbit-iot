@@ -52,7 +52,7 @@ function reject(socket, status, code, extra = {}) {
   ].join('\r\n'));
 }
 
-function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 30000 }) {
+function upgrade(req, socket, head, { limit, textLimit, receive, onClose, heartbeatMs = 30000 }) {
   const h = req.headers;
   const key = h['sec-websocket-key'] || '';
   if (h['sec-websocket-version'] !== '13') {
@@ -64,6 +64,12 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
       h['transfer-encoding'] || Number(h['content-length'] || 0) !== 0) {
     return reject(socket, 400, 'bad_handshake');
   }
+  const maxFrameBytes = Math.max(64, Math.floor(Number(limit) || 16384));
+  const maxTextBytes = Math.max(
+    64,
+    Math.min(maxFrameBytes, Math.floor(Number(textLimit || maxFrameBytes) || maxFrameBytes))
+  );
+  const maxStepBytes = maxFrameBytes + 14;
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n' +
     'Sec-WebSocket-Accept: ' + computeWsAccept(key) + '\r\n\r\n');
   let ended = false, pending = Buffer.alloc(0);
@@ -73,6 +79,10 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
     if (ended) return;
     ended = true;
     if (heartbeat) clearInterval(heartbeat);
+    socket.off('data', feed);
+    pending = Buffer.alloc(0);
+    parts = [];
+    bytes = 0;
     onClose();
   }
   function close(code) {
@@ -100,9 +110,7 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
     }
   };
 
-  function feed(chunk) {
-    if (ended) return;
-    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+  function drainPending() {
     while (!ended && pending.length >= 2) {
       const fin = pending[0] & 128, op = pending[0] & 15;
       let size = pending[1] & 127, index = 2;
@@ -117,12 +125,14 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
         if (pending.length < 10) return;
         const large = pending.readBigUInt64BE(2);
         if (large < 65536n || (pending[2] & 128)) return close(1002);
-        if (large > BigInt(limit)) return close(1009);
+        const msgLimit = (op === 1 || (op === 0 && kind === 1)) ? maxTextBytes : maxFrameBytes;
+        if (large > BigInt(msgLimit)) return close(1009);
         size = Number(large);
         index = 10;
       }
       if (op < 8 && (op === 0) !== Boolean(kind)) return close(1002);
-      if (op < 8 && (size + bytes > limit || parts.length >= 128)) return close(1009);
+      const effectiveLimit = (op === 1 || (op === 0 && kind === 1)) ? maxTextBytes : maxFrameBytes;
+      if (op < 8 && (size + bytes > effectiveLimit || parts.length >= 128)) return close(1009);
       if (pending.length < index + 4 + size) return;
       const payload = Buffer.allocUnsafe(size);
       for (let i = 0; i < size; i++) payload[i] = pending[index + 4 + i] ^ pending[index + (i & 3)];
@@ -149,6 +159,20 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
       parts = [];
       kind = bytes = 0;
       receive(ws, message);
+    }
+  }
+
+  function feed(chunk) {
+    if (ended || !chunk || !chunk.length) return;
+    let offset = 0;
+    while (!ended && offset < chunk.length) {
+      const slice = chunk.subarray(offset, offset + maxStepBytes);
+      offset += slice.length;
+      if (pending.length + slice.length > maxStepBytes * 2) {
+        return close(1009);
+      }
+      pending = pending.length ? Buffer.concat([pending, slice]) : slice;
+      drainPending();
     }
   }
   socket.setTimeout(120000, () => socket.destroy());

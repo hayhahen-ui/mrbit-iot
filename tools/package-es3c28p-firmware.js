@@ -7,6 +7,7 @@ const path = require('path');
 const {
   ES3C28P_EXPECTED_PARTS,
   sha256Hex,
+  md5Hex,
   buildEs3c28pManifest,
   verifyFirmwarePackage
 } = require('../server/es3c28p-firmware');
@@ -77,6 +78,7 @@ function packageEs3c28pFirmware({
       fs.writeFileSync(dst, buf);
     }
     const digest = sha256Hex(buf);
+    const md5 = md5Hex(buf);
     partsMeta.push({
       name: spec.name,
       path: spec.path,
@@ -84,6 +86,7 @@ function packageEs3c28pFirmware({
       offsetHex: spec.offsetHex,
       size: buf.length,
       sha256: digest,
+      md5,
       role: spec.role
     });
     sumLines.push(`${digest}  ${spec.path}`);

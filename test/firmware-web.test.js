@@ -78,7 +78,7 @@ test('gateway serves verified S3 package, rejects wrong chip or capacity before 
   assert.equal(image(0).readUInt16LE(12), 9);
   assert.equal(image(0)[3] >> 4, 4);
   assert.equal(image(0x8000).readUInt32LE(68), 0x10000);
-  assert.ok(image(0x10000).includes('MRBIT ES3C28P WEB READY'));
+  assert.ok(image(0x10000).includes('MRBIT ES3C28P READY'));
 });
 
 test('serial-only provision filters echoes, clears fields and reboots only after NVS ACK', async () => {
@@ -96,9 +96,9 @@ test('serial-only provision filters echoes, clears fields and reboots only after
         const line = new TextDecoder().decode(bytes).trim();
         if (line === 'prov_reboot') {
           rebooted = true;
-        } else if (line === 'MRBIT WEB?') {
+        } else if (line === 'MRBIT?') {
           input.enqueue(Buffer.from('MRBIT ES3C28P '));
-          input.enqueue(Buffer.from('WEB READY\r\n'));
+          input.enqueue(Buffer.from('READY\r\n'));
         } else {
           payload = JSON.parse(line);
           input.enqueue(bytes);

@@ -79,6 +79,10 @@ function sha256Hex(buffer) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+function md5Hex(buffer) {
+  return crypto.createHash('md5').update(buffer).digest('hex');
+}
+
 function formatHexOffset(offset) {
   const n = Number(offset);
   if (!Number.isInteger(n) || n < 0) return '0x0';
@@ -259,6 +263,7 @@ function buildEs3c28pManifest({ version, partsMeta, generatedAt } = {}) {
   return {
     name: 'MRBIT IoT — ES3C28P Voice Translator',
     version: String(version || '6.0.0'),
+    flashSize: '16MB',
     new_install_prompt_erase: true,
     new_install_improv_wait_time: 0,
     board: {
@@ -296,6 +301,7 @@ function buildEs3c28pManifest({ version, partsMeta, generatedAt } = {}) {
           offsetHex: p.offsetHex,
           size: p.size,
           sha256: p.sha256,
+          ...(p.md5 ? { md5: p.md5 } : {}),
           role: p.role
         }))
       }
@@ -311,15 +317,21 @@ function verifyFirmwarePackage(firmwareDir) {
   if (!fs.existsSync(manifestPath)) {
     return { ok: false, code: 'manifest_missing', error: 'Chưa có gói firmware ES3C28P (manifest.json)' };
   }
+  let rawManifest;
   let manifest;
   try {
-    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    rawManifest = fs.readFileSync(manifestPath, 'utf8');
+    manifest = JSON.parse(rawManifest);
   } catch (_) {
     return { ok: false, code: 'manifest_invalid_json', error: 'manifest.json không phải JSON hợp lệ' };
   }
+  const manifestSha256 = sha256Hex(Buffer.from(rawManifest, 'utf8'));
 
   if (!manifest || typeof manifest !== 'object' || !Array.isArray(manifest.builds) || !manifest.builds.length) {
     return { ok: false, code: 'manifest_invalid_builds', error: 'manifest.json thiếu mảng builds' };
+  }
+  if (manifest.flashSize !== undefined && manifest.flashSize !== '16MB') {
+    return { ok: false, code: 'manifest_flash_size_mismatch', error: 'manifest.json flashSize phải là 16MB' };
   }
   const build = manifest.builds.find((b) => b && b.chipFamily === ES3C28P_CHIP_FAMILY);
   if (!build || !Array.isArray(build.parts)) {
@@ -371,6 +383,9 @@ function verifyFirmwarePackage(firmwareDir) {
     if (typeof part.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(part.sha256)) {
       return { ok: false, code: 'part_checksum_missing', error: `Thiếu sha256 hợp lệ cho ${expected.path}` };
     }
+    if (part.md5 !== undefined && (typeof part.md5 !== 'string' || !/^[a-f0-9]{32}$/i.test(part.md5))) {
+      return { ok: false, code: 'part_md5_invalid', error: `Trường md5 của ${expected.path} không hợp lệ` };
+    }
 
     const binPath = path.join(dir, expected.path);
     if (!fs.existsSync(binPath)) {
@@ -393,11 +408,19 @@ function verifyFirmwarePackage(firmwareDir) {
     }
 
     const actualSha = sha256Hex(buf);
+    const actualMd5 = md5Hex(buf);
     if (actualSha !== part.sha256.toLowerCase()) {
       return {
         ok: false,
         code: 'part_checksum_mismatch',
         error: `SHA-256 của ${expected.path} không khớp manifest`
+      };
+    }
+    if (part.md5 !== undefined && actualMd5 !== part.md5.toLowerCase()) {
+      return {
+        ok: false,
+        code: 'part_md5_mismatch',
+        error: `MD5 của ${expected.path} không khớp manifest`
       };
     }
     if (sumsMap.get(expected.path) !== actualSha) {
@@ -437,6 +460,7 @@ function verifyFirmwarePackage(firmwareDir) {
       endOffset: expected.offset + buf.length,
       endOffsetHex: formatHexOffset(expected.offset + buf.length),
       sha256: actualSha,
+      md5: actualMd5,
       role: expected.role,
       inspection
     });
@@ -470,6 +494,7 @@ function verifyFirmwarePackage(firmwareDir) {
     verified: true,
     name: manifest.name,
     version: manifest.version,
+    manifestSha256,
     chipFamily: ES3C28P_CHIP_FAMILY,
     flashSize: '16MB',
     flashSizeBytes: ES3C28P_FLASH_SIZE_BYTES,
@@ -487,6 +512,7 @@ module.exports = {
   ES3C28P_EXPECTED_PARTS,
   ALLOWED_FIRMWARE_FILES,
   sha256Hex,
+  md5Hex,
   formatHexOffset,
   inspectEsp32S3Image,
   inspectPartitionTable16MB,
