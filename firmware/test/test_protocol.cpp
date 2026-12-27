@@ -202,6 +202,32 @@ int main() {
     CHECK(turn.maxFrames == 0 && turn.error == "invalid_limits");
   }
 
+  // Aligned gateway limits: max_frames up to 3000 (60s) independent of turn_timeout_ms (<= 29500).
+  {
+    const std::string ap = R"(,"audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})";
+    auto checkHello = [&](unsigned frames, unsigned timeoutMs, bool expectOk) {
+      proto::VoiceTurn t;
+      t.hello("ko");
+      const std::string msg = std::string(R"({"type":"hello","version":6,"source":"vi","target":"ko","max_frames":)") +
+                              std::to_string(frames) + R"(,"turn_timeout_ms":)" + std::to_string(timeoutMs) + ap;
+      const proto::Event ev = t.receive(msg);
+      if (expectOk) {
+        CHECK(ev == proto::Event::Hello && t.maxFrames == frames && t.deadlineMs == timeoutMs);
+      } else {
+        CHECK(ev == proto::Event::Error && t.maxFrames == 0 && t.error == "invalid_limits");
+      }
+    };
+    checkHello(2750, 25000, true);   // default 55s / 25s
+    checkHello(3000, 25000, true);   // ceiling 60s independent of 25s deadline
+    checkHello(3000, 29500, true);   // ceiling 60s / ceiling 29.5s
+    checkHello(3000, 1000, true);    // short deadline does not reject 60s max_frames
+    checkHello(3001, 25000, false);  // exceeds 60s ceiling
+    checkHello(0, 25000, false);
+    checkHello(2750, 29501, false);  // exceeds 29.5s ceiling
+    checkHello(2750, 30000, false);
+    checkHello(2750, 0, false);
+  }
+
   if (gFail) {
     std::printf("test_protocol: %d failure(s)\n", gFail);
     return 1;

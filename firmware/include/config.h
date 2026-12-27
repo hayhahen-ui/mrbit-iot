@@ -68,15 +68,20 @@ constexpr size_t kFrameBytes = static_cast<size_t>(kFrameSamples) * sizeof(int16
 constexpr size_t kMicRingSamples = 4096;  // 256 ms dem mic -> WSS
 constexpr size_t kAmpRingSamples = 4096;  // 256 ms dem result -> loa
 
-// Dong bo hang so timeout / keepalive / gioi han ghi am voi Gateway /ws/audio:
-// - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), firmware gioi han PTT 30s (1500 frame)
-//   va tu cap theo max_frames trong goi hello cua server.
-// - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (<30s), firmware cho toi da 28s (<30s) roi gui abort.
+// Dong bo hang so timeout / keepalive / gioi han ghi am voi Gateway /ws/audio (server/limits.js):
+// - Gateway WS_MAX_AUDIO_SECONDS mac dinh 55s (2750 frame), tran cung 60s (3000 frame).
+//   Firmware gioi han PTT 30s (1500 frame) va tu ha theo max_frames trong goi hello cua server.
+// - Gateway WS_TURN_TIMEOUT_MS mac dinh 25s (tran 29.5s < 30s), firmware cho toi da 28s (<30s) roi gui abort.
 // - Gateway WS_HEARTBEAT_MS = 30s, firmware ping moi 15s, coi server im lang sau 45s.
-constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 55s)
+constexpr unsigned long kMaxRecordMs = 30000;         // dong bo AUDIO_MAX_TURN_MS = 30s (<= gateway 60s)
 constexpr size_t kDefaultMaxFrames = kMaxRecordMs / kFrameMs;  // 1500 frame
+constexpr unsigned long kGatewayDefaultRecordMs = 55000;
+constexpr unsigned long kGatewayMaxRecordMs = 60000;  // khop MAX_AUDIO_SECONDS = 60s
+constexpr size_t kGatewayMaxFrames = kGatewayMaxRecordMs / kFrameMs;  // 3000 frame
 constexpr unsigned long kRecordTailMs = 180;          // giu tail ~150-200ms sau khi nha PTT truoc khi xa DMA/framer
 constexpr unsigned long kHelloTimeoutMs = 8000;       // cho phan hoi hello sau HTTP 101
+constexpr unsigned long kDefaultTurnTimeoutMs = 25000;
+constexpr unsigned long kMaxTurnTimeoutMs = 29500;    // khop MAX_TURN_TIMEOUT_MS (<30s)
 constexpr unsigned long kResultTimeoutMs = 28000;     // <30s (gateway turn deadline 25s); het han -> gui abort
 constexpr unsigned long kPlaybackTimeoutMs = 60000;
 constexpr unsigned long kPlaybackEofMs = 120;         // xa het TX ring + DMA sau khi nhan tts.stop
@@ -103,6 +108,10 @@ constexpr const char* kTargetLang = "ko";  // MVP Viet <-> Han; server chap nhan
 
 static_assert(kFrameSamples == 320, "PCM16 20ms @16kHz = 320 mau");
 static_assert(kFrameBytes == 640, "PCM16 20ms @16kHz = 640 byte");
+static_assert(kDefaultMaxFrames == 1500, "PTT mac dinh 30s = 1500 frame");
+static_assert(kGatewayMaxFrames == 3000, "Tran gateway 60s = 3000 frame");
+static_assert(kMaxRecordMs <= kGatewayMaxRecordMs, "PTT khong vuot tran gateway");
+static_assert(kMaxTurnTimeoutMs < 30000, "tran timeout luot phai < 30s");
 static_assert((kMicRingSamples & (kMicRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert((kAmpRingSamples & (kAmpRingSamples - 1)) == 0, "ring phai power-of-two");
 static_assert(kRecordTailMs >= 150 && kRecordTailMs <= 200, "tail giu sau nha PTT phai 150..200ms");

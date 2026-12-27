@@ -204,3 +204,140 @@ test('cut during the deferred replay flush restarts at zero on the next socket',
   sockets[2].message({ type: 'Metadata', duration: 2.6 });
   assert.equal(await result, 'done');
 });
+
+test('overlapping timed ASR finals merge/dedupe cumulative, subset, and shifted overlaps without dropping adjacent repeats', async t => {
+  const { sockets, stream } = fixture(t);
+  const [ws] = sockets;
+  ws.open();
+  for (let i = 0; i < 200; i++) stream.send(frame(1)); // 4.00s
+  const result = stream.finish(new AbortController().signal);
+  // Cumulative revision supersedes multiple contained segments.
+  ws.message(final('xin', 0, 0.5));
+  ws.message(final('chào', 0.5, 0.5));
+  ws.message(final('xin chào', 0, 1.0));
+  // Late subset contained inside retained span is dropped.
+  ws.message(final('chào', 0.5, 0.5));
+  // Shifted partial overlap merges on unambiguous word suffix/prefix (in-order and out-of-order).
+  ws.message(final('tôi đi', 1.0, 0.8));
+  ws.message(final('đi làm', 1.5, 0.8));
+  ws.message(final('bạn khỏe', 2.8, 0.6));
+  ws.message(final('rất vui', 2.3, 0.5)); // adjacent at 2.8 (no overlap)
+  // Float rounding boundary: 0.1 + 0.2 vs 0.3 stays disjoint and keeps repeated speech.
+  ws.message(final('rất', 3.4, 0.3));
+  ws.message(final('rất', 3.7, 0.3));
+  ws.message({ type: 'Metadata', duration: 4.0 });
+  assert.equal(await result, 'xin chào tôi đi làm rất vui bạn khỏe rất rất');
+});
+
+test('out-of-order partial timing overlap merges cleanly on shared suffix/prefix', async t => {
+  const { sockets, stream } = fixture(t);
+  const [ws] = sockets;
+  ws.open();
+  for (let i = 0; i < 125; i++) stream.send(frame(2)); // 2.50s
+  const result = stream.finish(new AbortController().signal);
+  ws.message(final('chào bạn', 1.0, 1.5));
+  ws.message(final('xin chào', 0.0, 1.5));
+  ws.message({ type: 'Metadata', duration: 2.5 });
+  assert.equal(await result, 'xin chào bạn');
+});
+
+test('conflicting same-span or unmergeable partial overlap fails with ambiguous_final', async t => {
+  for (const segs of [
+    [final('xin', 0, 1.0), final('cảm', 0, 1.0)],
+    [final('một hai', 0, 1.0), final('ba bốn', 0.5, 1.0)]
+  ]) {
+    const sockets = [];
+    class Socket extends EventEmitter {
+      readyState = 0;
+      bufferedAmount = 0;
+      constructor() { super(); sockets.push(this); }
+      send() {}
+      terminate() { this.readyState = 3; this.emit('close', 1006); }
+      open() { this.readyState = 1; this.emit('open'); }
+      message(value) { this.emit('message', Buffer.from(JSON.stringify(value))); }
+    }
+    const stream = openDeepgram('fixture-key', 'vi', 20000, Socket, { maxReconnects: 0 });
+    sockets[0].open();
+    for (let i = 0; i < 75; i++) stream.send(frame(1));
+    const res = stream.finish(new AbortController().signal);
+    for (const seg of segs) sockets[0].message(seg);
+    assert.equal(await res, null);
+    assert.equal(stream.reason(), 'ambiguous_final');
+  }
+});
+
+test('Metadata duration tolerance enforces strict 5ms boundary across short and long clips', async () => {
+  const cases = [
+    { frames: 1, meta: 0.025, ok: true },
+    { frames: 1, meta: 0.015, ok: true },
+    { frames: 1, meta: 0.026, ok: false, reason: 'duration_short' },
+    { frames: 1, meta: 0.014, ok: false, reason: 'duration_short' },
+    { frames: 30, meta: 0.605, ok: true }, // IEEE-754 boundary check
+    { frames: 500, meta: 9.995, ok: true },
+    { frames: 500, meta: 10.005, ok: true },
+    { frames: 500, meta: 9.994, ok: false, reason: 'duration_short' },
+    { frames: 500, meta: 10.006, ok: false, reason: 'duration_short' },
+    { frames: 500, meta: 5.1, ok: false, reason: 'duration_short' } // previously passed 50% rule
+  ];
+  for (const c of cases) {
+    const sockets = [];
+    class Socket extends EventEmitter {
+      readyState = 0;
+      bufferedAmount = 0;
+      constructor() { super(); sockets.push(this); }
+      send() {}
+      terminate() { this.readyState = 3; this.emit('close', 1006); }
+      open() { this.readyState = 1; this.emit('open'); }
+      message(value) { this.emit('message', Buffer.from(JSON.stringify(value))); }
+    }
+    const stream = openDeepgram('fixture-key', 'vi', 20000, Socket, { maxReconnects: 0 });
+    sockets[0].open();
+    for (let i = 0; i < c.frames; i++) stream.send(frame(3));
+    const res = stream.finish(new AbortController().signal);
+    sockets[0].message(final('ok', 0, c.frames * 0.02));
+    sockets[0].message({ type: 'Metadata', duration: c.meta });
+    if (c.ok) {
+      assert.equal(await res, 'ok', `expected pass for frames=${c.frames} meta=${c.meta}`);
+    } else {
+      assert.equal(await res, null, `expected fail for frames=${c.frames} meta=${c.meta}`);
+      assert.equal(stream.reason(), c.reason);
+    }
+  }
+});
+
+test('final-tail coverage tolerance uses 5ms + min(20ms, 10% clip length) and skips mixed timed/untimed', async () => {
+  const cases = [
+    { frames: 500, end: 9.975, ok: true }, // 10.0s - 0.025s
+    { frames: 500, end: 9.974, ok: false, reason: 'incomplete_final' },
+    { frames: 5, end: 0.085, ok: true },   // 0.10s - (0.005 + 0.010)
+    { frames: 5, end: 0.084, ok: false, reason: 'incomplete_final' },
+    { frames: 500, end: 1.0, extraSilentEnd: 10.0, ok: true }, // empty timed final acknowledges silence
+    { frames: 500, end: 1.0, untimed: true, ok: true } // mixed timing skips tail check
+  ];
+  for (const c of cases) {
+    const sockets = [];
+    class Socket extends EventEmitter {
+      readyState = 0;
+      bufferedAmount = 0;
+      constructor() { super(); sockets.push(this); }
+      send() {}
+      terminate() { this.readyState = 3; this.emit('close', 1006); }
+      open() { this.readyState = 1; this.emit('open'); }
+      message(value) { this.emit('message', Buffer.from(JSON.stringify(value))); }
+    }
+    const stream = openDeepgram('fixture-key', 'vi', 20000, Socket, { maxReconnects: 0 });
+    sockets[0].open();
+    for (let i = 0; i < c.frames; i++) stream.send(frame(4));
+    const res = stream.finish(new AbortController().signal);
+    sockets[0].message(final('hello', 0, c.end));
+    if (c.extraSilentEnd) sockets[0].message(final('', c.end, c.extraSilentEnd - c.end));
+    if (c.untimed) sockets[0].message(final('tail'));
+    sockets[0].message({ type: 'Metadata', duration: c.frames * 0.02 });
+    if (c.ok) {
+      assert.equal(await res, c.untimed ? 'hello tail' : 'hello');
+    } else {
+      assert.equal(await res, null);
+      assert.equal(stream.reason(), c.reason);
+    }
+  }
+});

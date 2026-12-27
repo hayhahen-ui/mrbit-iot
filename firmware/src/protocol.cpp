@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "config.h"
 
 #include <climits>
 #include <cstdio>
@@ -444,8 +445,7 @@ Event VoiceTurn::receive(const std::string& json) {
     maxFrames = numField(json, "max_frames");
     deadlineMs = numField(json, "turn_timeout_ms");
     // The gateway allows 60 s of 20 ms PCM. The processing clock starts at stop.
-    constexpr unsigned kGatewayMaxFrames = 60000 / 20;
-    if (!maxFrames || maxFrames > kGatewayMaxFrames || !deadlineMs || deadlineMs >= 30000) {
+    if (!maxFrames || maxFrames > cfg::kGatewayMaxFrames || !deadlineMs || deadlineMs > cfg::kMaxTurnTimeoutMs) {
       maxFrames = 0; error = "invalid_limits"; return Event::Error;
     }
     phase = Phase::Ready; return Event::Hello;

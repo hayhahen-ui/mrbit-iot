@@ -23,12 +23,12 @@ const {
   ALLOWED_FIRMWARE_FILES,
   verifyFirmwarePackage
 } = require('./es3c28p-firmware');
+const { MAX_TEXT_LENGTH } = require('./limits');
 
 const SERVICE_NAME = 'mrbit-iot-gateway';
 const DEFAULT_PORT = 8080;
 const DEFAULT_TIMEOUT_MS = 8000;
 const MAX_BODY_BYTES = 16 * 1024; // ~16KB
-const MAX_TEXT_LENGTH = 2000;
 const SUPPORTED_LANGUAGES = LANGUAGE_CODES;
 const DEFAULT_RATE_WINDOW_MS = 60 * 1000;
 const DEFAULT_RATE_MAX_PER_IP = 30;
@@ -1592,7 +1592,7 @@ function createServer({
   webMindmapPath = WEB_MINDMAP_PATH,
   firmwareEs3c28pDir = FIRMWARE_ES3C28P_DIR,
   espWebToolsDir = ESP_WEB_TOOLS_DIR,
-  asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens,
+  asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, newSessionId,
   now = () => Date.now()
 } = {}) {
   const rateWindowMs = positiveInt(env.TRANSLATE_RATE_LIMIT_WINDOW_MS, DEFAULT_RATE_WINDOW_MS);
@@ -1632,7 +1632,7 @@ function createServer({
   const freeModelLimiter = createFreeModelLimiter({ env, now });
 
   const devices = createDeviceGateway({
-    env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, now,
+    env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, newSessionId, now,
     authorize: isAuthorizedWithTokens,
     clientKey: req => getClientKey(req, trustProxyHops),
     makeLimiter: max => createRateLimiter({

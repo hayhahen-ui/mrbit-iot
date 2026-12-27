@@ -892,7 +892,7 @@ test('Compiled C++ firmware protocol+drain and C host-protocol talk live E2E ove
     const lang = new URL(req.url, 'http://localhost').searchParams.get('language');
     let bytes = 0;
     socket.on('message', (data, isBinary) => {
-      if (isBinary) { bytes += data.length; return; }
+      if (isBinary) { bytes += Buffer.byteLength(data); return; }
       if (JSON.parse(data.toString()).type === 'CloseStream') {
         const phrase = lang === 'vi' ? 'xin chào' : '감사합니다';
         socket.send(

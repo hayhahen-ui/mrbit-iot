@@ -1478,3 +1478,132 @@ test('v6 renews a full start-ID set after aborts and retains both numeric and op
   }
   assert.equal(calls, 3);
 });
+
+test('v6 session renews transparently at turns 101 and 201, preserving duplicate blocks, context, and limits', async t => {
+  const s = await service(t, {
+    env: {
+      WS_MAX_TURNS_PER_SESSION: '100',
+      TRANSLATE_RATE_LIMIT_MAX: '500',
+      TRANSLATE_RATE_LIMIT_GLOBAL_MAX: '2000',
+      WS_RATE_LIMIT_PER_MINUTE: '2000'
+    },
+    asr: () => 'xin chào'
+  });
+  const ws = await open(s, { ...hello, version: 6 });
+  const sessions = new Set();
+  for (let i = 1; i <= 205; i++) {
+    const id = String(i);
+    ws.send({ ...start, turn_id: id }, loud, { ...stop, turn_id: id, frame_count: 1 });
+    const stt = await ws.next();
+    assert.equal(stt.type, 'stt', `turn ${i} should succeed`);
+    assert.equal(stt.turn_id, id);
+    assert.equal(stt.source, 'vi');
+    if (i <= 100) sessions.add(stt.session_id);
+    if (i === 100) assert.equal(sessions.size, 1);
+    if (i === 101) {
+      assert.equal(sessions.has(stt.session_id), false, 'turn 101 must rotate session_id');
+      sessions.add(stt.session_id);
+    }
+    if (i === 200) assert.equal(sessions.size, 2);
+    if (i === 201) {
+      assert.equal(sessions.has(stt.session_id), false, 'turn 201 must rotate session_id again');
+      sessions.add(stt.session_id);
+    }
+    assert.equal((await ws.next()).type, 'translation');
+    assert.equal((await ws.next()).type, 'tts');
+  }
+  assert.equal(sessions.size, 3);
+  // Prior numeric IDs across renewed boundaries remain blocked.
+  for (const oldId of ['1', '99', '100', '101', '200']) {
+    ws.send({ ...start, turn_id: oldId });
+    assert.equal((await ws.next()).code, 'duplicate_turn');
+  }
+});
+
+test('v6 session renewal preserves rate limits, handles renewal failure safely, and bounds non-numeric turn IDs', async t => {
+  // 1. Renewal failure returns 503 session_renew_failed without dropping session or allowing duplicate IDs.
+  let seq = 0;
+  let failRenew = false;
+  const s = await service(t, {
+    env: { WS_MAX_TURNS_PER_SESSION: '2', TRANSLATE_RATE_LIMIT_MAX: '10', WS_RATE_LIMIT_PER_MINUTE: '100' },
+    asr: () => 'xin chào',
+    newSessionId: () => {
+      if (failRenew) throw new Error('uuid_boom');
+      return `sess-${++seq}`;
+    }
+  });
+  const ws = await open(s, { ...hello, version: 6 });
+  for (const id of ['1', '2']) {
+    ws.send({ ...start, turn_id: id }, loud, { ...stop, turn_id: id, frame_count: 1 });
+    assert.equal((await ws.next()).session_id, 'sess-1');
+    assert.equal((await ws.next()).type, 'translation');
+    assert.equal((await ws.next()).type, 'tts');
+  }
+  failRenew = true;
+  ws.send({ ...start, turn_id: '3' });
+  const failMsg = await ws.next();
+  assert.equal(failMsg.code, 'session_renew_failed');
+  assert.equal(failMsg.status, 503);
+  assert.equal(failMsg.session_id, 'sess-1');
+  // Duplicate check stays intact even after failed renewal.
+  ws.send({ ...start, turn_id: '2' });
+  assert.equal((await ws.next()).code, 'duplicate_turn');
+  // Retry turn 3 once renewal recovers.
+  failRenew = false;
+  ws.send({ ...start, turn_id: '3' }, loud, { ...stop, turn_id: '3', frame_count: 1 });
+  assert.equal((await ws.next()).session_id, 'sess-2');
+  assert.equal((await ws.next()).type, 'translation');
+  assert.equal((await ws.next()).type, 'tts');
+
+  // 2. Non-numeric IDs are retained across renewals and bounded at maxTurns * 2.
+  const ws2 = await open(s, { ...hello, version: 6 });
+  for (const id of ['a1', 'a2', 'a3', 'a4']) {
+    ws2.send({ ...start, turn_id: id }, loud, { ...stop, turn_id: id, frame_count: 1 });
+    assert.equal((await ws2.next()).type, 'stt');
+    assert.equal((await ws2.next()).type, 'translation');
+    assert.equal((await ws2.next()).type, 'tts');
+  }
+  ws2.send({ ...start, turn_id: 'a5' });
+  assert.equal((await ws2.next()).code, 'session_turn_limit');
+});
+
+test('v6 renewal does not reset IP translation rate limit', async t => {
+  const s = await service(t, {
+    env: { WS_MAX_TURNS_PER_SESSION: '1', TRANSLATE_RATE_LIMIT_MAX: '1', WS_RATE_LIMIT_PER_MINUTE: '50' },
+    asr: () => 'xin chào'
+  });
+  const ws = await open(s, { ...hello, version: 6 });
+  ws.send({ ...start, turn_id: '1' }, loud, { ...stop, turn_id: '1', frame_count: 1 });
+  assert.equal((await ws.next()).type, 'stt');
+  assert.equal((await ws.next()).type, 'translation');
+  assert.equal((await ws.next()).type, 'tts');
+  ws.send({ ...start, turn_id: '2' }, loud, { ...stop, turn_id: '2', frame_count: 1 });
+  const rateErr = await ws.next();
+  assert.equal(rateErr.code, 'rate_limited');
+  assert.equal(rateErr.status, 429);
+});
+
+test('gateway and firmware limits align to server/limits.js defaults and 60s/3000-frame ceiling', async t => {
+  const limits = require('../server/limits');
+  const envExample = await fs.readFile(path.join(__dirname, '..', '.env.example'), 'utf8');
+  assert.match(envExample, new RegExp(`^WS_MAX_AUDIO_SECONDS=${limits.DEFAULT_MAX_AUDIO_SECONDS}$`, 'm'));
+  assert.match(envExample, new RegExp(`^WS_TURN_TIMEOUT_MS=${limits.DEFAULT_TURN_TIMEOUT_MS}$`, 'm'));
+  assert.match(envExample, new RegExp(`^WS_TURN_DEADLINE_MS=${limits.DEFAULT_TURN_TIMEOUT_MS}$`, 'm'));
+  assert.match(envExample, new RegExp(`^WS_MAX_TURNS_PER_SESSION=${limits.DEFAULT_MAX_TURNS_PER_SESSION}$`, 'm'));
+
+  const defSvc = await service(t, { env: {} });
+  const defWs = await defSvc.connect();
+  defWs.send({ ...hello, version: 6 });
+  const defAck = await defWs.next();
+  assert.equal(defAck.max_frames, limits.DEFAULT_MAX_AUDIO_SECONDS * limits.FRAMES_PER_SECOND);
+  assert.equal(defAck.turn_timeout_ms, limits.DEFAULT_TURN_TIMEOUT_MS);
+
+  const capSvc = await service(t, { env: { WS_MAX_AUDIO_SECONDS: '120', WS_TURN_TIMEOUT_MS: '30000' } });
+  const capWs = await capSvc.connect();
+  capWs.send({ ...hello, version: 6 });
+  const capAck = await capWs.next();
+  assert.equal(capAck.max_frames, limits.MAX_AUDIO_FRAMES);
+  assert.equal(capAck.max_frames, 3000);
+  assert.equal(capAck.turn_timeout_ms, limits.MAX_TURN_TIMEOUT_MS);
+  assert.equal(capAck.turn_timeout_ms, 29500);
+});

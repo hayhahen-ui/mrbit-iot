@@ -238,6 +238,12 @@ int main(void) {
   /* Server hello trả max_frames nhỏ (500 frame = 10s) -> tự hạ max_turn_ms = 10000. */
   app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":500}", 121100);
   CHECK(a.max_turn_ms == 10000U);
+  /* Trần gateway 60s (3000 frame) hợp lệ, máy giữ giới hạn PTT 30s. */
+  app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":3000}", 121200);
+  CHECK(a.max_turn_ms == AUDIO_MAX_TURN_MS);
+  CHECK(AUDIO_GATEWAY_MAX_FRAMES == 3000U);
+  app_on_text(&a, "{\"type\":\"hello\",\"max_frames\":3001}", 121300);
+  CHECK(a.max_turn_ms == AUDIO_MAX_TURN_MS);
 
   /* app_init với ngôn ngữ sai -> mặc định vi -> en. */
   reset();

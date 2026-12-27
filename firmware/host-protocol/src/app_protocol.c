@@ -248,7 +248,8 @@ void app_on_text(app_t *a, const char *json, uint32_t now_ms) {
 
   if (strcmp(type, "hello") == 0) {
     long max_frames = 0;
-    if (json_get_int(json, "max_frames", &max_frames) && max_frames > 0) {
+    if (json_get_int(json, "max_frames", &max_frames) &&
+        max_frames > 0 && max_frames <= (long)AUDIO_GATEWAY_MAX_FRAMES) {
       const uint32_t server_ms = (uint32_t)max_frames * AUDIO_FRAME_MS;
       a->max_turn_ms = server_ms < AUDIO_MAX_TURN_MS ? server_ms : AUDIO_MAX_TURN_MS;
     } else {
