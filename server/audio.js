@@ -14,7 +14,7 @@ const validToken = tok =>
   typeof tok === 'string' &&
   !/[\r\n\t\0-\x1F\x7F]/.test(tok) &&
   tok.trim() !== 'CHANGE_ME' &&
-  /^[\x21-\x7E]{1,512}$/.test(tok.trim());
+  /^[\x21-\x7E]{8,256}$/.test(tok.trim());
 const textOK = text => typeof text === 'string' && text.trim() && text.length <= 2000;
 
 function normalizeTurnId(raw) {
@@ -47,10 +47,14 @@ function deviceTokens(env, injected) {
   }
   if (!injected && !raw && validToken(env.DEVICE_TOKEN)) {
     const devId = typeof env.DEVICE_ID === 'string' ? env.DEVICE_ID.trim() : '';
-    tokens.set(devId || '*', env.DEVICE_TOKEN.trim());
+    tokens.set(devId, env.DEVICE_TOKEN.trim());
   }
+  const reserved = new Set(Object.entries(env)
+    .filter(([name]) => /(_ACCESS_TOKEN|_API_KEY)$/.test(name))
+    .map(([, value]) => String(value).trim()));
   for (const [id, token] of tokens) {
-    if ((!validId(id) && id !== '*') || !validToken(token)) tokens.delete(id);
+    if (!validId(id) || !validToken(token) || reserved.has(token)) return new Map();
+    reserved.add(token);
   }
   return tokens;
 }
@@ -71,7 +75,7 @@ function createDeviceGateway(options) {
 
   const maxConnections = Math.min(128, Math.max(1, Number(env.WS_MAX_CONNECTIONS) || 16));
   const seconds = Math.min(60, Math.max(1, Math.floor(Number(env.WS_MAX_AUDIO_SECONDS) || 55)));
-  const limit = Math.min(65536, Math.max(FRAME_BYTES, Number(env.WS_MAX_FRAME_BYTES) || 16384));
+  const limit = Math.min(65536, Math.max(FRAME_BYTES, Math.floor(Number(env.WS_MAX_FRAME_BYTES) || 16384)));
   const heartbeatMs = Math.min(120000, Math.max(50, Number(env.WS_HEARTBEAT_MS) || 30000));
   const maxTurns = Math.min(1000, Math.max(1, Math.floor(Number(env.WS_MAX_TURNS_PER_SESSION) || 100)));
   // Total per-turn processing deadline strictly < 30s (default 25s, hard ceiling 29.5s)
@@ -96,7 +100,10 @@ function createDeviceGateway(options) {
     const id = req.headers['device-id'] ?? req.headers['x-device-id'];
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
-    const expected = tokens.get(id) ?? tokens.get('*');
+    if (req.headers['x-device-id'] && req.headers['x-device-id'] !== id) {
+      return { status: 401, code: 'unauthorized' };
+    }
+    const expected = tokens.get(id);
     if (!validId(id) || !expected || !authorize(req, [expected])) return { status: 401, code: 'unauthorized' };
     return { id };
   }
@@ -713,6 +720,12 @@ function createDeviceGateway(options) {
       socket.on('error', () => socket.destroy());
       socket.setTimeout(5000, () => socket.destroy());
       if (draining) return reject(socket, 503, 'server_draining', { 'Retry-After': 5 });
+      const hops = Number(env.TRUST_PROXY_HOPS);
+      const trustedTls = Number.isSafeInteger(hops) && hops > 0 &&
+        req.headers['x-forwarded-proto'] === 'https';
+      const localDev = !hops && env.NODE_ENV !== 'production' && !env.RENDER &&
+        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress);
+      if (!socket.encrypted && !trustedTls && !localDev) return reject(socket, 403, 'wss_required');
       if (req.url !== WS_PATH) return reject(socket, 404, 'not_found');
       const ip = clientKey(req);
       const rate = upgrades.take(ip, now());

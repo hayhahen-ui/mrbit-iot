@@ -822,7 +822,18 @@ function buildReviseUserContent(text, draft, source, target) {
   return `Original (${sourceName}):\n${text}\n\nDraft translation (${targetName}):\n${draft}`;
 }
 
-async function translateText(
+async function translateText(request, options) {
+  const result = await translateCandidate(request, options);
+  if (result.source === result.target && result.provider === 'identity') return result;
+  const translated = typeof result.translatedText === 'string' ? result.translatedText.trim() : '';
+  if (result.matched !== true || !result.provider || result.provider === 'none' ||
+      !translated || translated.normalize() === request.text.trim().normalize()) {
+    return { ...result, translatedText: '', matched: false, provider: 'none', model: null };
+  }
+  return result;
+}
+
+async function translateCandidate(
   { text, source, target, context, glossary, tone, domain, quality, signal, totalTimeoutMs: totalOverride } = {},
   {
     env = process.env,
@@ -1148,7 +1159,7 @@ async function translateText(
   }
 
   return {
-    translatedText: cleanText,
+    translatedText: '',
     source: normSource,
     target: normTarget,
     provider: 'none',
@@ -1347,7 +1358,12 @@ function isAuthorizedWithTokens(req, tokens) {
 
 function isAuthorized(req, env) {
   const expected = String(env.TRANSLATE_ACCESS_TOKEN || '').trim();
-  return isAuthorizedWithTokens(req, expected ? [expected] : []);
+  if (expected === 'CHANGE_ME') return false;
+  if (!expected) {
+    return env.NODE_ENV !== 'production' && !env.RENDER &&
+      ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  }
+  return isAuthorizedWithTokens(req, [expected]);
 }
 
 function getAccessTokens(env) {

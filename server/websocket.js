@@ -53,6 +53,10 @@ function reject(socket, status, code, extra = {}) {
 }
 
 function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 30000 }) {
+  // Never accept an unbounded transport, even when a caller omits its session limit.
+  if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 65536) {
+    return reject(socket, 503, 'invalid_payload_limit');
+  }
   const h = req.headers;
   const key = h['sec-websocket-key'] || '';
   if (h['sec-websocket-version'] !== '13') {
@@ -85,7 +89,8 @@ function upgrade(req, socket, head, { limit, receive, onClose, heartbeatMs = 300
   }
   function send(op, data) {
     if (ended || !socket.writable) return false;
-    if (socket.writableLength > 128 * 1024) {
+    const size = Buffer.byteLength(data);
+    if (size > (op === 1 ? 32768 : 65536) || socket.writableLength + size + 10 > 128 * 1024) {
       close(1009);
       return false;
     }

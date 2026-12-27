@@ -1014,3 +1014,32 @@ test('Heartbeat ping and per-session turn limit (ghep noi bo + Grok)', async t =
   while (msg.op === 9) msg = await ws.next();
   assert.equal(msg.code, 'session_turn_limit');
 });
+
+test('production requires TLS from a configured proxy and distinct ID-bound credentials', async t => {
+  const secure = { 'X-Forwarded-Proto': 'https' };
+  const prod = await service(t, { env: { NODE_ENV: 'production' } });
+  assert.equal((await prod.connect(secure)).status, 403);
+  const proxy = await service(t, { env: { NODE_ENV: 'production', TRUST_PROXY_HOPS: '1' } });
+  assert.equal((await proxy.connect()).status, 403);
+  assert.equal((await proxy.connect({ ...secure, 'X-Device-Id': 'different' })).status, 401);
+  const ws = await proxy.connect(secure);
+  assert.equal(ws.status, 101);
+  ws.raw(frame(Buffer.alloc(0), 8));
+  await ws.next();
+  const shared = token();
+  for (const env of [{ DEVICE_TOKENS: '*:' + shared },
+    { DEVICE_TOKENS: 'board:' + shared, TRANSLATE_ACCESS_TOKEN: shared },
+    { DEVICE_TOKENS: 'board:' + shared + ',other:' + shared }]) {
+    const bad = await service(t, { env });
+    assert.equal((await bad.connect({ Authorization: 'Bearer ' + shared })).status, 503);
+  }
+});
+
+test('WS rejects oversized 64-bit declaration without waiting for payload', async t => {
+  const s = await service(t, { env: { WS_MAX_FRAME_BYTES: '1000000000' } });
+  const ws = await s.connect();
+  ws.raw(Buffer.from([0x82, 0xff, 0, 0, 0, 0, 0, 1, 0, 1]));
+  const close = await ws.next();
+  assert.equal(close.op, 8);
+  assert.equal(close.payload.readUInt16BE(), 1009);
+});

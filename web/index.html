@@ -608,7 +608,35 @@
         next();
       }
 
+      let quickRequestId = 0;
+      function resetQuick() {
+        quickRequestId++;
+        if (replay.button === btnReplayTranslation) stopReplay();
+        if (latestQuick && !conv.speaking && !conv.replaying) cancelSpeech();
+        latestQuick = null;
+        translationEl.textContent = '';
+        metaEl.textContent = '';
+        if (btnReplayTranslation) btnReplayTranslation.disabled = true;
+        if (activeSession) {
+          const previous = recognition;
+          cleanupPTT();
+          try { previous.abort(); } catch (_) {}
+        }
+        setStatus('', '');
+      }
+
+      function validTranslation(data, clean, source, target) {
+        if (data.matched !== true || data.source !== source || data.target !== target ||
+            typeof data.provider !== 'string' || !data.provider.trim() || data.provider === 'none' ||
+            typeof data.translatedText !== 'string' || !data.translatedText.trim()) return false;
+        const same = data.translatedText.trim().normalize() === clean.normalize();
+        if (source === target) return same && data.provider === 'identity';
+        return !same && data.provider !== 'identity';
+      }
+
       async function requestTranslation(text, source, target) {
+        resetQuick();
+        const requestId = quickRequestId;
         const clean = (text || '').trim();
         if (!clean) {
           setStatus('Chưa có nội dung để dịch.', 'warn');
@@ -624,33 +652,30 @@
             body: JSON.stringify({ text: clean, source: source, target: target })
           });
           const data = await res.json();
+          if (requestId !== quickRequestId) return;
           if (!res.ok) {
             setStatus('Lỗi: ' + (data.error || res.status), 'err');
             return;
           }
-          const translated = data.translatedText || clean;
+          if (!validTranslation(data, clean, source, target)) {
+            setStatus('Chưa có bản dịch phù hợp.', 'warn');
+            return;
+          }
+          const translated = data.translatedText.trim();
           translationEl.textContent = translated;
           latestQuick = { text: translated, lang: target };
           if (btnReplayTranslation) {
             btnReplayTranslation.disabled = !translated;
             updateReplayButton(btnReplayTranslation, 'trans', replay.button === btnReplayTranslation, null);
           }
-          let note;
-          if (data.provider === 'identity') {
-            note = 'Cùng ngôn ngữ (' + data.source + ') — trả nguyên văn, không gọi dịch';
-          } else if (data.matched) {
-            note = 'Nguồn: ' + data.provider + (data.fallback ? ' (dự phòng)' : '') +
-              ' | ' + data.source + ' → ' + data.target;
-          } else {
-            note = 'Chưa khớp từ điển / cloud tắt — giữ nguyên văn bản gốc (' +
-              data.source + ' → ' + data.target + ')';
-          }
-          metaEl.textContent = note;
+          metaEl.textContent = 'Nguồn: ' + data.provider + (data.fallback ? ' (dự phòng)' : '') +
+            ' | ' + data.source + ' → ' + data.target;
           setStatus('Hoàn tất.', 'ok');
-          if (data.matched && !conv.active && !conv.speaking && !conv.busy && !conv.replaying) {
+          if (source !== target && !conv.active && !conv.speaking && !conv.busy && !conv.replaying) {
             speakText(translated, target);
           }
         } catch (err) {
+          if (requestId !== quickRequestId) return;
           setStatus('Không thể kết nối máy chủ dịch: ' + err.message, 'err');
         }
       }
@@ -661,6 +686,8 @@
           return;
         }
         if (activeSession) return;
+        resetQuick();
+        const requestId = quickRequestId;
         if (conv.active || conv.busy || conv.speaking || conv.replaying) stopConversation();
 
         const source = sourceEl.value;
@@ -678,7 +705,7 @@
           setStatus('Đang nghe (' + lang + ')... Hãy nói và giữ nút.', '');
 
           recognition.onresult = function (event) {
-            if (!activeSession) return;
+            if (!activeSession || requestId !== quickRequestId) return;
             let text = '';
             for (let i = 0; i < event.results.length; i++) {
               text += event.results[i][0].transcript;
@@ -688,12 +715,13 @@
           };
 
           recognition.onerror = function (event) {
+            if (!activeSession || requestId !== quickRequestId) return;
             setStatus('Lỗi nhận dạng giọng nói: ' + (event.error || 'không xác định'), 'err');
             cleanupPTT();
           };
 
           recognition.onend = function () {
-            if (!activeSession) return;
+            if (!activeSession || requestId !== quickRequestId) return;
             const session = activeSession;
             cleanupPTT();
             if (session.finalText) {
@@ -734,13 +762,18 @@
       btnPtt.addEventListener('pointercancel', stopPTT);
 
       btnSwap.addEventListener('click', function () {
+        resetQuick();
         const prevSource = sourceEl.value;
         sourceEl.value = targetEl.value;
         targetEl.value = prevSource;
         updatePttLabel();
       });
 
-      sourceEl.addEventListener('change', updatePttLabel);
+      sourceEl.addEventListener('change', function () {
+        resetQuick();
+        updatePttLabel();
+      });
+      targetEl.addEventListener('change', resetQuick);
 
       function submitManual() {
         requestTranslation(manualInput.value, sourceEl.value, targetEl.value);
@@ -1120,6 +1153,7 @@
         recognition: null,
         sessionId: 0,
         request: null,
+        requestId: 0,
         resumeTimer: null,
         silenceTimer: null,
         playback: null,
@@ -1168,6 +1202,7 @@
       }
 
       function abortTurn() {
+        conv.requestId++;
         if (conv.request && typeof conv.request.abort === 'function') conv.request.abort();
         conv.request = null;
         conv.busy = false;
@@ -1836,6 +1871,7 @@
         conv.accumulated = '';
         conv.interimText = '';
         const request = typeof AbortController === 'function' ? new AbortController() : null;
+        const requestId = conv.requestId;
         conv.request = request;
         conv.busy = true;
         conv.state = 'translating';
@@ -1853,7 +1889,7 @@
             signal: request ? request.signal : undefined
           });
           const data = await readJsonSafe(res);
-          if (conv.request !== request || partnerEl.value !== payload.partnerLang) return;
+          if (conv.requestId !== requestId || partnerEl.value !== payload.partnerLang) return;
           conv.request = null;
           conv.busy = false;
           if (res.status === 422 && data.needsConfirmation) {
@@ -1874,8 +1910,7 @@
             stopConversation('Phản hồi sai cặp ngôn ngữ. Đã dừng hội thoại.');
             return;
           }
-          if (data.matched !== true || !data.translatedText || data.provider === 'none' ||
-              data.translatedText.trim().normalize('NFC') === clean.normalize('NFC')) {
+          if (!validTranslation(data, clean, from, to)) {
             stopConversation(false);
             convInterimEl.textContent = 'Đã nghe: ' + clean;
             setConvStatus('Chưa có bản dịch phù hợp. Kiểm tra cloud hoặc từ điển.', 'warn');
@@ -1884,7 +1919,7 @@
           addConversationBubble(data, clean);
           speakAndResume(data.translatedText, data.target, data.nextListenLang);
         } catch (err) {
-          if (request.signal.aborted) return;
+          if (conv.requestId !== requestId || request?.signal.aborted) return;
           stopConversation(false);
           setConvStatus('Không thể xử lý lượt dịch. Hãy thử lại.', 'err');
         }

@@ -532,7 +532,7 @@ for (const providerCase of [
   });
 }
 
-test('fallback không khớp từ điển: trả nguyên văn, provider none, matched false', async () => {
+test('fallback không khớp từ điển: trả rỗng, provider none, matched false', async () => {
   const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
   try {
     const res = await jsonPost(gateway.port, {
@@ -541,7 +541,7 @@ test('fallback không khớp từ điển: trả nguyên văn, provider none, ma
       target: 'ko'
     });
     assert.equal(res.status, 200);
-    assert.equal(res.json.translatedText, 'hello world');
+    assert.equal(res.json.translatedText, '');
     assert.equal(res.json.provider, 'none');
     assert.equal(res.json.fallback, false);
     assert.equal(res.json.matched, false);
@@ -568,7 +568,7 @@ test('chuẩn hóa alias/BCP-47 hoa/thường và gạch dưới cho cả 5 ngô
       assert.equal(res.status, 200, `${rawSource}->${rawTarget}`);
       assert.equal(res.json.source, source, `${rawSource}->${rawTarget}`);
       assert.equal(res.json.target, target, `${rawSource}->${rawTarget}`);
-      assert.equal(res.json.translatedText, body.text, `${rawSource}->${rawTarget}`);
+      assert.equal(res.json.translatedText, source === target ? body.text : '', `${rawSource}->${rawTarget}`);
       assert.equal(res.json.provider, source === target ? 'identity' : 'none');
       assert.equal(res.json.matched, source === target);
     }
@@ -828,7 +828,7 @@ test('Libre map đúng mã vi/ko/en/zh/ru cho các cặp', async () => {
   }
 });
 
-test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh bạch matched=false', async () => {
+test('dictionary chỉ khớp vi<->ko; cặp khác fallback rỗng matched=false', async () => {
   const gateway = await startGateway({ TRANSLATE_PROVIDER: 'none' });
   try {
     const viKo = await jsonPost(gateway.port, { text: 'xin chào', source: 'vi', target: 'ko' });
@@ -857,7 +857,7 @@ test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh b�
       assert.equal(res.json.provider, 'none', JSON.stringify(payload));
       assert.equal(res.json.matched, false, JSON.stringify(payload));
       assert.equal(res.json.fallback, false, JSON.stringify(payload));
-      assert.equal(res.json.translatedText, payload.text, JSON.stringify(payload));
+      assert.equal(res.json.translatedText, '', JSON.stringify(payload));
     }
   } finally {
     await gateway.close();
@@ -876,7 +876,7 @@ test('dictionary chỉ khớp vi<->ko; cặp khác fallback nguyên văn minh b�
     assert.equal(res.result.json.provider, 'none');
     assert.equal(res.result.json.matched, false);
     assert.equal(res.result.json.fallback, true);
-    assert.equal(res.result.json.translatedText, 'xin chào');
+    assert.equal(res.result.json.translatedText, '');
     assert.equal(res.result.json.source, 'vi');
     assert.equal(res.result.json.target, 'en');
     assert.match(res.messages.join('\n'), /provider=google fallback reason=http_503/);
@@ -1395,4 +1395,23 @@ test('replay UI: tạm dừng ASR khi nghe lại và khôi phục trạng thái 
   const rec3 = ui.recordings[2];
   assert.equal(rec3.started, true);
   assert.equal(rec3.lang, 'en-US', 'khôi phục đúng ngôn ngữ nghe trước khi phát lại');
+});
+
+test('production translate fails closed without auth and suppresses cloud echoes', async () => {
+  const gateway = await startGateway({ NODE_ENV: 'production' });
+  const body = { text: 'hello', source: 'en', target: 'vi' };
+  try {
+    assert.equal((await jsonPost(gateway.port, body)).status, 401);
+  } finally {
+    await gateway.close();
+  }
+  const echo = await startGateway({ TRANSLATE_PROVIDER: 'google', GOOGLE_TRANSLATE_API_KEY: 'test-only' },
+    async () => ({ ok: true, json: async () => ({ data: { translations: [{ translatedText: body.text }] } }) }));
+  try {
+    const result = await jsonPost(echo.port, body);
+    assert.equal(result.json.matched, false);
+    assert.equal(result.json.translatedText, '');
+  } finally {
+    await echo.close();
+  }
 });

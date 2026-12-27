@@ -73,7 +73,7 @@ function page(partner, handler) {
     clearTimeout(fn) { timers.delete(fn); },
     async fetch(url, options) {
       if (url === '/api/device/detect') return { ok: true, json: async () => ({}) };
-      assert.equal(url, '/api/conversation/turn');
+      assert.ok(['/api/conversation/turn', '/translate'].includes(url));
       const body = JSON.parse(options.body);
       requests.push({ ...body, signal: options.signal });
       return handler ? handler(body) : success(body.hintLang || (body.text === words.vi ? 'vi' : partner), body.partnerLang);
@@ -368,4 +368,44 @@ test('nút nghe lại dưới bản dịch mới nhất và trên mọi bong bó
   assert.equal(ui.el('btn-conv-replay-latest').textContent, '⏹ Dừng');
   ui.el('btn-conv-replay-latest').click();
   assert.equal(ui.el('btn-conv-replay-latest').textContent, '🔊 Nghe bản dịch mới nhất');
+});
+
+test('quick requestId ignores stale success and error after a newer response or language swap', async () => {
+  const pending = [];
+  const ui = page('ko', () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  function submit(value) {
+    ui.el('manual-text').value = value;
+    ui.el('btn-manual').click();
+  }
+  submit('first');
+  submit('second');
+  submit('third');
+  pending[2].resolve(success('vi', 'ko'));
+  await flush();
+  pending[1].reject(new Error('late failure'));
+  pending[0].resolve(success('vi', 'en'));
+  await flush();
+  assert.equal(ui.el('translation').textContent, words.ko);
+  assert.equal(ui.el('status').textContent, 'Hoàn tất.');
+  assert.equal(ui.spoken.length, 1);
+  submit('fourth');
+  ui.el('btn-swap').click();
+  pending[3].resolve(success('vi', 'ko'));
+  await flush();
+  assert.equal(ui.el('translation').textContent, '');
+  assert.equal(ui.spoken.length, 1);
+});
+
+test('quick translation rejects unmatched, echo and wrong-language results before replay or speech', async () => {
+  for (const patch of [{ matched: false }, { translatedText: words.vi }, { target: 'en' },
+    { translatedText: '  ' }, { provider: 'none' }, { provider: null }]) {
+    const result = await success('vi', 'ko').json();
+    const ui = page('ko', () => ({ ok: true, json: async () => ({ ...result, ...patch }) }));
+    ui.el('manual-text').value = words.vi;
+    ui.el('btn-manual').click();
+    await flush();
+    assert.equal(ui.el('translation').textContent, '');
+    assert.equal(ui.el('btn-replay-translation').disabled, true);
+    assert.equal(ui.spoken.length, 0);
+  }
 });
