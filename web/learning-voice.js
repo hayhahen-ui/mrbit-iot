@@ -8,6 +8,7 @@
   const tables = document.getElementById('tables');
   const roadmapEl = document.getElementById('roadmap-stages');
   const respond = voiceIntent.createSession();
+  const handleMath3 = typeof voiceIntentMath3 !== 'undefined' ? voiceIntentMath3.createSession() : null;
   const targetSampleRate = 16000;
   const maxSeconds = 12;
   const speechFinalWaitMs = 1500;
@@ -435,6 +436,36 @@
     }
   }
 
+  async function answerText(turn, rawText) {
+    if (!handleMath3) {
+      return answer(turn, voiceIntent.parse(rawText));
+    }
+    let res;
+    try {
+      res = handleMath3(rawText);
+    } catch {
+      res = { kind: 'outside', key: 'outside', reply: voiceIntent.replies.outside, intent: null };
+    }
+    if (!res || typeof res !== 'object') {
+      return answer(turn, null);
+    }
+    if (res.kind === 'base' || res.kind === 'hello' || res.kind === 'sad' || res.kind === 'outside') {
+      return answer(turn, res.intent);
+    }
+    const text = ensureReplyText(res.reply);
+    status.textContent = idle;
+    renderRoadmap(false);
+    const ui = typeof window !== 'undefined' ? window.mrbitMath3UI : null;
+    if (ui) {
+      if (res.kind === 'lesson' && res.lessonNumber) ui.openLesson(res.lessonNumber, { scroll: true });
+      else if (res.kind === 'topic' && res.topicId) ui.openTopic(res.topicId);
+      else if (res.kind === 'quiz' && res.lessonNumber) ui.startQuiz(res.lessonNumber);
+      else if (res.kind === 'roadmap_book' && res.book) ui.setBookFilter(res.book);
+      else if (res.kind === 'solver' && res.lessonNumber) ui.openLesson(res.lessonNumber, { scroll: false });
+    }
+    speakLocally(turn, text);
+  }
+
   async function finish(turn) {
     if (current !== turn || !turn.pcm) return;
     const rawPcm = turn.pcm.subarray(0, turn.length);
@@ -595,7 +626,7 @@
     if (!clean) {
       return cancel(describeSpeechError('no-speech'), true);
     }
-    return answer(turn, voiceIntent.parse(clean));
+    return answerText(turn, clean);
   }
 
   function fallbackToPcm(turn, code, message) {
@@ -863,7 +894,7 @@
       status.textContent = idle;
       return;
     }
-    return answer(begin(), voiceIntent.parse(text));
+    return answerText(begin(), text);
   });
 
   window.addEventListener('pagehide', () => cancel());
