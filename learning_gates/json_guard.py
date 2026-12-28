@@ -6,13 +6,15 @@ from collections import OrderedDict, defaultdict
 
 _ID = re.compile(r"[a-z][a-z0-9_-]{2,63}")
 _TOKEN = re.compile(
-    r"""(?i)\bhref\s*=\s*(?:"[^"{}]*(?:(?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|\{[A-Za-z_][A-Za-z_0-9]*\})[^"{}]*)+"|'[^'{}]*(?:(?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|\{[A-Za-z_][A-Za-z_0-9]*\})[^'{}]*)+')"""
+    # Capture the whole quoted href before interpreting braces inside formulas.
+    r"""(?i)\bhref\s*=\s*(?:"[^"{$]*[{$][^"]*"|'[^'{$]*[{$][^']*')"""
     r"|(?<!\{)\{\{[A-Za-z_][A-Za-z_0-9]*\}\}(?!\})"
     r"|(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})"
     r"""|</?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>"""
     r"|\$\$[^$]+\$\$"
     r"|\$[^$]+\$"
 )
+_ATTRIBUTE_PART = re.compile(r"""[^\s"']+|"[^"]*"|'[^']*'""")
 _INNER_INLINE_VALID = re.compile(
     r"(?<!\{)\{\{[A-Za-z_][A-Za-z_0-9]*\}\}(?!\})"
     r"|(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})"
@@ -117,6 +119,18 @@ def _balanced_braces(text: str, *, allow_escaped: bool = False) -> bool:
     return depth == 0
 
 
+def _valid_attribute_part(text: str) -> bool:
+    pos = 0
+    for match in _INNER_INLINE_VALID.finditer(text):
+        if _LEFTOVER.search(text, pos, match.start()):
+            return False
+        inner = match.group(0)
+        if inner.startswith("$") and not _valid_token(inner):
+            return False
+        pos = match.end()
+    return _LEFTOVER.search(text, pos) is None
+
+
 def _valid_token(token: str) -> bool:
     """Validate that {, }, and $ delimiters inside a matched token are well-formed."""
     if token.startswith("$$") and token.endswith("$$") and len(token) >= 5:
@@ -124,15 +138,11 @@ def _valid_token(token: str) -> bool:
     if token.startswith("$") and token.endswith("$") and len(token) >= 3:
         return _balanced_braces(token[1:-1], allow_escaped=True)
     if token.startswith("<") or token.lower().startswith("href"):
-        pos = 0
-        for match in _INNER_INLINE_VALID.finditer(token):
-            if _LEFTOVER.search(token, pos, match.start()):
-                return False
-            inner = match.group(0)
-            if inner.startswith("$") and not _valid_token(inner):
-                return False
-            pos = match.end()
-        return _LEFTOVER.search(token, pos) is None
+        # A dollar in one attribute cannot close a formula in another.
+        return all(
+            _valid_attribute_part(part.group())
+            for part in _ATTRIBUTE_PART.finditer(token)
+        )
     return True
 
 

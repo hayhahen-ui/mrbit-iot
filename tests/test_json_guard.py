@@ -166,6 +166,30 @@ def test_href_placeholder_preserved_when_unchanged():
     assert placeholders_preserved('<a href="a\nb/{url}">x</a>', '<a href="a\nb/{url}">y</a>') is True
 
 
+@pytest.mark.parametrize("href_quote", ['"', "'"])
+@pytest.mark.parametrize("title_quote", ['"', "'"])
+@pytest.mark.parametrize("delimiter", ["$", "$$"])
+def test_math_cannot_span_html_attributes(href_quote, title_quote, delimiter):
+    href = f'href={href_quote}{{u}}{delimiter}{href_quote}'
+    for value in (f"{delimiter}x", f"x{delimiter}"):
+        tag = f'<a {href} title={title_quote}{value}{title_quote}>'
+        assert placeholders_preserved(tag + "A</a>", tag + "B</a>") is False
+
+    formula = f"{delimiter}x{delimiter}"
+    tag = f'<a href={href_quote}{{u}}{href_quote} title={title_quote}{formula}{title_quote}>'
+    assert placeholders_preserved(tag + "A</a>", tag + "B</a>") is True
+
+
+@pytest.mark.parametrize("quote", ['"', "'"])
+@pytest.mark.parametrize("placeholder", ["{url}", "{{url}}"])
+@pytest.mark.parametrize("index", ["1", "12", "i+1"])
+def test_standalone_href_with_math_subscript(quote, placeholder, index):
+    value = f"q/{placeholder}/$x_{{{index}}}$"
+    href = f"href={quote}{value}{quote}"
+    assert placeholders_preserved(href, f"href={value}") is False
+    assert placeholders_preserved("Xem " + href, "See " + href) is True
+
+
 def test_display_math_and_prose_angle_brackets():
     assert placeholders_preserved("Tính $$x+1$$", "Compute $$x+1$$") is True
     assert placeholders_preserved(r"Tính $\frac{a}{b}$", r"Compute $\frac{a}{b}$") is True
