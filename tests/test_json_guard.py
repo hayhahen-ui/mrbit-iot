@@ -72,15 +72,24 @@ def test_direct_cycle_and_shared_sibling():
     assert has_cycle(0) is False
 
 
-def test_placeholders_can_move_with_translation():
+def test_placeholders_must_preserve_exact_order():
+    assert placeholders_preserved(
+        'Mời {{user}} <b title="a > b">{count}</b> $x+1$',
+        'Invite {{user}} <b title="a > b">{count}</b> for $x+1$',
+    ) is True
     assert placeholders_preserved(
         'Mời {{user}} <b title="a > b">{count}</b> $x+1$',
         '$x+1$ <b title="a > b">{count}</b> for {{user}}',
-    )
+    ) is False
 
 
 @pytest.mark.parametrize("before,after", [
+    ("{name}", "{name} {name}"),
     ("{a} {a}", "{a}"),
+    ("{a}", "{a} {a}"),
+    ("{a} {b}", "{b} {a}"),
+    ("Xin chào {name}", "Hello {name} {extra}"),
+    ("", "{extra}"),
     ("{{a}}", "{a}"),
     ("{a}", "{{a}}"),
     ("{a}", "{{a}"),
@@ -94,6 +103,7 @@ def test_placeholders_can_move_with_translation():
     ("$x+1$", "$x+2$"),
     ("$1+{x}$ $2+{y}$", "$1+{y}$ $2+{x}$"),
     ("$x$ $x$", "$x$"),
+    ("$x$ $y$", "$y$ $x$"),
     ('href="{url}"', "{url}"),
     ('href="{url}"', "href={url}"),
     ("href='{url}'", "{url}"),

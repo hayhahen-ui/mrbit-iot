@@ -380,3 +380,20 @@ def test_river_r2_href_placeholder_quotes_removed():
     assert placeholders_preserved('href="{{url}}"', "{{url}}") is False
     assert placeholders_preserved('href="https://example.com/{id}"', "href=https://example.com/{id}") is False
     assert placeholders_preserved('href="{url}"', 'Xem href="{url}" nhé') is True
+
+
+def test_placeholders_exact_count_and_order():
+    """Token sequence must match exactly in both multiplicity and order."""
+    assert placeholders_preserved("{name}", "{name} {name}") is False
+    assert placeholders_preserved("{name} {name}", "{name}") is False
+    assert placeholders_preserved("{a}", "{a} {b}") is False
+    assert placeholders_preserved("{a} {b}", "{b} {a}") is False
+    assert placeholders_preserved("Chào {name}", "Hello {name}") is True
+    assert placeholders_preserved(
+        "<b>{a}</b> và <i>{b}</i>",
+        "<b>{a}</b> and <i>{b}</i>",
+    ) is True
+    assert placeholders_preserved(
+        "<b>{a}</b> và <i>{b}</i>",
+        "<i>{b}</i> and <b>{a}</b>",
+    ) is False

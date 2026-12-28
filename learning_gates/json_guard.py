@@ -2,7 +2,6 @@
 
 import json
 import re
-from collections import Counter
 
 _ID = re.compile(r"[a-z][a-z0-9_-]{2,63}")
 _TOKEN = re.compile(
@@ -83,7 +82,7 @@ def has_cycle(obj: object) -> bool:
 
 
 def placeholders_preserved(before: str, after: str) -> bool:
-    """Retain each token with its multiplicity, including entire tags and formulas."""
+    """Retain the exact token sequence (same multiplicity and order)."""
     if type(before) is not str or type(after) is not str:
         return False
-    return Counter(_TOKEN.findall(before)) <= Counter(_TOKEN.findall(after))
+    return _TOKEN.findall(before) == _TOKEN.findall(after)
