@@ -3,11 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
   <title>Học tập · Toán lớp 3–12 · MRBIT IoT</title>
   <link rel="stylesheet" href="/device.css">
   <link rel="stylesheet" href="/learning.css">
   <script src="/learning.js" defer></script>
+  <script src="/voice-intent.js" defer></script>
+  <script src="/learning-voice.js" defer></script>
 </head>
 <body>
 <main>
@@ -31,6 +33,21 @@
     <li>Lớp 12 <small>Sắp có</small></li>
   </ol>
 
+  <section id="teacher" aria-labelledby="teacher-title" data-rights-status="unverified" data-publishable="false" data-pilot="false">
+    <h2 id="teacher-title">Hỏi thầy Mr.Bit</h2>
+    <p id="reply" role="status">Em muốn học bảng nhân 3, bảng chia 3 hay luyện tập?</p>
+    <div class="mic-row">
+      <button id="mic" type="button" aria-pressed="false" aria-describedby="mic-note">Bật mic</button>
+      <span id="voice-status" role="status">Mic đang tắt</span>
+    </div>
+    <p id="mic-note">Bấm để nói, bấm lần nữa để dừng (tối đa 12 giây). Giọng nói được xử lý qua dịch vụ nhận dạng của Dịch. Trang và gateway không lưu bản ghi.</p>
+    <form id="ask" autocomplete="off">
+      <label for="request">Hoặc nhập bằng chữ</label>
+      <input id="request" maxlength="200" placeholder="Em muốn học môn Toán lớp 3" spellcheck="false" required>
+      <button type="submit">Gửi</button>
+    </form>
+  </section>
+
   <article id="bai-5">
     <div class="lesson-heading">
       <div>
@@ -49,7 +66,7 @@
         <p>Mỗi nhóm có 3 chấm. Có 4 nhóm nên có tất cả <b>3 × 4 = 12</b> chấm.</p>
         <p>Chia 12 chấm thành các nhóm, mỗi nhóm 3 chấm, ta được <b>12 : 3 = 4</b> nhóm.</p>
       </section>
-      <section class="tables">
+      <section class="tables" id="tables">
         <table aria-label="Bảng nhân 3 và bảng chia 3">
           <thead>
             <tr><th scope="col">Bảng nhân 3</th><th scope="col">Bảng chia 3</th></tr>

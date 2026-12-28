@@ -1093,6 +1093,7 @@ function createDeviceGateway(options) {
   return {
     attach,
     journalHttp,
+    speech,
     authorizeApi: (req, candidates) => authorize(req, candidates.filter(value => !conflicts.has(value))),
     hasAnyDevice: () => tokens.size > 0,
     hasDevice: id => typeof id === 'string' && validId(id) && tokens.has(id),

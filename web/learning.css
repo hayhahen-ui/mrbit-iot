@@ -10,6 +10,21 @@ h1, h3 { margin: 0; }
 a { display: inline-flex; align-items: center; min-height: 44px; }
 :focus-visible { outline: 3px solid #fde68a; outline-offset: 3px; }
 .warning { margin: 12px 0 24px; }
+#teacher { margin-bottom: 24px; border-color: #2a7976; }
+#teacher h2 { color: #5eead4; }
+#reply { font-size: 1.1rem; color: white; }
+.mic-row { display: flex; align-items: center; gap: 14px; }
+#mic { width: auto; flex-shrink: 0; padding-inline: 18px; }
+#mic[aria-pressed="true"] { background: #b91c1c; }
+#mic[aria-pressed="true"] + span { color: #fecaca; font-weight: 700; }
+#mic-note { font-size: .88rem; }
+#ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; }
+#ask label { grid-column: 1 / -1; margin: 0; }
+#ask input { margin: 0; }
+#ask button { padding-inline: 20px; }
+#tables[data-topic="multiply"] :is(th, td):first-child,
+#tables[data-topic="divide"] :is(th, td):last-child { background: #134e4a; color: white; }
+#tables, #luyen-tap { scroll-margin-top: 12px; }
 .grades {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
