@@ -87,6 +87,9 @@
     }
     const mean = sum / pcm.length;
     const acRms = Math.sqrt(Math.max(0, squares / pcm.length - mean * mean));
+    if (peak === 0) {
+      return { ok: false, reason: 'all_zero', message: 'Micro chỉ gửi tín hiệu im lặng (toàn số 0). Em kiểm tra micro, tắt chế độ câm rồi thử lại, hoặc nhập bằng chữ nhé.' };
+    }
     if (peak < minPeak || acRms < minRms) {
       return { ok: false, reason: 'too_quiet', message: 'Âm thanh hơi nhỏ nên thầy chưa nghe rõ. Em kiểm tra mic, nói gần hơn hoặc nhập bằng chữ nhé.' };
     }

@@ -2401,9 +2401,7 @@ async function learningVoice(req, res, speech, rateHeaders) {
     'X-MRBIT-Audio-Retained': 'false'
   };
   res.once('close', () => controller.abort());
-  let stream;
   let pcm = null;
-  let wav = null;
   try {
     if (req.headers['content-type'] === 'application/octet-stream') {
       const rateHeader = req.headers['x-audio-sample-rate'];
@@ -2419,11 +2417,13 @@ async function learningVoice(req, res, speech, rateHeaders) {
       const limit = AUDIO.sample_rate * 2 * 12;
       pcm = await readBody(req, limit);
       if (!pcm.length || pcm.length % 2) return sendJson(res, 400, { code: 'invalid_pcm' }, privacyHeaders);
+      if (pcm.every((byte) => byte === 0)) return sendJson(res, 422, { code: 'no_speech' }, privacyHeaders);
       if (!speech.status.asrConfigured) return sendJson(res, 503, { code: 'asr_not_configured' }, privacyHeaders);
       signal.throwIfAborted();
-      stream = speech.startStream('vi', { maxReplayBytes: limit });
-      stream?.send(pcm);
-      const text = await speech.recognize(pcm, 'vi', signal, stream);
+      const text = await speech.recognize(pcm, 'vi', signal, null, {
+        prerecorded: true,
+        deadlineAt: performance.now() + 20000
+      });
       if (!text.trim()) return sendJson(res, 422, { code: 'no_speech' }, privacyHeaders);
       return sendJson(res, 200, { intent: voiceIntent.parse(text) }, privacyHeaders);
     }
@@ -2436,9 +2436,10 @@ async function learningVoice(req, res, speech, rateHeaders) {
     if (!speech.status.ttsConfigured) return sendJson(res, 503, { code: 'tts_not_configured' }, privacyHeaders);
     pcm = await speech.synthesize(voiceIntent.replies[reply], 'vi', signal);
     if (!pcm.length || pcm.length % 2) throw new Error('invalid_audio');
-    wav = pcm16ToWav(pcm);
+    const wav = pcm16ToWav(pcm);
     setSecurityHeaders(res);
-    res.writeHead(200, { ...privacyHeaders, 'Content-Type': 'audio/wav' });
+    res.once('close', () => wav.fill(0));
+    res.writeHead(200, { ...privacyHeaders, 'Content-Type': 'audio/wav', 'Content-Length': wav.length });
     res.end(wav);
   } catch (err) {
     if (res.destroyed || res.writableEnded) return;
@@ -2450,9 +2451,7 @@ async function learningVoice(req, res, speech, rateHeaders) {
     }
     return sendJson(res, err.statusCode === 400 ? 400 : 502, { code: 'speech_failed' }, privacyHeaders);
   } finally {
-    stream?.cancel();
     if (Buffer.isBuffer(pcm)) pcm.fill(0);
-    if (Buffer.isBuffer(wav)) wav.fill(0);
   }
 }
 

@@ -327,6 +327,29 @@ function createSpeech({
     const { locale, whisperCode } = languageInfo(lang);
     const deadlineAt = options.deadlineAt;
 
+    if (options.prerecorded && streaming) {
+      // A complete recording may end with silence. The device streaming
+      // transport's final-word timing check is for detecting a dropped tail.
+      const url = new URL('https://api.deepgram.com/v1/listen');
+      url.search = new URLSearchParams({ model: 'nova-3', language: lang });
+      const wav = pcm16ToWav(pcmBuffer);
+      const rem = budgetLeft(deadlineAt);
+      try {
+        const json = await post(url.toString(), {
+          Authorization: 'Token ' + keys.deepgramKey,
+          'Content-Type': 'audio/wav'
+        }, wav, signal, false, keys.groqKey ? Math.floor(rem * 0.65) : rem);
+        const text = json.results?.channels?.[0]?.alternatives?.[0]?.transcript?.trim();
+        if (text || !keys.groqKey) return text || '';
+        warn('[asr] provider=deepgram fallback=groq reason=empty_transcript');
+      } catch (err) {
+        if (signal.aborted || !keys.groqKey) throw err;
+        warn(`[asr] provider=deepgram fallback=groq reason=${safeReason(err.speechCode, 'deepgram_failed')}`);
+      } finally {
+        wav.fill(0);
+      }
+    }
+
     if (stream) {
       const dgBudget = budgetLeft(options.asrDeadlineAt ?? deadlineAt);
       if (dgBudget <= 25) throw new Error('turn_timeout');

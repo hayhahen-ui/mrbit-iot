@@ -550,7 +550,8 @@ test('resampling handles 44100 Hz and 48000 Hz AudioContexts, suspended resume, 
   });
   assert.equal(win.mrbitLearningAudio.assessPcm(new Int16Array(0), 16000).reason, 'empty');
   assert.equal(win.mrbitLearningAudio.assessPcm(makeVoicedPcm(1000, 16000, 4000), 16000).reason, 'too_short');
-  assert.equal(win.mrbitLearningAudio.assessPcm(new Int16Array(8000), 16000).reason, 'too_quiet');
+  assert.equal(win.mrbitLearningAudio.assessPcm(new Int16Array(8000), 16000).reason, 'all_zero');
+  assert.equal(win.mrbitLearningAudio.assessPcm(makeVoicedPcm(8000, 16000, 20), 16000).reason, 'too_quiet');
   await p.mic.click();
   await p.mic.click();
   assert.equal(uploads, 0);
