@@ -15,8 +15,8 @@
   const minRms = 64;
   const minPeak = 128;
   const idle = 'Mic đang tắt';
-  const micError = 'Thầy chưa nghe rõ. Em thử lại hoặc nhập bằng chữ nhé.';
-  const fallbackReply = 'Thầy chưa xử lý được lượt này. Em thử lại hoặc nhập bằng chữ như “Toán lớp 3”, “lộ trình học Toán lớp 3”, “bảng nhân 3” nhé.';
+  const micError = 'Thầy chưa nghe rõ. Em nói lại gần mic hơn, chậm hơn hoặc gõ chữ nhé.';
+  const fallbackReply = 'Thầy chưa nghe rõ câu này. Em thử nói lại hoặc gõ chữ như “thưa thầy”, “Toán lớp 3”, “bảng nhân 3” nhé.';
   let current;
 
   function clampPcm16(value) {
@@ -70,11 +70,11 @@
 
   function assessPcm(pcm, sampleRate = targetSampleRate) {
     if (!pcm || !pcm.length) {
-      return { ok: false, reason: 'empty', message: 'Thầy chưa thu được âm thanh nào. Em bấm mic, nói gần hơn hoặc nhập bằng chữ nhé.' };
+      return { ok: false, reason: 'empty', message: 'Thầy chưa nghe thấy tiếng nào. Em bấm mic, nói gần hơn hoặc gõ chữ nhé.' };
     }
     const minSamples = Math.floor((sampleRate * minDurationMs) / 1000);
     if (pcm.length < minSamples) {
-      return { ok: false, reason: 'too_short', message: 'Em nói hơi ngắn nên thầy chưa nghe kịp. Em bấm mic nói rõ hơn hoặc nhập bằng chữ nhé.' };
+      return { ok: false, reason: 'too_short', message: 'Em nói nhanh quá nên thầy chưa nghe kịp. Em nói chậm hơn một chút hoặc gõ chữ nhé.' };
     }
     let sum = 0;
     let squares = 0;
@@ -89,10 +89,10 @@
     const mean = sum / pcm.length;
     const acRms = Math.sqrt(Math.max(0, squares / pcm.length - mean * mean));
     if (peak === 0) {
-      return { ok: false, reason: 'all_zero', message: 'Micro chỉ gửi tín hiệu im lặng (toàn số 0). Em kiểm tra micro, tắt chế độ câm rồi thử lại, hoặc nhập bằng chữ nhé.' };
+      return { ok: false, reason: 'all_zero', message: 'Mic đang im lặng. Em nhờ bố mẹ kiểm tra mic có đang tắt không, rồi nói lại hoặc gõ chữ nhé.' };
     }
     if (peak < minPeak || acRms < minRms) {
-      return { ok: false, reason: 'too_quiet', message: 'Âm thanh hơi nhỏ nên thầy chưa nghe rõ. Em kiểm tra mic, nói gần hơn hoặc nhập bằng chữ nhé.' };
+      return { ok: false, reason: 'too_quiet', message: 'Tiếng hơi nhỏ nên thầy chưa nghe rõ. Em nói to hơn, gần mic hơn hoặc gõ chữ nhé.' };
     }
     return { ok: true, durationMs: Math.round((pcm.length * 1000) / sampleRate), rms: Math.round(acRms), peak };
   }
@@ -102,91 +102,91 @@
       ? errOrCode
       : (errOrCode && errOrCode.error ? String(errOrCode.error) : '');
     if (code === 'not-allowed' || code === 'permission-denied') {
-      return 'Trình duyệt chưa được phép dùng micro (not-allowed). Em mở quyền micro cho trang này rồi thử lại, hoặc nhập bằng chữ nhé.';
+      return 'Thầy chưa được mở mic. Em bấm cho phép mic ở đầu trang rồi thử lại, hoặc gõ chữ nhé.';
     }
     if (code === 'service-not-allowed') {
-      return 'Dịch vụ nhận dạng giọng nói đang bị trình duyệt chặn (service-not-allowed). Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+      return 'Cách nghe này đang tạm nghỉ. Thầy đổi sang cách nghe khác cho em, hoặc em gõ chữ nhé.';
     }
     if (code === 'audio-capture') {
-      return 'Chưa thu được âm thanh từ micro (audio-capture). Em kiểm tra micro đang cắm, không bị ứng dụng khác dùng, hoặc nhập bằng chữ nhé.';
+      return 'Mic đang bận hoặc chưa cắm kỹ. Em kiểm tra lại mic rồi nói thử, hoặc gõ chữ nhé.';
     }
     if (code === 'network') {
-      return 'Lỗi mạng khi nhận dạng giọng nói (network). Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+      return 'Mạng đang hơi chập chờn. Thầy thử cách nghe khác cho em, hoặc em gõ chữ nhé.';
     }
     if (code === 'no-speech') {
-      return 'Thầy chưa nghe thấy lời nói nào (no-speech). Em bấm mic nói gần hơn hoặc nhập bằng chữ nhé.';
+      return 'Thầy chưa nghe thấy em nói. Em nói to hơn, gần mic hơn hoặc gõ chữ nhé.';
     }
     if (code === 'aborted') {
-      return 'Lượt nghe đã dừng giữa chừng (aborted). Em bấm lại để thử hoặc nhập bằng chữ nhé.';
+      return 'Lượt nghe vừa dừng lại. Em bấm mic nói lại hoặc gõ chữ nhé.';
     }
     if (code === 'language-not-supported') {
-      return 'Trình duyệt chưa hỗ trợ nhận dạng tiếng Việt (language-not-supported). Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+      return 'Máy chưa nghe được tiếng Việt bằng cách này. Thầy đổi sang cách nghe khác cho em, hoặc em gõ chữ nhé.';
     }
-    return 'Nhận dạng giọng nói gặp lỗi không xác định. Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+    return 'Thầy chưa nghe rõ lúc này. Thầy thử cách nghe khác cho em, hoặc em gõ chữ nhé.';
   }
 
   function describeMicError(err) {
     const name = err && err.name ? String(err.name) : '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
-      return 'Trình duyệt chưa được phép dùng micro. Em mở quyền micro cho trang này rồi thử lại, hoặc nhập bằng chữ nhé.';
+      return 'Thầy chưa được mở mic. Em bấm cho phép mic ở đầu trang rồi thử lại, hoặc gõ chữ nhé.';
     }
     if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
-      return 'Chưa tìm thấy micro trên thiết bị. Em kiểm tra tai nghe/micro rồi thử lại, hoặc nhập bằng chữ nhé.';
+      return 'Chưa thấy mic trên máy. Em nhờ bố mẹ kiểm tra tai nghe hoặc mic, hoặc em gõ chữ nhé.';
     }
     if (name === 'NotReadableError' || name === 'TrackStartError') {
-      return 'Micro đang bị ứng dụng khác dùng hoặc tạm lỗi. Em đóng ứng dụng kia rồi thử lại, hoặc nhập bằng chữ nhé.';
+      return 'Mic đang được ứng dụng khác dùng. Em nhờ bố mẹ tắt ứng dụng đó rồi thử lại, hoặc gõ chữ nhé.';
     }
     if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
-      return 'Micro chưa hỗ trợ cấu hình âm thanh yêu cầu. Em thử lại hoặc nhập bằng chữ nhé.';
+      return 'Mic chưa nghe được ngay. Em bấm thử lại hoặc gõ chữ nhé.';
     }
     if (name === 'SecurityError') {
-      return 'Trình duyệt chặn micro vì lý do bảo mật (cần kết nối HTTPS). Em vẫn có thể nhập bằng chữ nhé.';
+      return 'Trang này chưa mở được mic an toàn. Em nhờ bố mẹ xem lại đường dẫn web, hoặc em gõ chữ nhé.';
     }
     if (name === 'AbortError') {
-      return 'Đã dừng mở micro giữa chừng. Em bấm lại để thử hoặc nhập bằng chữ nhé.';
+      return 'Em vừa dừng mở mic. Em bấm lại khi sẵn sàng hoặc gõ chữ nhé.';
     }
     if (err && err.message === 'insecure_context') {
-      return 'Trang chưa chạy trên kết nối bảo mật HTTPS nên trình duyệt không mở micro. Em vẫn có thể nhập bằng chữ nhé.';
+      return 'Trang này chưa mở được mic an toàn. Em nhờ bố mẹ mở bằng trang web bảo mật, hoặc em gõ chữ nhé.';
     }
     if (err && err.message === 'no_media_devices') {
-      return 'Trình duyệt này chưa hỗ trợ micro trực tiếp. Em dùng Chrome/Safari mới hoặc nhập bằng chữ nhé.';
+      return 'Máy này chưa hỗ trợ nói qua mic. Em gõ chữ để học cùng thầy nhé.';
     }
     if (err && err.message === 'audio_closed') {
-      return 'Âm thanh trình duyệt đã bị đóng. Em bấm lại nút mic hoặc nhập bằng chữ nhé.';
+      return 'Âm thanh vừa tạm tắt. Em bấm lại nút mic hoặc gõ chữ nhé.';
     }
     if (err && err.message === 'audio_not_running') {
-      return 'Âm thanh trình duyệt đang bị tạm dừng nên chưa thu được. Em bấm lại nút mic hoặc nhập bằng chữ nhé.';
+      return 'Âm thanh đang tạm nghỉ nên thầy chưa nghe được. Em bấm lại nút mic hoặc gõ chữ nhé.';
     }
     if (err && err.message === 'no_capture_backend') {
-      return 'Trình duyệt chưa hỗ trợ thu âm trực tiếp. Em hãy nhập câu hỏi bằng chữ nhé.';
+      return 'Máy này chưa thu được giọng nói. Em gõ chữ để hỏi thầy nhé.';
     }
     return micError;
   }
 
   function describeHttpError(statusCode, code) {
     if (statusCode === 401 || statusCode === 403) {
-      return 'Cần đăng nhập ở trang Dịch để dùng mic. Em vẫn có thể nhập bằng chữ.';
+      return 'Em nhờ bố mẹ đăng nhập ở trang Dịch để dùng mic nhé. Bây giờ em vẫn gõ chữ học được!';
     }
     if (statusCode === 503) {
-      return 'Nhận dạng giọng nói chưa sẵn sàng trên máy chủ. Em nhập bằng chữ nhé.';
+      return 'Thầy tạm chưa nghe được bằng giọng nói. Em gõ chữ để học cùng thầy nhé.';
     }
     if (statusCode === 422 || code === 'no_speech') {
-      return 'Thầy chưa nghe rõ chữ nào. Em nói gần micro hơn hoặc nhập bằng chữ nhé.';
+      return 'Thầy chưa nghe rõ chữ nào. Em nói to hơn, gần mic hơn, chậm hơn hoặc gõ chữ nhé.';
     }
     if (statusCode === 413 || code === 'payload_too_large') {
-      return 'Lượt nói hơi dài (tối đa 12 giây). Em nói ngắn lại hoặc nhập bằng chữ nhé.';
+      return 'Em nói hơi dài rồi (tối đa 12 giây). Em nói ngắn lại từng câu hoặc gõ chữ nhé.';
     }
     if (statusCode === 429) {
-      return 'Em gửi hơi nhanh rồi. Nghỉ vài giây rồi thử lại hoặc nhập bằng chữ nhé.';
+      return 'Em gửi hơi nhanh rồi. Nghỉ vài giây rồi nói lại hoặc gõ chữ nhé.';
     }
     if (statusCode === 400 || code === 'unsupported_audio_format' || code === 'invalid_pcm') {
-      return 'Định dạng âm thanh chưa hợp lệ. Em thử nói lại hoặc nhập bằng chữ nhé.';
+      return 'Tiếng vừa gửi chưa rõ. Em bấm mic nói lại gần hơn hoặc gõ chữ nhé.';
     }
     if (statusCode === 504 || code === 'speech_timeout') {
-      return 'Máy chủ nhận giọng phản hồi chậm. Em thử lại hoặc nhập bằng chữ nhé.';
+      return 'Mạng hơi chậm nên thầy chưa nghe kịp. Em nói lại gần mic hơn hoặc gõ chữ nhé.';
     }
     if (statusCode >= 500) {
-      return 'Dịch vụ nhận giọng đang bận. Em thử lại sau hoặc nhập bằng chữ nhé.';
+      return 'Thầy đang hơi bận một chút. Em thử nói lại sau ít giây hoặc gõ chữ nhé.';
     }
     return micError;
   }
@@ -375,7 +375,7 @@
 
   function speakLocally(turn, text) {
     const failed = () => {
-      if (current === turn) status.textContent = 'Chưa phát được tiếng. Em đọc câu trả lời trên màn hình nhé.';
+      if (current === turn) status.textContent = 'Chưa đọc to được lúc này. Em đọc câu trả lời của thầy trên màn hình nhé.';
     };
     if (typeof SpeechSynthesisUtterance !== 'function' || !window.speechSynthesis || typeof window.speechSynthesis.speak !== 'function') {
       failed();
@@ -440,7 +440,7 @@
     const rawPcm = turn.pcm.subarray(0, turn.length);
     const inputRate = turn.inputSampleRate || targetSampleRate;
     stopMic(turn, false);
-    status.textContent = 'Đã tắt mic. Thầy đang xử lý…';
+    status.textContent = 'Đã tắt mic. Thầy đang nghe lại…';
     let pcm16 = null;
     try {
       pcm16 = resamplePcm16(rawPcm, inputRate, targetSampleRate);
@@ -462,10 +462,10 @@
       try {
         payload = await response.json();
       } catch {
-        return cancel('Phản hồi nhận giọng bị lỗi định dạng. Em thử lại hoặc nhập bằng chữ nhé.', true);
+        return cancel('Thầy chưa đọc được câu trả lời lúc này. Em thử lại hoặc gõ chữ nhé.', true);
       }
       if (!payload || typeof payload !== 'object' || !Object.hasOwn(payload, 'intent')) {
-        return cancel('Phản hồi nhận giọng thiếu dữ liệu ý định. Em thử lại hoặc nhập bằng chữ nhé.', true);
+        return cancel('Thầy chưa nghe rõ ý em muốn hỏi. Em nói lại hoặc gõ chữ nhé.', true);
       }
       if (current === turn) await answer(turn, payload.intent);
     } catch (err) {
@@ -477,7 +477,7 @@
         return cancel(describeHttpError(err.httpStatus, err.serverCode), true);
       }
       if (err && err.name === 'TypeError') {
-        return cancel('Mạng tạm thời gián đoạn. Em thử lại hoặc nhập bằng chữ nhé.', true);
+        return cancel('Mạng đang hơi chập chờn. Em thử lại sau ít giây hoặc gõ chữ nhé.', true);
       }
       cancel(micError, true);
     } finally {
@@ -751,7 +751,7 @@
     turn.mode = 'pcm';
     turn.opening = true;
     mic.textContent = 'Hủy';
-    status.textContent = notice ? `${notice} Đang mở mic dự phòng…` : 'Đang mở mic…';
+    status.textContent = notice ? `${notice} Đang chuyển sang cách nghe khác…` : 'Đang mở mic…';
     try {
       if (!turn.audio) throw new Error('no_capture_backend');
       if (turn.resumePromise) {
@@ -776,15 +776,16 @@
 
       const inputRate = Number(turn.audio.sampleRate) || Number(trackSettings.sampleRate) || targetSampleRate;
       turn.inputSampleRate = inputRate;
+      if (status.dataset) status.dataset.inputRate = String(inputRate);
       turn.audioStateHandler = () => {
         if (current === turn && turn.stream && turn.audio && (turn.audio.state === 'closed' || turn.audio.state === 'interrupted')) {
-          cancel('Luồng âm thanh bị gián đoạn. Em bấm lại mic hoặc nhập bằng chữ nhé.', true);
+          cancel('Âm thanh vừa bị ngắt. Em bấm lại mic hoặc gõ chữ nhé.', true);
         }
       };
       turn.audio.addEventListener?.('statechange', turn.audioStateHandler);
 
       const failed = () => {
-        if (current === turn && turn.stream) cancel('Micro đã ngắt kết nối. Em kiểm tra mic rồi thử lại nhé.', true);
+        if (current === turn && turn.stream) cancel('Mic vừa bị ngắt. Em kiểm tra mic rồi thử lại hoặc gõ chữ nhé.', true);
       };
       if (track) track.onended = failed;
 
@@ -800,8 +801,8 @@
       mic.setAttribute('aria-pressed', 'true');
       mic.textContent = 'Dừng mic';
       status.textContent = notice
-        ? `${notice} · Đang nghe dự phòng (${inputRate} Hz → 16 kHz)…`
-        : `Đang nghe (${inputRate} Hz → 16 kHz)… Bấm để dừng.`;
+        ? `${notice} · Thầy đang nghe lại… Bấm để dừng.`
+        : 'Đang nghe em nói… Bấm để dừng.';
     } catch (err) {
       if (current === turn) {
         const micMsg = describeMicError(err);
@@ -842,14 +843,14 @@
     if (current && !current.opening && !current.stopping) {
       stopActiveTurn(current);
     } else if (current?.opening) {
-      cancel('Đã hủy lượt thu âm. Em bấm lại mic hoặc nhập bằng chữ nhé.', true);
+      cancel('Đã dừng mở mic. Em bấm lại mic hoặc gõ chữ nhé.', true);
     }
   });
   mic.addEventListener('touchcancel', () => {
     if (current && !current.opening && !current.stopping) {
       stopActiveTurn(current);
     } else if (current?.opening) {
-      cancel('Đã hủy lượt thu âm. Em bấm lại mic hoặc nhập bằng chữ nhé.', true);
+      cancel('Đã dừng mở mic. Em bấm lại mic hoặc gõ chữ nhé.', true);
     }
   });
 
@@ -858,7 +859,7 @@
     const text = input.value.trim();
     input.value = '';
     if (!text) {
-      ensureReplyText('Em hãy gõ hoặc nói câu hỏi, ví dụ “Toán lớp 3” hoặc “lộ trình học Toán lớp 3” nhé.');
+      ensureReplyText('Em hãy gõ hoặc nói câu hỏi, ví dụ “thưa thầy”, “Toán lớp 3” hoặc “lộ trình học Toán lớp 3” nhé.');
       status.textContent = idle;
       return;
     }
