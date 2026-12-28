@@ -1,4 +1,29 @@
+[hidden] { display: none !important; }
 main { max-width: 940px; padding: 16px; }
+#catalog { margin-bottom: 24px; }
+.filters { display: grid; gap: 12px; margin-top: 12px; }
+.filters label { margin: 0; min-width: 0; }
+select {
+  width: 100%;
+  margin-top: 4px;
+  font: inherit;
+  background: #101b30;
+  border: 1px solid #52647d;
+  border-radius: 8px;
+  padding: 10px;
+  min-height: 44px;
+}
+#result-count { margin: 8px 0; color: #99f6e4; }
+#lesson-list { display: grid; gap: 6px; max-height: 220px; overflow: auto; padding: 6px; }
+#lesson-list button { background: #101b30; text-align: left; font-weight: 500; }
+#lesson-list button:hover, #lesson-list [aria-current="true"] {
+  background: #134e4a;
+  box-shadow: inset 0 0 0 1px #5eead4;
+}
+article nav { margin-top: 14px; align-items: center; gap: 8px; }
+article nav button { width: auto; background: #334155; }
+article nav a { text-align: center; }
+.example p + h3 { margin-top: 18px; }
 header, .lesson-heading, .practice-heading, .stats {
   display: flex;
   align-items: center;
@@ -97,26 +122,29 @@ button { min-height: 44px; }
 progress { display: block; margin-top: 6px; height: 12px; }
 #question {
   color: white;
-  font-size: 2rem;
+  font-size: clamp(1.1rem, 4vw, 1.5rem);
   text-align: center;
   font-weight: 700;
   margin: 16px 0;
 }
-#answers { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
-#answers button { background: #0f172a; border: 1px solid #64748b; font-size: 1.2rem; }
+#answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr)); gap: 10px; }
+#answers button { background: #0f172a; border: 1px solid #64748b; overflow-wrap: anywhere; }
 #answers .correct { background: #134e4a; border-color: #5eead4; color: white; }
 #answers .incorrect { background: #7f1d1d; border-color: #fca5a5; color: white; }
 #feedback { color: #5eead4; min-height: 1.5em; margin: 12px 0; }
 #feedback.incorrect { color: #fca5a5; }
 .note { text-align: center; font-size: .88rem; }
 @media (min-width: 760px) {
+  .filters, #lesson-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grades { grid-template-columns: repeat(10, 1fr); }
   .lesson { grid-template-columns: 1fr 1.15fr; }
   .tables { grid-column: 1; grid-row: 1 / 3; }
-  .example, #luyen-tap { grid-column: 2; }
+  .tables:not([hidden]) + #luyen-tap { grid-column: 2; }
   .lesson-heading a { display: none; }
 }
 .roadmap-stages {
+  max-height: 36vh;
+  overflow: auto;
   margin: 10px 0 12px;
   padding: 0;
   list-style: none;
@@ -135,7 +163,7 @@ progress { display: block; margin-top: 6px; height: 12px; }
   background: #0d2f31;
   border-color: #2dd4bf;
 }
-.roadmap-stages strong { color: #f8fafc; }
+.roadmap-stages button { background: #134e4a; text-align: left; }
 .roadmap-stages small { color: #99f6e4; font-weight: 600; }
 .roadmap-stages li.is-upcoming small { color: #b4c1d5; }
 .roadmap-stages span { color: #cbd5e1; font-size: .92rem; }

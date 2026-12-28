@@ -102,6 +102,8 @@ try {
 const STATIC_WEB_FILES = new Map([
   ['/hoc-tap', ['learning.html', 'text/html; charset=utf-8']],
   ['/learning.css', ['learning.css', 'text/css']],
+  ['/math3-solver.js', ['math3-solver.js', 'text/javascript']],
+  ['/math3-course.js', ['math3-course.js', 'text/javascript']],
   ['/learning.js', ['learning.js', 'text/javascript']],
   ['/voice-intent.js', ['voice-intent.js', 'text/javascript']],
   ['/learning-voice.js', ['learning-voice.js', 'text/javascript']],
@@ -2430,11 +2432,12 @@ async function learningVoice(req, res, speech, rateHeaders) {
 
     if (validateJsonRequest(req)) return sendJson(res, 415, { code: 'unsupported_type' }, privacyHeaders);
     const { reply } = await readJsonBody(req);
-    if (typeof reply !== 'string' || !Object.hasOwn(voiceIntent.replies, reply)) {
+    const replyText = voiceIntent.allowedReply(reply);
+    if (!replyText) {
       return sendJson(res, 400, { code: 'unknown_reply' }, privacyHeaders);
     }
     if (!speech.status.ttsConfigured) return sendJson(res, 503, { code: 'tts_not_configured' }, privacyHeaders);
-    pcm = await speech.synthesize(voiceIntent.replies[reply], 'vi', signal);
+    pcm = await speech.synthesize(replyText, 'vi', signal);
     if (!pcm.length || pcm.length % 2) throw new Error('invalid_audio');
     const wav = pcm16ToWav(pcm);
     setSecurityHeaders(res);

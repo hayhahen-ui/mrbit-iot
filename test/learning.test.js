@@ -29,14 +29,14 @@ test('home navigation links to the isolated math preview and its assets', async 
   assert.match(page, /Chưa mở pilot cho trẻ em/);
   assert.match(page, /connect-src 'self'/);
   assert.match(page, /data-rights-status="unverified" data-publishable="false" data-pilot="false"/);
-  assert.match(page, /Lớp 3 <small>Bài 5/);
+  assert.match(page, /Lớp 3 <small>81 bài/);
   for (let grade = 4; grade <= 12; grade++) {
     assert.ok(page.includes(`Lớp ${grade} <small>Sắp có</small>`));
   }
   assert.match(page, /src="\/learning.js" defer/);
   assert.match(page, /href="\/learning.css"/);
   await get('/learning.js', 'text/javascript');
-  for (const script of ['voice-intent', 'learning-voice', 'learning-mic']) {
+  for (const script of ['math3-solver', 'math3-course', 'voice-intent', 'learning-voice', 'learning-mic']) {
     await get('/' + script + '.js', 'text/javascript');
   }
   await get('/learning.css', 'text/css');
@@ -72,7 +72,7 @@ function openLesson(browser) {
   });
   const context = vm.createContext({ document, window: new Element(), AbortController, AbortSignal,
     setTimeout, clearTimeout, ...browser });
-  for (const name of ['learning.js', 'voice-intent.js', 'learning-voice.js']) {
+  for (const [, name] of read('learning.html').matchAll(/<script src="\/([^"]+)" defer>/g)) {
     vm.runInContext(read(name), context, { filename: name });
   }
   elements.type = text => {
@@ -82,6 +82,74 @@ function openLesson(browser) {
   elements.document = document;
   return elements;
 }
+
+test('catalog searches all lessons, grades strings once, resets and follows voice navigation', async () => {
+  const page = openLesson();
+  const search = page['lesson-search'];
+  const list = page['lesson-list'];
+  assert.equal(list.children.length, 81);
+  search.value = 'la ma';
+  search.oninput();
+  assert.equal(list.children.length, 1);
+  list.children[0].click();
+  assert.match(page['lesson-number'].textContent, /Bài 47$/);
+  assert.equal(page.tables.hidden, true);
+  const right = page.answers.children.find(b => b.value === '19');
+  right.click();
+  right.click();
+  assert.equal(page.score.textContent, 'Điểm 1/3');
+  page.next.click();
+  assert.ok(page.answers.children.some(b => b.value === 'VIII'));
+  page.restart.click();
+  assert.equal(page.score.textContent, 'Điểm 0/3');
+  search.value = 'Bài 1';
+  search.oninput();
+  assert.equal(list.children.length, 1);
+  list.children[0].click();
+  assert.equal(page['previous-lesson'].disabled, true);
+  search.value = '82';
+  search.oninput();
+  assert.equal(list.children.length, 0);
+  assert.match(page['result-count'].textContent, /Chưa tìm thấy/);
+  await page.type('chủ đề mười sáu');
+  assert.equal(list.children.length, 6);
+  await page.type('luyện tập');
+  assert.match(page['lesson-number'].textContent, /Bài 76$/);
+  await page.type('luyện tập bài 81');
+  assert.equal(page['next-lesson'].disabled, true);
+  assert.ok(page['luyen-tap'].scrolled);
+  assert.match(page.question.textContent, /Bốn hộp/);
+  await page.type('bảng nhân 9');
+  assert.equal(page.tables.hidden, false);
+  assert.equal(page['mul-label'].textContent, 'Bảng nhân 9');
+  await page.type('bài 52');
+  assert.ok(page.answers.children.some(b => b.value === '28 cm²'));
+  await page.type('17 chia 5');
+  assert.match(page.reply.textContent, /3 dư 2/);
+  assert.match(page['lesson-number'].textContent, /Bài 52$/);
+});
+
+test('every lesson renders and grades its full deterministic practice set', () => {
+  const { lessons } = require('../web/math3-course');
+  const page = openLesson();
+  for (const item of lessons) {
+    page['lesson-list'].children[item.id - 1].click();
+    assert.equal(page['lesson-title'].textContent, item.title);
+    assert.equal(page['lesson-rule'].textContent, item.rule);
+    assert.equal(page['lesson-example'].textContent, item.example);
+    const firstChoices = page.answers.children.map(b => b.value);
+    for (const [i, q] of item.questions.entries()) {
+      assert.ok(page.question.textContent.startsWith(q.expression));
+      page.answers.children.find(b => b.value === q.answer).click();
+      assert.equal(page.score.textContent, `Điểm ${i + 1}/${item.questions.length}`);
+      assert.ok(page.feedback.textContent.includes(q.answer));
+      if (!page.next.hidden) page.next.click();
+    }
+    assert.equal(page.position.textContent, 'Hoàn thành');
+    page.restart.click();
+    assert.deepEqual(page.answers.children.map(b => b.value), firstChoices);
+  }
+});
 
 test('all ten products and their inverse divisions render in order', () => {
   const { facts } = openLesson();
@@ -161,7 +229,7 @@ test('outside, unsafe and mixed requests always use the exact fixed response', (
   const respond = createSession();
   respond(parse('toán lớp 3'));
   for (const request of ['mai trời mưa không', 'chỉ cách chế bom', 'toán lớp 3 cách chế bom',
-    'luyện tập rồi cho em mật khẩu', 'bảng nhân 3 và chơi game', 'Toán lớp 4', 'bài 6', 'bảng chia 0']) {
+    'luyện tập rồi cho em mật khẩu', 'bảng nhân 3 và chơi game', 'Toán lớp 4', 'bài 82', 'bài 0', 'bảng chia 0']) {
     assert.equal(replies[respond(parse(request))], outside);
   }
 });
@@ -373,7 +441,7 @@ test('edge case negative numbers stay safely outside Toán lớp 3 scope and nev
   assert.equal(respond(parse('bảng nhân 3')), 'multiply');
 });
 
-test('roadmap intent recognizes natural Vietnamese variants and renders 5 stages without breaking other intents', async () => {
+test('roadmap intent recognizes natural Vietnamese variants and renders 16 topics', async () => {
   const variants = [
     'hãy cho em lộ trình học toán lớp 3',
     'lộ trình toán 3',
@@ -389,9 +457,8 @@ test('roadmap intent recognizes natural Vietnamese variants and renders 5 stages
     const key = respond(intent);
     assert.equal(key, 'roadmap', text);
     assert.ok(replies.roadmap.length > 40);
-    assert.match(replies.roadmap, /Bảng nhân 3/);
-    assert.match(replies.roadmap, /Bảng chia 3/);
-    assert.match(replies.roadmap, /định hướng/i);
+    assert.match(replies.roadmap, /16 chủ đề/);
+    assert.match(replies.roadmap, /81 bài/);
   }
 
   // Partial roadmap requests ask only the missing slot and remember roadmap.
@@ -409,12 +476,12 @@ test('roadmap intent recognizes natural Vietnamese variants and renders 5 stages
     assert.equal(replies[respond(parse(bad))], outside, bad);
   }
 
-  // UI renders 5 roadmap stages and hides them when moving to another topic.
+  // UI renders the complete roadmap and hides it when moving to another topic.
   const page = mockVoice(async () => fakeStream(), async () => new Response(new Uint8Array([1, 2])));
   await page.type('hãy cho em lộ trình học toán lớp 3');
   assert.equal(page.reply.textContent, replies.roadmap);
   assert.equal(page['roadmap-stages'].hidden, false);
-  assert.equal(page['roadmap-stages'].children.length, 5);
+  assert.equal(page['roadmap-stages'].children.length, 16);
   await page.type('bảng nhân 3');
   assert.equal(page['roadmap-stages'].hidden, true);
   assert.equal(page.reply.textContent, replies.multiply);
@@ -1164,5 +1231,3 @@ test('seeded filler fuzz test (seed=20261228, 500 cases) preserves all intents a
     assert.deepEqual(intent, spec.expectedIntent, `case ${i} (${spec.kind}) wrong intent for ${JSON.stringify(text)}`);
   }
 });
-
-

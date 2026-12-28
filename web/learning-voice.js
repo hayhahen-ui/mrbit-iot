@@ -5,7 +5,6 @@
   const status = document.getElementById('voice-status');
   const input = document.getElementById('request');
   const reply = document.getElementById('reply');
-  const tables = document.getElementById('tables');
   const roadmapEl = document.getElementById('roadmap-stages');
   const respond = voiceIntent.createSession();
   const targetSampleRate = 16000;
@@ -207,8 +206,10 @@
     for (const item of voiceIntent.roadmaps.math3) {
       const li = document.createElement('li');
       li.className = item.status === 'ready' ? 'is-ready' : 'is-upcoming';
-      const title = document.createElement('strong');
-      title.textContent = `Chặng ${item.stage}: ${item.title}`;
+      const title = document.createElement('button');
+      title.type = 'button';
+      title.textContent = `Chủ đề ${item.stage} · ${item.title}`;
+      title.addEventListener('click', () => learningPage.navigate('unit:' + item.stage));
       const badge = document.createElement('small');
       badge.textContent = item.badge;
       const goal = document.createElement('span');
@@ -402,15 +403,9 @@
       typeof voiceIntent.replyText === 'function' ? voiceIntent.replyText(key) : voiceIntent.replies[key]
     );
     status.textContent = idle;
-    if (tables && tables.dataset) tables.dataset.topic = key;
     renderRoadmap(key === 'roadmap');
-    if (key === 'multiply' || key === 'divide') {
-      tables?.scrollIntoView?.({ block: 'nearest' });
-    } else if (key === 'practice') {
-      document.getElementById('luyen-tap')?.scrollIntoView?.({ block: 'nearest' });
-    } else if (key === 'lesson') {
-      document.getElementById('bai-5')?.scrollIntoView?.({ block: 'nearest' });
-    } else if (key === 'roadmap') {
+    learningPage.navigate(key);
+    if (key === 'roadmap') {
       roadmapEl?.scrollIntoView?.({ block: 'nearest' });
     }
 
