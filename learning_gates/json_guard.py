@@ -2,13 +2,20 @@
 
 import json
 import re
+from collections import OrderedDict, defaultdict
 
 _ID = re.compile(r"[a-z][a-z0-9_-]{2,63}")
 _TOKEN = re.compile(
-    r"""(?i)\bhref\s*=\s*(?:"[^"\r\n<{}]*(?:(?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|\{[A-Za-z_][A-Za-z_0-9]*\})[^"\r\n<{}]*)+"|'[^'\r\n<{}]*(?:(?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|\{[A-Za-z_][A-Za-z_0-9]*\})[^'\r\n<{}]*)+')"""
+    r"""(?i)\bhref\s*=\s*(?:"[^"{}]*(?:(?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|\{[A-Za-z_][A-Za-z_0-9]*\})[^"{}]*)+"|'[^'{}]*(?:(?:\{\{[A-Za-z_][A-Za-z_0-9]*\}\}|\{[A-Za-z_][A-Za-z_0-9]*\})[^'{}]*)+')"""
     r"|(?<!\{)\{\{[A-Za-z_][A-Za-z_0-9]*\}\}(?!\})"
     r"|(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})"
     r"""|</?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>"""
+    r"|\$\$[^$]+\$\$"
+    r"|\$[^$]+\$"
+)
+_INNER_INLINE_VALID = re.compile(
+    r"(?<!\{)\{\{[A-Za-z_][A-Za-z_0-9]*\}\}(?!\})"
+    r"|(?<!\{)\{[A-Za-z_][A-Za-z_0-9]*\}(?!\})"
     r"|\$\$[^$]+\$\$"
     r"|\$[^$]+\$"
 )
@@ -57,7 +64,7 @@ def validate_id(value: object) -> bool:
 
 
 def has_cycle(obj: object) -> bool:
-    """Iterative DFS. Only links into the active path constitute a cycle."""
+    """Iterative DFS using identity-only type checks (safe with hostile metaclasses)."""
     ancestors = set()
     finished = set()
     stack = [(None, iter((obj,)))]
@@ -71,26 +78,75 @@ def has_cycle(obj: object) -> bool:
                 ancestors.remove(parent)
                 finished.add(parent)
             continue
-        if type(child) not in (list, tuple, dict, set, frozenset):
+        cls = type(child)
+        is_dict = cls is dict or cls is defaultdict or cls is OrderedDict
+        if not (
+            is_dict
+            or cls is list
+            or cls is tuple
+            or cls is set
+            or cls is frozenset
+        ):
             continue
         identity = id(child)
         if identity in ancestors:
             return True
         if identity not in finished:
             ancestors.add(identity)
-            values = child.values() if type(child) is dict else child
+            values = dict.values(child) if is_dict else child
             stack.append((identity, iter(values)))
     return False
 
 
+def _balanced_braces(text: str, *, allow_escaped: bool = False) -> bool:
+    depth = 0
+    index = 0
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if allow_escaped and char == "\\" and index + 1 < length:
+            index += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+        index += 1
+    return depth == 0
+
+
+def _valid_token(token: str) -> bool:
+    """Validate that {, }, and $ delimiters inside a matched token are well-formed."""
+    if token.startswith("$$") and token.endswith("$$") and len(token) >= 5:
+        return _balanced_braces(token[2:-2], allow_escaped=True)
+    if token.startswith("$") and token.endswith("$") and len(token) >= 3:
+        return _balanced_braces(token[1:-1], allow_escaped=True)
+    if token.startswith("<") or token.lower().startswith("href"):
+        pos = 0
+        for match in _INNER_INLINE_VALID.finditer(token):
+            if _LEFTOVER.search(token, pos, match.start()):
+                return False
+            inner = match.group(0)
+            if inner.startswith("$") and not _valid_token(inner):
+                return False
+            pos = match.end()
+        return _LEFTOVER.search(token, pos) is None
+    return True
+
+
 def _extract_tokens(text: str) -> list[str] | None:
-    """Return ordered valid tokens, or None if {, }, or $ remains outside them."""
+    """Return ordered valid tokens, or None if {, }, or $ is unbalanced anywhere."""
     tokens = []
     pos = 0
     for match in _TOKEN.finditer(text):
         if _LEFTOVER.search(text, pos, match.start()):
             return None
-        tokens.append(match.group(0))
+        token = match.group(0)
+        if not _valid_token(token):
+            return None
+        tokens.append(token)
         pos = match.end()
     if _LEFTOVER.search(text, pos):
         return None

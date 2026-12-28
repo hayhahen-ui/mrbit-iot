@@ -115,13 +115,31 @@ def test_placeholders_must_preserve_exact_order():
     ("href='a>b/{url}'", "{url}"),
     ('href="a>b/{{url}}"', "{{url}}"),
     ('href="a>b/{url}}"', 'href="a>b/{url}}"'),
+    ('href="a<b/{url}"', "{url}"),
+    ('href="a\nb/{url}"', "{url}"),
+    ("href='a<b/{url}'", "{url}"),
+    ("href='a\nb/{url}'", "{url}"),
+    ('<a href="a<b/{url}">x</a>', "{url}"),
+    ('<a href="a\nb/{url}">x</a>', "{url}"),
+    ('href="https://a.com/$x/{url}"', 'href="https://a.com/$x/{url}"'),
     ("{name}", "{name} {{name}"),
     ("{{name}", "{{name}"),
     ("{name}}", "{name}}"),
     ("} {name}", "} {name}"),
     ("{name}", "{name} {"),
+    ("{na{me}}", "{na{me}}"),
+    ('<b title="{na{me}}"></b>', '<b title="{na{me}}"></b>'),
+    ('<a href="{url">', '<a href="{url">'),
+    ('<a href="{url">x">', '<a href="{url">x">'),
+    ('<b title="$x{y$"></b>', '<b title="$x{y$"></b>'),
+    ('<b title="$x"></b>', '<b title="$x"></b>'),
     ("$x+1$", "$$x+1$"),
     ("$x$", "$x$$"),
+    ("$x{y$", "$x{y$"),
+    ("${x$", "${x$"),
+    ("$x}$", "$x}$"),
+    ("$$x{y$$", "$$x{y$$"),
+    (r"$\{a}$", r"$\{a}$"),
     ("$$x+1$$", "$x+1$"),
     ("$$x+1$$", "$$x+1$"),
     ("$$x+1$", "$$x+1$"),
@@ -138,10 +156,19 @@ def test_href_placeholder_preserved_when_unchanged():
     assert placeholders_preserved('Xem href="{url}" nhé', 'See href="{url}" please') is True
     assert placeholders_preserved('Xem href="a>b/{url}" nhé', 'See href="a>b/{url}" please') is True
     assert placeholders_preserved("Xem href='a>b/{url}' nhé", "See href='a>b/{url}' please") is True
+    assert placeholders_preserved('Xem href="a<b/{url}" nhé', 'See href="a<b/{url}" please') is True
+    assert placeholders_preserved('Xem href="a\nb/{url}" nhé', 'See href="a\nb/{url}" please') is True
+    assert placeholders_preserved("Xem href='a<b/{url}' nhé", "See href='a<b/{url}' please") is True
+    assert placeholders_preserved("Xem href='a\nb/{url}' nhé", "See href='a\nb/{url}' please") is True
     assert placeholders_preserved('<a href="{url}">x</a>', '<a href="{url}">y</a>') is True
     assert placeholders_preserved('<a href="a>b/{url}">x</a>', '<a href="a>b/{url}">y</a>') is True
+    assert placeholders_preserved('<a href="a<b/{url}">x</a>', '<a href="a<b/{url}">y</a>') is True
+    assert placeholders_preserved('<a href="a\nb/{url}">x</a>', '<a href="a\nb/{url}">y</a>') is True
 
 
 def test_display_math_and_prose_angle_brackets():
     assert placeholders_preserved("Tính $$x+1$$", "Compute $$x+1$$") is True
+    assert placeholders_preserved(r"Tính $\frac{a}{b}$", r"Compute $\frac{a}{b}$") is True
+    assert placeholders_preserved(r"Tính $\{a\}$", r"Compute $\{a\}$") is True
+    assert placeholders_preserved(r'<b title="$\frac{a}{b}$">x</b>', r'<b title="$\frac{a}{b}$">y</b>') is True
     assert placeholders_preserved("Nếu a > b thì {name}", "If a > b then {name}") is True

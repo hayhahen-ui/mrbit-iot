@@ -467,3 +467,56 @@ def test_validators_bad_key_no_crash():
     p_full[make_bad_key("result", "result")] = 734
     assert _has(validate_worked_example(p_full), "extra fields")
     assert _has(validate_worked_example(p_full), "missing fields")
+
+
+# =====================================================================
+# Round-4 Devin BLOCK v2: href </\n, inner {}/$, metaclass __eq__
+# =====================================================================
+
+def test_json_guard_devin_block_r2_tokens():
+    assert placeholders_preserved('href="a<b/{url}"', "{url}") is False
+    assert placeholders_preserved('href="a\nb/{url}"', "{url}") is False
+    assert placeholders_preserved("href='a<b/{url}'", "{url}") is False
+    assert placeholders_preserved("href='a\nb/{url}'", "{url}") is False
+    assert placeholders_preserved('href="a<b/{url}"', 'See href="a<b/{url}"') is True
+    assert placeholders_preserved('href="a\nb/{url}"', 'See href="a\nb/{url}"') is True
+    assert placeholders_preserved('<a href="a<b/{url}">x</a>', "{url}") is False
+    assert placeholders_preserved('<a href="a\nb/{url}">x</a>', "{url}") is False
+    assert placeholders_preserved("$x{y$", "$x{y$") is False
+    assert placeholders_preserved("${x$", "${x$") is False
+    assert placeholders_preserved("$x}$", "$x}$") is False
+    assert placeholders_preserved("$$x{y$$", "$$x{y$$") is False
+    assert placeholders_preserved('<a href="{url">', '<a href="{url">') is False
+    assert placeholders_preserved('<a href="{url">x">', '<a href="{url">x">') is False
+    assert placeholders_preserved("{na{me}}", "{na{me}}") is False
+    assert placeholders_preserved('<b title="{na{me}}"></b>', '<b title="{na{me}}"></b>') is False
+
+
+def test_has_cycle_hostile_metaclass_and_stdlib_dicts():
+    from collections import OrderedDict, defaultdict
+
+    class EvilMeta(type):
+        def __eq__(cls, other: object) -> bool:
+            raise RuntimeError("metaclass eq boom")
+
+        def __ne__(cls, other: object) -> bool:
+            raise RuntimeError("metaclass ne boom")
+
+    class Evil(metaclass=EvilMeta):
+        pass
+
+    assert has_cycle(Evil()) is False
+    assert has_cycle([Evil(), {"a": Evil()}]) is False
+
+    loop: list = []
+    loop.append(Evil())
+    loop.append(loop)
+    assert has_cycle(loop) is True
+
+    dd: defaultdict = defaultdict(list)
+    dd["self"] = dd
+    assert has_cycle(dd) is True
+
+    od: OrderedDict = OrderedDict()
+    od["self"] = od
+    assert has_cycle(od) is True
