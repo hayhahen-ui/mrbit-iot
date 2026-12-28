@@ -134,7 +134,12 @@ test('prerecorded Deepgram failure falls back to the existing Groq recognizer', 
       return Response.json({ text: 'bảng chia 3' });
     }
   });
-  const response = await post(Buffer.alloc(6400, 5));
+  const pcm = Buffer.alloc(6400);
+  for (let i = 0; i < pcm.length; i += 4) {
+    pcm.writeInt16LE(-1000, i);
+    pcm.writeInt16LE(1000, i + 2);
+  }
+  const response = await post(pcm);
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { intent: { topic: 'divide' } });
   assert.deepEqual(providers, ['api.deepgram.com', 'api.groq.com']);
