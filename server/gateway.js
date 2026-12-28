@@ -5,6 +5,8 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { createDeviceGateway, WS_PATH } = require('./audio');
+const { AUDIO, pcm16ToWav } = require('./speech');
+const voiceIntent = require('../web/voice-intent');
 const { LANGUAGE_CODES, LANGUAGES } = require('./languages');
 const { detectDevice } = require('./device');
 const { detectLanguage } = require('./langdetect');
@@ -101,6 +103,9 @@ const STATIC_WEB_FILES = new Map([
   ['/hoc-tap', ['learning.html', 'text/html; charset=utf-8']],
   ['/learning.css', ['learning.css', 'text/css']],
   ['/learning.js', ['learning.js', 'text/javascript']],
+  ['/voice-intent.js', ['voice-intent.js', 'text/javascript']],
+  ['/learning-voice.js', ['learning-voice.js', 'text/javascript']],
+  ['/learning-mic.js', ['learning-mic.js', 'text/javascript']],
   ['/firmware', ['firmware.html', 'text/html; charset=utf-8']],
   ['/guide', ['guide.html', 'text/html; charset=utf-8']],
   ['/device.css', ['device.css', 'text/css']],
@@ -2286,7 +2291,7 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(JSON.stringify(payload));
 }
 
-function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+function readBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
     let totalBytes = 0;
     const chunks = [];
@@ -2315,7 +2320,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
       if (aborted) return;
       totalBytes += chunk.length;
       if (totalBytes > maxBytes) {
-        const err = new Error('Payload quá lớn (tối đa 16KB)');
+        const err = new Error(`Payload quá lớn (tối đa ${maxBytes / 1024}KB)`);
         err.statusCode = 413;
         req.pause();
         fail(err);
@@ -2326,27 +2331,7 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 
     req.on('end', () => {
       if (aborted) return;
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (!raw) {
-        const err = new Error('Body JSON không được để trống');
-        err.statusCode = 400;
-        reject(err);
-        return;
-      }
-      try {
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          const err = new Error('JSON body phải là một object');
-          err.statusCode = 400;
-          reject(err);
-          return;
-        }
-        resolve(parsed);
-      } catch (_) {
-        const err = new Error('JSON không hợp lệ');
-        err.statusCode = 400;
-        reject(err);
-      }
+      resolve(Buffer.concat(chunks));
     });
 
     req.on('error', (err) => {
@@ -2355,6 +2340,21 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
       reject(err);
     });
   });
+}
+
+async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
+  const raw = (await readBody(req, maxBytes)).toString('utf8').trim();
+  if (!raw) throw Object.assign(new Error('Body JSON không được để trống'), { statusCode: 400 });
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw Object.assign(new Error('JSON không hợp lệ'), { statusCode: 400 });
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw Object.assign(new Error('JSON body phải là một object'), { statusCode: 400 });
+  }
+  return parsed;
 }
 
 async function readOptionalJsonBody(req, maxBytes) {
@@ -2387,6 +2387,49 @@ function conversationTarget(source, partnerLang) {
   if (!PARTNER_LANGUAGES.includes(partnerLang)) return null;
   if (source === 'vi') return partnerLang;
   return source === partnerLang ? 'vi' : null;
+}
+
+// One bounded turn using the existing speech providers, without device journal,
+// translation or chat. Only recognized slots and fixed teacher replies cross back.
+async function learningVoice(req, res, speech, rateHeaders) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  res.once('close', () => controller.abort());
+  let stream;
+  try {
+    if (req.headers['content-type'] === 'application/octet-stream') {
+      const limit = AUDIO.sample_rate * 2 * 12;
+      const pcm = await readBody(req, limit);
+      if (!pcm.length || pcm.length % 2) return sendJson(res, 400, { code: 'invalid_pcm' }, rateHeaders);
+      if (!speech.status.asrConfigured) return sendJson(res, 503, { code: 'asr_not_configured' }, rateHeaders);
+      signal.throwIfAborted();
+      stream = speech.startStream('vi', { maxReplayBytes: limit });
+      stream?.send(pcm);
+      const text = await speech.recognize(pcm, 'vi', signal, stream);
+      if (!text.trim()) return sendJson(res, 422, { code: 'no_speech' }, rateHeaders);
+      return sendJson(res, 200, { intent: voiceIntent.parse(text) }, rateHeaders);
+    }
+
+    if (validateJsonRequest(req)) return sendJson(res, 415, { code: 'unsupported_type' }, rateHeaders);
+    const { reply } = await readJsonBody(req);
+    if (typeof reply !== 'string' || !Object.hasOwn(voiceIntent.replies, reply)) {
+      return sendJson(res, 400, { code: 'unknown_reply' }, rateHeaders);
+    }
+    if (!speech.status.ttsConfigured) return sendJson(res, 503, { code: 'tts_not_configured' }, rateHeaders);
+    const pcm = await speech.synthesize(voiceIntent.replies[reply], 'vi', signal);
+    if (!pcm.length || pcm.length % 2) throw new Error('invalid_audio');
+    setSecurityHeaders(res);
+    res.writeHead(200, { ...rateHeaders, 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' });
+    res.end(pcm16ToWav(pcm));
+  } catch (err) {
+    if (res.destroyed || res.writableEnded) return;
+    if (err.statusCode === 413) {
+      return sendJson(res, 413, { code: 'payload_too_large' }, { ...rateHeaders, Connection: 'close' });
+    }
+    return sendJson(res, err.statusCode === 400 ? 400 : 502, { code: 'speech_failed' }, rateHeaders);
+  } finally {
+    stream?.cancel();
+  }
 }
 
 function createServer({
@@ -3461,7 +3504,7 @@ function createServer({
       );
     }
 
-    if (pathname === '/translate') {
+    if (pathname === '/translate' || pathname === '/api/learning/voice') {
       if (method !== 'POST') {
         return sendJson(
           res,
@@ -3517,6 +3560,10 @@ function createServer({
             { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
           );
         }
+      }
+
+      if (pathname === '/api/learning/voice') {
+        return learningVoice(req, res, devices.speech, rateHeaders);
       }
 
       const contentTypeError = validateJsonRequest(req);
