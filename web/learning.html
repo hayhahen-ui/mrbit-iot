@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'self'; media-src blob: data:">
   <title>Học tập · Toán lớp 3–12 · MRBIT IoT</title>
   <link rel="stylesheet" href="/device.css">
   <link rel="stylesheet" href="/learning.css">
@@ -15,7 +15,48 @@
     <h1>Học tập</h1>
     <a href="/">← Dịch giọng nói</a>
   </header>
-  <p class="warning"><strong>Bản xem trước cách ly</strong> · Chưa mở pilot cho trẻ em.</p>
+  <p class="warning"><strong>Bản xem trước cách ly</strong> · Chưa mở pilot cho trẻ em · Không lưu ghi âm.</p>
+
+  <section id="mrbit-tutor" class="mrbit-panel" aria-labelledby="mrbit-title">
+    <div class="mrbit-header">
+      <div>
+        <strong class="mrbit-badge">Thầy Mr.Bit giọng nói</strong>
+        <h2 id="mrbit-title">Hỏi đáp học tập bằng giọng nói</h2>
+      </div>
+      <button id="mrbit-reset" type="button">Đặt lại</button>
+    </div>
+
+    <div id="mrbit-context" class="mrbit-context" aria-live="polite">
+      <span>Môn: chưa rõ</span>
+      <span>Lớp: chưa rõ</span>
+      <span>Bài: chưa chọn</span>
+    </div>
+
+    <div class="mrbit-controls">
+      <button id="mrbit-ptt" class="mrbit-ptt" type="button" aria-pressed="false">Giữ để nói với thầy Mr.Bit</button>
+      <form id="mrbit-form" class="mrbit-form">
+        <label class="sr-only" for="mrbit-text">Hoặc nhập câu hỏi học tập</label>
+        <input id="mrbit-text" type="text" maxlength="500" autocomplete="off" placeholder="Hoặc gõ: Toán lớp 3, Bảng nhân 3, Bảng chia 3...">
+        <button id="mrbit-send" type="submit">Gửi</button>
+      </form>
+    </div>
+
+    <p id="mrbit-status" class="mrbit-status" role="status">Chỉ nghe khi con giữ nút nói. Âm thanh chỉ xử lý tạm để nhận giọng rồi xóa ngay.</p>
+    <p id="mrbit-transcript" class="mrbit-transcript" aria-live="polite"></p>
+
+    <div class="mrbit-output" aria-live="polite">
+      <p id="mrbit-reply" class="mrbit-reply">Chào con! Con giữ nút nói hoặc chọn gợi ý bên dưới để bắt đầu học cùng thầy Mr.Bit nhé.</p>
+      <div id="mrbit-sync-list" class="mrbit-sync-list" hidden></div>
+    </div>
+
+    <div id="mrbit-suggestions" class="mrbit-suggestions" role="group" aria-label="Gợi ý nhanh">
+      <button type="button" data-utterance="Toán lớp 3">Toán lớp 3</button>
+      <button type="button" data-utterance="Bảng nhân 3">Bảng nhân 3</button>
+      <button type="button" data-utterance="Bảng chia 3">Bảng chia 3</button>
+      <button type="button" data-utterance="Cả hai bảng">Cả hai bảng</button>
+    </div>
+    <p class="mrbit-privacy">Quyền riêng tư: không lưu audio gốc, không ghi vào tệp/cơ sở dữ liệu/log. Nội dung đang ở chế độ cô lập (unverified).</p>
+  </section>
 
   <h2>Lộ trình Toán lớp 3–12</h2>
   <ol class="grades">

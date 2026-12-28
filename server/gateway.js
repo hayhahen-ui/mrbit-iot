@@ -5,6 +5,13 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { createDeviceGateway, WS_PATH } = require('./audio');
+const { createSpeech } = require('./speech');
+const {
+  ISOLATION: LEARNING_ISOLATION,
+  PRIVACY_POLICY: LEARNING_PRIVACY_POLICY,
+  MAX_LEARNING_AUDIO_BYTES,
+  processLearningTurn
+} = require('./learning-tutor');
 const { LANGUAGE_CODES, LANGUAGES } = require('./languages');
 const { detectDevice } = require('./device');
 const { detectLanguage } = require('./langdetect');
@@ -2469,6 +2476,25 @@ function createServer({
   const provisionService = createProvisionService({ env, now });
   const modelRegistry = createModelRegistry({ env, fetchImpl, now });
   const freeModelLimiter = createFreeModelLimiter({ env, now });
+  const learningRateLimiter = createRateLimiter({
+    windowMs: rateWindowMs,
+    maxPerIp: Math.max(rateMaxPerIp, 30),
+    maxGlobal: Math.max(rateMaxGlobal, 120),
+    maxKeys: rateMaxKeys
+  });
+  const learningSpeech = createSpeech({
+    env,
+    fetchImpl,
+    asr,
+    tts,
+    deepgramSocket,
+    deepgramOptions,
+    edgeRender,
+    edgeOptions,
+    logger,
+    now
+  });
+  const learningMaxBodyBytes = Math.ceil((MAX_LEARNING_AUDIO_BYTES * 4) / 3) + 16384;
 
   const devices = createDeviceGateway({
     env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, newSessionId, now,
@@ -2511,15 +2537,124 @@ function createServer({
       const [file, type, cacheControl = 'no-store'] = STATIC_WEB_FILES.get(pathname);
       try {
         const data = await fs.promises.readFile(path.join(__dirname, '..', 'web', file));
+        const csp = pathname === '/hoc-tap'
+          ? "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; media-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+          : "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
         res.writeHead(200, {
           'Content-Type': type,
           'Cache-Control': cacheControl,
           'X-Content-Type-Options': 'nosniff',
-          'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
+          'Content-Security-Policy': csp
         });
         return res.end(file.endsWith('.b64') ? Buffer.from(data.toString('ascii'), 'base64') : data);
       } catch {
         return sendJson(res, 404, { code: 'file_unavailable' });
+      }
+    }
+
+    if (pathname === '/api/learning/status') {
+      if (method !== 'GET') {
+        return sendJson(res, 405, { error: 'Phương thức không được hỗ trợ, hãy dùng GET' }, { Allow: 'GET' });
+      }
+      return sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          service: 'mrbit-learning-tutor',
+          asrConfigured: learningSpeech.status.asrConfigured,
+          ttsConfigured: learningSpeech.status.ttsConfigured,
+          audioRetained: false,
+          privacyPolicy: LEARNING_PRIVACY_POLICY,
+          isolation: { ...LEARNING_ISOLATION }
+        },
+        { 'Cache-Control': 'no-store', Pragma: 'no-cache', 'X-MRBIT-Audio-Retained': 'false' }
+      );
+    }
+
+    if (pathname === '/api/learning/turn') {
+      if (method !== 'POST') {
+        return sendJson(res, 405, { error: 'Phương thức không được hỗ trợ, hãy dùng POST' }, { Allow: 'POST' });
+      }
+      const noStoreHeaders = {
+        'Cache-Control': 'no-store, max-age=0',
+        Pragma: 'no-cache',
+        'X-MRBIT-Audio-Retained': 'false'
+      };
+      const rate = learningRateLimiter.take(getClientKey(req, trustProxyHops));
+      const rateHeaders = { ...buildRateHeaders(rate, rateWindowMs), ...noStoreHeaders };
+      if (!rate.allowed) {
+        return sendJson(
+          res,
+          429,
+          { error: 'Con nói chậm lại một chút rồi thử lại nhé.', code: 'rate_limited', audioRetained: false },
+          { ...rateHeaders, 'Retry-After': String(rate.retryAfterSeconds) }
+        );
+      }
+      const origin = req.headers.origin;
+      if (origin) {
+        let sameOrigin = false;
+        try {
+          sameOrigin = new URL(origin).host === req.headers.host;
+        } catch {
+          sameOrigin = false;
+        }
+        if (!sameOrigin) {
+          return sendJson(res, 403, { error: 'Nguồn yêu cầu không hợp lệ.', code: 'origin_mismatch', audioRetained: false }, rateHeaders);
+        }
+      }
+      const contentTypeError = validateJsonRequest(req);
+      if (contentTypeError) {
+        return sendJson(res, 415, { error: contentTypeError.message, audioRetained: false }, { ...rateHeaders, Connection: 'close' });
+      }
+      let body;
+      try {
+        body = await readJsonBody(req, learningMaxBodyBytes);
+      } catch (err) {
+        const code = err && err.statusCode === 413 ? 413 : 400;
+        const extra = code === 413 ? { ...rateHeaders, Connection: 'close' } : rateHeaders;
+        if (res.destroyed || res.writableEnded) return;
+        return sendJson(res, code, { error: err.message || 'Dữ liệu không hợp lệ', audioRetained: false }, extra);
+      }
+      const controller = new AbortController();
+      const onClose = () => {
+        if (!res.writableEnded) controller.abort();
+      };
+      req.once('close', onClose);
+      try {
+        const result = await processLearningTurn({
+          transcript: body.transcript,
+          audioBase64: body.audioBase64,
+          context: body.context,
+          wantTts: body.wantTts !== false,
+          speech: learningSpeech,
+          signal: controller.signal
+        });
+        return sendJson(res, 200, result, rateHeaders);
+      } catch (err) {
+        const statusCode = err && Number.isInteger(err.statusCode) ? err.statusCode : 502;
+        const code = err && err.message === 'asr_not_configured'
+          ? 'asr_not_configured'
+          : err && err.message === 'audio_too_large_or_invalid'
+            ? 'audio_invalid'
+            : 'learning_turn_failed';
+        return sendJson(
+          res,
+          statusCode,
+          {
+            error: statusCode === 503
+              ? 'Chưa cấu hình ASR trên máy chủ. Con có thể dùng micro trình duyệt hoặc nhập chữ nhé.'
+              : 'Chưa xử lý được lượt nói này. Con giữ nút PTT và thử lại nhé!',
+            code,
+            audioRetained: false,
+            privacyPolicy: LEARNING_PRIVACY_POLICY
+          },
+          rateHeaders
+        );
+      } finally {
+        req.removeListener('close', onClose);
+        // Drop references to ephemeral audio payload immediately.
+        if (body && typeof body === 'object') body.audioBase64 = null;
       }
     }
 
@@ -3632,6 +3767,9 @@ function createServer({
     return sendJson(res, 404, { error: 'Không tìm thấy đường dẫn' });
   });
   devices.attach(server);
+  server.on('close', () => {
+    Promise.resolve(learningSpeech.close?.()).catch(() => {});
+  });
   return server;
 }
 

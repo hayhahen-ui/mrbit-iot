@@ -25,7 +25,9 @@ test('home navigation links to the isolated math preview and its assets', async 
   const page = await get('/hoc-tap', 'text/html');
   assert.match(page, /Bản xem trước cách ly/);
   assert.match(page, /Chưa mở pilot cho trẻ em/);
-  assert.match(page, /connect-src 'none'/);
+  assert.match(page, /connect-src 'self'; media-src blob: data:/);
+  assert.match(page, /id="mrbit-ptt"/);
+  assert.match(page, /Không lưu ghi âm/);
   assert.match(page, /Lớp 3 <small>Bài 5/);
   for (let grade = 4; grade <= 12; grade++) {
     assert.ok(page.includes(`Lớp ${grade} <small>Sắp có</small>`));
