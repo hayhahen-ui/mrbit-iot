@@ -77,14 +77,59 @@ const voiceIntent = (() => {
       .replace(/[.,!?;:…\s]+/g, ' ').trim();
   }
 
+  // Strip polite salutations/particles repeatedly at boundaries and multi-word
+  // vocatives around punctuation, without altering standalone content words.
+  const leadingPolite = [
+    'da thua thay oi', 'da em chao thay', 'da con chao thay', 'da chao thay',
+    'em chao thay', 'con chao thay', 'thua thay oi', 'da thua thay',
+    'da thay oi', 'chao thay', 'thua thay', 'thay oi', 'cam on thay',
+    'da', 'a', 'oi', 'nhe', 'nha', 'chao'
+  ];
+  const trailingPolite = [
+    'da thua thay oi', 'da em chao thay', 'da con chao thay', 'da chao thay',
+    'em chao thay', 'con chao thay', 'thua thay oi', 'da thua thay',
+    'da thay oi', 'cam on thay', 'chao thay', 'thua thay', 'thay oi',
+    'nhe thay', 'di thay', 'nha thay', 'voi thay',
+    'voi a', 'nhe a', 'di a', 'nha a', 'thay a',
+    'da', 'a', 'oi', 'nhe', 'nha', 'voi', 'di'
+  ];
+  const innerPolitePattern = /(?:^| )(?:da thua thay oi|da em chao thay|da con chao thay|da chao thay|em chao thay|con chao thay|thua thay oi|da thua thay|da thay oi|cam on thay|chao thay|thua thay|thay oi)(?: a)?(?= |$)/g;
+  const requestLeadPattern = /^(?:thay oi |thay )?(?:hay )?(?:cho (?:em|con|minh|toi) (?:xem |xin |hoc )?)?(?:em |con |minh |toi )?(?:muon |xin )?(?:hoc |on |xem |nghe |giang |day )?(?:cho (?:em|con|minh|toi) |(?:em|con|minh|toi) )?/;
+
+  function stripPoliteness(rawWords) {
+    let s = rawWords.replace(innerPolitePattern, ' ').replace(/\s+/g, ' ').trim();
+    let changed = true;
+    while (changed && s) {
+      changed = false;
+      for (const phrase of leadingPolite) {
+        if (s === phrase) return '';
+        if (s.startsWith(phrase + ' ')) {
+          s = s.slice(phrase.length + 1).trim();
+          changed = true;
+          break;
+        }
+      }
+      if (changed) continue;
+      for (const phrase of trailingPolite) {
+        if (s === phrase) return '';
+        if (s.endsWith(' ' + phrase)) {
+          s = s.slice(0, -(phrase.length + 1)).trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+    return s;
+  }
+
   function parseRoadmap(words) {
     // Allow natural Vietnamese ordering such as:
     // "hãy cho em lộ trình học toán lớp 3", "lộ trình toán 3",
     // "em muốn học toán lớp ba theo lộ trình", "cho em kế hoạch học Toán lớp 3".
     let cleaned = words
-      .replace(/^(?:thay oi |thay )?(?:hay )?(?:cho (?:em|con|minh|toi) (?:xem |xin )?)?(?:em |con |minh |toi )?(?:muon )?(?:xin |xem |hoc )?(?:cho em |em )?/, '')
+      .replace(requestLeadPattern, '')
       .replace(/\b(?:theo )?(?:lo trinh|ke hoach)(?: hoc(?: tap)?)?\b/g, ' ')
-      .replace(/\b(?:hoc|xem|xin|giup|voi|cho|em|con|minh|toi|cua|de|nhe|di|a|thay|oi|theo)\b/g, ' ')
+      .replace(/\b(?:hoc|xem|xin|giup|voi|cho|em|con|minh|toi|cua|de|nhe|nha|di|a|da|thua|chao|thay|oi|theo|hay)\b/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const slots = { topic: 'roadmap' };
@@ -120,11 +165,13 @@ const voiceIntent = (() => {
     if (typeof text !== 'string' || text.length > 200) return null;
     const rawWords = normalize(text);
     if (!rawWords) return null;
-    const words = rawWords
-      .replace(/^(?:thay oi |thay )?(?:em |con |minh )?(?:muon |xin )?(?:hoc |on |xem |nghe |giang |day )?(?:cho em |em )?/, '')
-      .replace(/ (?:di thay|nhe thay|thay oi|voi a|a|nhe|voi|di)$/, '');
+    const politeWords = stripPoliteness(rawWords);
+    if (!politeWords) return null;
+    if (sadPattern.test(politeWords)) return { support: 'sad' };
+    if (roadmapCuePattern.test(politeWords)) return parseRoadmap(politeWords);
+    const words = stripPoliteness(politeWords.replace(requestLeadPattern, ''));
+    if (!words) return null;
     if (sadPattern.test(words)) return { support: 'sad' };
-    if (roadmapCuePattern.test(rawWords)) return parseRoadmap(rawWords);
     const slots = {};
     let rest = words;
     while (rest) {

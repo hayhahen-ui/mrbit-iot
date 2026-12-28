@@ -10,6 +10,7 @@
   const respond = voiceIntent.createSession();
   const targetSampleRate = 16000;
   const maxSeconds = 12;
+  const speechFinalWaitMs = 1500;
   const minDurationMs = 250;
   const minRms = 64;
   const minPeak = 128;
@@ -96,6 +97,34 @@
     return { ok: true, durationMs: Math.round((pcm.length * 1000) / sampleRate), rms: Math.round(acRms), peak };
   }
 
+  function describeSpeechError(errOrCode) {
+    const code = typeof errOrCode === 'string'
+      ? errOrCode
+      : (errOrCode && errOrCode.error ? String(errOrCode.error) : '');
+    if (code === 'not-allowed' || code === 'permission-denied') {
+      return 'Trình duyệt chưa được phép dùng micro (not-allowed). Em mở quyền micro cho trang này rồi thử lại, hoặc nhập bằng chữ nhé.';
+    }
+    if (code === 'service-not-allowed') {
+      return 'Dịch vụ nhận dạng giọng nói đang bị trình duyệt chặn (service-not-allowed). Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+    }
+    if (code === 'audio-capture') {
+      return 'Chưa thu được âm thanh từ micro (audio-capture). Em kiểm tra micro đang cắm, không bị ứng dụng khác dùng, hoặc nhập bằng chữ nhé.';
+    }
+    if (code === 'network') {
+      return 'Lỗi mạng khi nhận dạng giọng nói (network). Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+    }
+    if (code === 'no-speech') {
+      return 'Thầy chưa nghe thấy lời nói nào (no-speech). Em bấm mic nói gần hơn hoặc nhập bằng chữ nhé.';
+    }
+    if (code === 'aborted') {
+      return 'Lượt nghe đã dừng giữa chừng (aborted). Em bấm lại để thử hoặc nhập bằng chữ nhé.';
+    }
+    if (code === 'language-not-supported') {
+      return 'Trình duyệt chưa hỗ trợ nhận dạng tiếng Việt (language-not-supported). Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+    }
+    return 'Nhận dạng giọng nói gặp lỗi không xác định. Thầy sẽ chuyển sang thu âm trực tiếp hoặc em nhập bằng chữ nhé.';
+  }
+
   function describeMicError(err) {
     const name = err && err.name ? String(err.name) : '';
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
@@ -124,6 +153,9 @@
     }
     if (err && err.message === 'audio_closed') {
       return 'Âm thanh trình duyệt đã bị đóng. Em bấm lại nút mic hoặc nhập bằng chữ nhé.';
+    }
+    if (err && err.message === 'audio_not_running') {
+      return 'Âm thanh trình duyệt đang bị tạm dừng nên chưa thu được. Em bấm lại nút mic hoặc nhập bằng chữ nhé.';
     }
     if (err && err.message === 'no_capture_backend') {
       return 'Trình duyệt chưa hỗ trợ thu âm trực tiếp. Em hãy nhập câu hỏi bằng chữ nhé.';
@@ -225,14 +257,42 @@
     mic.textContent = 'Bật mic';
   }
 
+  function cleanupWebSpeech(turn, abortRec = false) {
+    if (turn.stopTimer) {
+      clearTimeout(turn.stopTimer);
+      turn.stopTimer = null;
+    }
+    if (turn.maxTimer) {
+      clearTimeout(turn.maxTimer);
+      turn.maxTimer = null;
+    }
+    if (turn.rec) {
+      const rec = turn.rec;
+      turn.rec = null;
+      try { rec.onresult = null; } catch { /* ignore */ }
+      try { rec.onerror = null; } catch { /* ignore */ }
+      try { rec.onend = null; } catch { /* ignore */ }
+      try {
+        if (abortRec && typeof rec.abort === 'function') rec.abort();
+        else if (typeof rec.stop === 'function') rec.stop();
+      } catch {
+        // ignore stop/abort errors on detached recognizer
+      }
+    }
+  }
+
   function cancel(message = idle, updateReply = false) {
     const turn = current;
     current = null;
     if (turn) {
+      turn.cancelled = true;
+      turn.settled = true;
       turn.controller.abort();
+      cleanupWebSpeech(turn, true);
       stopMic(turn, true);
       if (turn.audio) {
-        try { turn.audio.close?.(); } catch { /* ignore */ }
+        try { turn.audio.close?.()?.catch?.(() => {}); } catch { /* ignore */ }
+        turn.audio = null;
       }
       try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     }
@@ -241,15 +301,17 @@
   }
 
   function createAudioContext() {
-    if (typeof AudioContext !== 'function') return null;
+    const Ctor = typeof AudioContext === 'function'
+      ? AudioContext
+      : (typeof window !== 'undefined' && typeof window.webkitAudioContext === 'function'
+        ? window.webkitAudioContext
+        : null);
+    if (!Ctor) return null;
     try {
-      return new AudioContext({ sampleRate: targetSampleRate });
+      // Never force sampleRate: use the device's native rate and resample to 16 kHz PCM16.
+      return new Ctor();
     } catch {
-      try {
-        return new AudioContext();
-      } catch {
-        return null;
-      }
+      return null;
     }
   }
 
@@ -265,12 +327,17 @@
 
   function begin() {
     cancel();
-    const turn = { controller: new AbortController() };
+    const turn = { controller: new AbortController(), settled: false, stopping: false };
     current = turn;
-    // Unlock AudioContext inside the user gesture before awaiting network/mic.
+    // Create and unlock AudioContext inside the user gesture; callers await resumePromise.
     turn.audio = createAudioContext();
     if (turn.audio && (turn.audio.state === 'suspended' || turn.audio.state === 'interrupted') && typeof turn.audio.resume === 'function') {
-      turn.audio.resume().catch(() => {});
+      turn.resumePromise = ensureAudioRunning(turn.audio).catch(err => {
+        turn.resumeError = err;
+        return false;
+      });
+    } else {
+      turn.resumePromise = null;
     }
     return turn;
   }
@@ -499,13 +566,202 @@
     throw new Error('no_capture_backend');
   }
 
-  async function listen() {
-    const turn = begin();
+  function getSpeechRecognitionCtor() {
+    if (typeof SpeechRecognition === 'function') return SpeechRecognition;
+    if (typeof window !== 'undefined') {
+      if (typeof window.SpeechRecognition === 'function') return window.SpeechRecognition;
+      if (typeof window.webkitSpeechRecognition === 'function') return window.webkitSpeechRecognition;
+    }
+    return null;
+  }
+
+  function combineTranscript(turn) {
+    return [turn.finalText, turn.interimText]
+      .map(part => (typeof part === 'string' ? part.trim() : ''))
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+  }
+
+  function settleWebSpeech(turn, transcript) {
+    if (current !== turn || turn.settled) return;
+    turn.settled = true;
+    turn.stopping = true;
+    cleanupWebSpeech(turn, false);
+    mic.setAttribute('aria-pressed', 'false');
+    mic.textContent = 'Bật mic';
+    status.textContent = 'Đang xử lý…';
+    const clean = typeof transcript === 'string' ? transcript.trim() : '';
+    if (!clean) {
+      return cancel(describeSpeechError('no-speech'), true);
+    }
+    return answer(turn, voiceIntent.parse(clean));
+  }
+
+  function fallbackToPcm(turn, code, message) {
+    if (current !== turn || turn.settled) return;
+    turn.settled = true;
+    cleanupWebSpeech(turn, true);
+    const notice = message || describeSpeechError(code);
+    ensureReplyText(notice);
+    status.textContent = notice;
+
+    const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      return cancel(`${notice} ${describeMicError(new Error('insecure_context'))}`, true);
+    }
+    if (!media || typeof media.getUserMedia !== 'function') {
+      return cancel(`${notice} ${describeMicError(new Error('no_media_devices'))}`, true);
+    }
+    const savedAudio = turn.audio || createAudioContext();
+    turn.audio = null;
+    if (!savedAudio) {
+      return cancel(`${notice} ${describeMicError(new Error('no_capture_backend'))}`, true);
+    }
+
+    const nextTurn = {
+      controller: new AbortController(),
+      settled: false,
+      stopping: false,
+      fallbackNotice: notice,
+      audio: savedAudio,
+      resumePromise: turn.resumePromise || null,
+      resumeError: turn.resumeError || null
+    };
+    current = nextTurn;
+    return startPcmCapture(nextTurn, { notice });
+  }
+
+  function requestStopWebSpeech(turn) {
+    if (current !== turn || turn.settled || turn.stopping) return;
+    if (turn.finalText && !turn.interimText) {
+      return settleWebSpeech(turn, turn.finalText);
+    }
+    turn.stopping = true;
+    clearTimeout(turn.maxTimer);
+    turn.maxTimer = null;
+    mic.setAttribute('aria-pressed', 'false');
+    mic.textContent = 'Đang xử lý…';
+    status.textContent = 'Đang xử lý…';
+    try {
+      turn.rec?.stop?.();
+    } catch {
+      // Wait for onend or stopTimer if stop() throws.
+    }
+    turn.stopTimer = setTimeout(() => {
+      if (current !== turn || turn.settled) return;
+      const text = combineTranscript(turn);
+      if (text) return settleWebSpeech(turn, text);
+      return fallbackToPcm(turn, turn.lastSpeechError || 'no-speech', describeSpeechError(turn.lastSpeechError || 'no-speech'));
+    }, speechFinalWaitMs);
+  }
+
+  function startWebSpeechTurn(turn, SpeechRecognitionCtor) {
+    turn.mode = 'webspeech';
+    turn.opening = false;
+    turn.finalText = '';
+    turn.interimText = '';
+    turn.lastSpeechError = null;
+    turn.stopTimer = null;
+    turn.maxTimer = null;
+
+    let rec;
+    try {
+      rec = new SpeechRecognitionCtor();
+      rec.lang = 'vi-VN';
+      rec.interimResults = true;
+      rec.continuous = true;
+      rec.maxAlternatives = 1;
+    } catch (err) {
+      return fallbackToPcm(turn, 'unknown', describeSpeechError(err));
+    }
+
+    turn.rec = rec;
+    rec.onresult = (event) => {
+      if (current !== turn || turn.settled) return;
+      const results = event && event.results ? event.results : [];
+      const finals = [];
+      const interims = [];
+      for (let i = 0; i < results.length; i++) {
+        const res = results[i];
+        const text = res && res[0] && typeof res[0].transcript === 'string' ? res[0].transcript.trim() : '';
+        if (!text) continue;
+        if (res.isFinal) finals.push(text);
+        else interims.push(text);
+      }
+      turn.finalText = finals.join(' ').trim();
+      turn.interimText = interims.join(' ').trim();
+      if (turn.stopping && turn.finalText) {
+        return settleWebSpeech(turn, combineTranscript(turn));
+      }
+      status.textContent = turn.stopping ? 'Đang xử lý…' : 'Đang nghe… Thả hoặc bấm để dừng.';
+    };
+
+    rec.onerror = (event) => {
+      if (current !== turn || turn.settled) return;
+      const code = event && event.error ? String(event.error) : 'unknown';
+      turn.lastSpeechError = code;
+      const finalCombined = combineTranscript(turn);
+      if (turn.finalText && finalCombined) {
+        return settleWebSpeech(turn, finalCombined);
+      }
+      if (code === 'not-allowed' || code === 'permission-denied') {
+        return cancel(describeSpeechError(code), true);
+      }
+      if (code === 'aborted' && turn.cancelled) {
+        return cancel(idle, false);
+      }
+      return fallbackToPcm(turn, code, describeSpeechError(code));
+    };
+
+    rec.onend = () => {
+      if (current !== turn || turn.settled) return;
+      clearTimeout(turn.stopTimer);
+      turn.stopTimer = null;
+      clearTimeout(turn.maxTimer);
+      turn.maxTimer = null;
+      const combined = combineTranscript(turn);
+      if (turn.finalText && combined) {
+        return settleWebSpeech(turn, combined);
+      }
+      if (turn.interimText && !turn.lastSpeechError) {
+        return settleWebSpeech(turn, turn.interimText);
+      }
+      const code = turn.lastSpeechError || 'no-speech';
+      if (code === 'not-allowed' || code === 'permission-denied') {
+        return cancel(describeSpeechError(code), true);
+      }
+      return fallbackToPcm(turn, code, describeSpeechError(code));
+    };
+
+    mic.setAttribute('aria-pressed', 'true');
+    mic.textContent = 'Dừng mic';
+    status.textContent = 'Đang nghe… Bấm hoặc thả để dừng.';
+    turn.maxTimer = setTimeout(() => requestStopWebSpeech(turn), maxSeconds * 1000);
+
+    try {
+      rec.start();
+    } catch (err) {
+      return fallbackToPcm(turn, 'unknown', describeSpeechError(err));
+    }
+  }
+
+  async function startPcmCapture(turn, options = {}) {
+    const notice = options.notice || '';
+    turn.mode = 'pcm';
     turn.opening = true;
     mic.textContent = 'Hủy';
-    status.textContent = 'Đang mở mic…';
+    status.textContent = notice ? `${notice} Đang mở mic dự phòng…` : 'Đang mở mic…';
     try {
       if (!turn.audio) throw new Error('no_capture_backend');
+      if (turn.resumePromise) {
+        await turn.resumePromise;
+        turn.resumePromise = null;
+        if (current !== turn) return;
+        if (turn.resumeError && turn.audio.state !== 'running') {
+          throw turn.resumeError;
+        }
+      }
       const stream = await requestMicStream();
       if (current !== turn) {
         stream.getTracks().forEach(track => { try { track.stop(); } catch { /* ignore */ } });
@@ -514,8 +770,9 @@
       turn.stream = stream;
       const track = stream.getAudioTracks()[0];
       const trackSettings = track && typeof track.getSettings === 'function' ? track.getSettings() : {};
-      await ensureAudioRunning(turn.audio);
+      const running = await ensureAudioRunning(turn.audio);
       if (current !== turn) return;
+      if (!running) throw new Error('audio_not_running');
 
       const inputRate = Number(turn.audio.sampleRate) || Number(trackSettings.sampleRate) || targetSampleRate;
       turn.inputSampleRate = inputRate;
@@ -542,16 +799,58 @@
       turn.opening = false;
       mic.setAttribute('aria-pressed', 'true');
       mic.textContent = 'Dừng mic';
-      status.textContent = `Đang nghe (${inputRate} Hz → 16 kHz)… Bấm để dừng.`;
+      status.textContent = notice
+        ? `${notice} · Đang nghe dự phòng (${inputRate} Hz → 16 kHz)…`
+        : `Đang nghe (${inputRate} Hz → 16 kHz)… Bấm để dừng.`;
     } catch (err) {
-      if (current === turn) cancel(describeMicError(err), true);
+      if (current === turn) {
+        const micMsg = describeMicError(err);
+        cancel(notice ? `${notice} ${micMsg}` : micMsg, true);
+      }
     }
   }
 
+  function stopActiveTurn(turn) {
+    if (!turn || current !== turn || turn.settled) return;
+    if (turn.mode === 'webspeech') return requestStopWebSpeech(turn);
+    if (turn.pcm) return finish(turn);
+  }
+
+  function listen() {
+    const turn = begin();
+    const SpeechRecognitionCtor = getSpeechRecognitionCtor();
+    if (SpeechRecognitionCtor) {
+      return startWebSpeechTurn(turn, SpeechRecognitionCtor);
+    }
+    return startPcmCapture(turn);
+  }
+
   mic.addEventListener('click', () => {
+    if (current?.stopping && !current?.settled) return;
     if (current?.opening) return cancel();
+    if (current?.mode === 'webspeech' && !current?.settled) return requestStopWebSpeech(current);
     if (current?.pcm) return finish(current);
     return listen();
+  });
+
+  mic.addEventListener('pointerup', () => {
+    if (current && !current.opening && !current.stopping) {
+      stopActiveTurn(current);
+    }
+  });
+  mic.addEventListener('pointercancel', () => {
+    if (current && !current.opening && !current.stopping) {
+      stopActiveTurn(current);
+    } else if (current?.opening) {
+      cancel('Đã hủy lượt thu âm. Em bấm lại mic hoặc nhập bằng chữ nhé.', true);
+    }
+  });
+  mic.addEventListener('touchcancel', () => {
+    if (current && !current.opening && !current.stopping) {
+      stopActiveTurn(current);
+    } else if (current?.opening) {
+      cancel('Đã hủy lượt thu âm. Em bấm lại mic hoặc nhập bằng chữ nhé.', true);
+    }
   });
 
   document.getElementById('ask').addEventListener('submit', event => {
@@ -574,8 +873,10 @@
   if (typeof window !== 'undefined') {
     window.mrbitLearningAudio = Object.freeze({
       targetSampleRate,
+      speechFinalWaitMs,
       resamplePcm16,
       assessPcm,
+      describeSpeechError,
       describeMicError,
       describeHttpError
     });

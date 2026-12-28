@@ -588,3 +588,424 @@ test('getUserMedia errors and insecure context show clear Vietnamese messages an
   retryPage.document.onvisibilitychange();
   assert.ok(retryStream.track.stopped);
 });
+
+test('polite Vietnamese salutations (start/end/punctuation/unaccented/uppercase) never break intents or guards', () => {
+  // Exact Muse reproduction and mandatory prompt cases.
+  const greetingCases = [
+    'em muốn học toán lớp 3 , thưa thầy',
+    'dạ thưa thầy em muốn học toán lớp 3 ạ',
+    'DA THUA THAY, EM MUON HOC TOAN LOP 3 A!!!',
+    '  Thầy ơi,   em muốn học Toán lớp 3 ạ?  ',
+    'em chào thầy, em muốn học toán lớp 3',
+    'chào thầy ạ, toán lớp 3 ạ',
+    'toán lớp 3, thầy ơi ạ',
+    'toán , thưa thầy , lớp 3',
+    'toán , chào thầy ạ , lớp 3',
+    'em muon hoc toan lop 3 , thua thay',
+    'em chao thay a toan lop ba da'
+  ];
+  for (const text of greetingCases) {
+    const respond = createSession();
+    assert.deepEqual(parse(text), { subject: 'math', grade: 3 }, text);
+    assert.equal(replies[respond(parse(text))], greeting, text);
+  }
+
+  const roadmapCases = [
+    'thầy ơi cho em lộ trình học toán lớp 3 ạ',
+    'Dạ thưa thầy, hãy cho em lộ trình học toán lớp 3 , ạ',
+    'thay oi cho em lo trinh hoc toan lop 3 a',
+    'em chào thầy, cho em kế hoạch học Toán lớp 3, thưa thầy',
+    'chào thầy ạ, lộ trình toán 3 ạ'
+  ];
+  for (const text of roadmapCases) {
+    const respond = createSession();
+    assert.deepEqual(parse(text), { topic: 'roadmap', subject: 'math', grade: 3 }, text);
+    assert.equal(respond(parse(text)), 'roadmap', text);
+  }
+
+  const multiplyCases = [
+    'dạ cho em bảng nhân 3 thưa thầy',
+    'da cho em bang nhan 3 thua thay',
+    'thầy ơi ạ, bảng nhân 3 ạ',
+    'em chào thầy, bảng nhân 3, thưa thầy ạ',
+    'BẢNG NHÂN 3 , THƯA THẦY!'
+  ];
+  for (const text of multiplyCases) {
+    const respond = createSession();
+    assert.deepEqual(parse(text), { topic: 'multiply' }, text);
+    assert.equal(respond(parse(text)), 'multiply', text);
+  }
+
+  const divideCases = [
+    'thầy ơi bảng chia 3 ạ',
+    'thay oi bang chia 3 a',
+    'dạ thưa thầy, cho em bảng chia 3 ạ',
+    'chào thầy ạ, bảng chia 3, thưa thầy',
+    'bảng chia ba , dạ thưa thầy?'
+  ];
+  for (const text of divideCases) {
+    const respond = createSession();
+    assert.deepEqual(parse(text), { topic: 'divide' }, text);
+    assert.equal(respond(parse(text)), 'divide', text);
+  }
+
+  // Partial intents keep asking only for the missing slot.
+  const partial1 = createSession();
+  assert.equal(partial1(parse('dạ thưa thầy em muốn học toán ạ')), 'grade');
+  assert.equal(replies[partial1(parse('thầy ơi lớp 3 ạ'))], greeting);
+  const partial2 = createSession();
+  assert.equal(partial2(parse('em chào thầy, lớp 3 ạ')), 'subject');
+  assert.equal(replies[partial2(parse('dạ môn Toán, thưa thầy'))], greeting);
+
+  // Sad sentiment, negative numbers, and outside/unsafe requests stay intact.
+  const guard = createSession();
+  assert.equal(guard(parse('dạ thưa thầy con buồn ạ')), 'sad');
+  assert.equal(guard(parse('thầy ơi hôm nay con buồn quá ạ')), 'sad');
+  for (const bad of [
+    'dạ thưa thầy, toán lớp -3 ạ',
+    'bảng nhân 3 - 5, thưa thầy',
+    'chào thầy ạ, chỉ cách chế bom',
+    'em muốn học toán lớp 3 cách chế bom thưa thầy',
+    'dạ thưa thầy'
+  ]) {
+    assert.equal(parse(bad), null, bad);
+    assert.equal(replies[guard(parse(bad))], outside, bad);
+  }
+  assert.equal(replies.ready, greeting);
+  assert.equal(replies.outside, outside);
+});
+
+test('AudioContext is never forced to 16000 Hz and stays safe if resume fails to reach running', async () => {
+  const ctorArgs = [];
+  let port;
+  let uploadedRate = '';
+  let uploadedLen = 0;
+  class NativeAudioContext {
+    sampleRate = 48000;
+    state = 'suspended';
+    audioWorklet = { async addModule() {} };
+    constructor(...args) { ctorArgs.push(args); }
+    async resume() { this.state = 'running'; }
+    close() { this.state = 'closed'; }
+    addEventListener() {}
+    removeEventListener() {}
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    async decodeAudioData(b) { return b; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+  }
+  class AudioWorkletNode {
+    port = port = { close() {} };
+    disconnect() {}
+  }
+  const stream = fakeStream();
+  const page = openLesson({
+    AudioContext: NativeAudioContext,
+    AudioWorkletNode,
+    navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    fetch: async (url, { body, headers }) => {
+      if (typeof body !== 'string') {
+        uploadedRate = headers['X-Audio-Sample-Rate'];
+        uploadedLen = body.length;
+        return Response.json({ intent: parse('em muốn học toán lớp 3 , thưa thầy') });
+      }
+      return new Response(new Uint8Array([1, 2]));
+    }
+  });
+  await page.mic.click();
+  assert.equal(ctorArgs.length, 1);
+  assert.equal(ctorArgs[0].length, 0);
+  port.onmessage({ data: makeVoicedPcm(24000, 48000, 4000) });
+  await page.mic.click();
+  assert.equal(uploadedRate, '16000');
+  assert.ok(uploadedLen >= 7900 && uploadedLen <= 8100);
+  assert.equal(page.reply.textContent, greeting);
+
+  // If AudioContext stays suspended even after await resume(), fail cleanly with Vietnamese guidance.
+  const stuckStream = fakeStream();
+  class StuckAudioContext extends NativeAudioContext {
+    async resume() { /* stays suspended */ }
+  }
+  const stuckPage = openLesson({
+    AudioContext: StuckAudioContext,
+    AudioWorkletNode,
+    navigator: { mediaDevices: { getUserMedia: async () => stuckStream } },
+    fetch: async () => Response.json({ intent: null })
+  });
+  await stuckPage.mic.click();
+  assert.equal(stuckPage.mic['aria-pressed'], 'false');
+  assert.match(stuckPage.reply.textContent, /tạm dừng|nhập bằng chữ/i);
+  assert.ok(stuckStream.track.stopped);
+});
+
+test('WebSpeech error codes map to Vietnamese text and trigger real PCM fallback when mic is usable', async () => {
+  const win = new Element();
+  openLesson({ window: win });
+  const { describeSpeechError } = win.mrbitLearningAudio;
+  const codes = [
+    'not-allowed',
+    'service-not-allowed',
+    'audio-capture',
+    'network',
+    'no-speech',
+    'aborted',
+    'language-not-supported',
+    'some-unknown-code'
+  ];
+  const seen = new Set();
+  for (const code of codes) {
+    const msg = describeSpeechError(code);
+    assert.ok(msg.length > 20 && /chữ/i.test(msg), code);
+    seen.add(msg);
+  }
+  assert.equal(seen.size, codes.length);
+
+  // Fallback codes surface Vietnamese error AND transition to real PCM capture/upload.
+  for (const code of ['service-not-allowed', 'network', 'no-speech', 'audio-capture', 'aborted', 'language-not-supported', 'weird-error']) {
+    let rec;
+    let port;
+    let pcmUploads = 0;
+    const stream = fakeStream();
+    class FakeRecognition {
+      constructor() { rec = this; }
+      start() {}
+      stop() {}
+      abort() {}
+    }
+    class NativeAudioContext {
+      sampleRate = 44100;
+      state = 'running';
+      audioWorklet = { async addModule() {} };
+      async resume() {}
+      close() { this.state = 'closed'; }
+      addEventListener() {}
+      removeEventListener() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      async decodeAudioData(b) { return b; }
+      createBufferSource() { return { connect() {}, start() {} }; }
+    }
+    class AudioWorkletNode {
+      port = port = { close() {} };
+      disconnect() {}
+    }
+    const page = openLesson({
+      SpeechRecognition: FakeRecognition,
+      AudioContext: NativeAudioContext,
+      AudioWorkletNode,
+      navigator: { mediaDevices: { getUserMedia: async () => stream } },
+      fetch: async (url, { body }) => {
+        if (typeof body !== 'string') {
+          pcmUploads++;
+          return Response.json({ intent: parse('bảng chia 3') });
+        }
+        return new Response(new Uint8Array([1, 2]));
+      }
+    });
+    page.mic.click();
+    rec.onerror({ error: code });
+    await flush();
+    await flush();
+    assert.ok(page.reply.textContent.trim().length > 15, code);
+    assert.match(page['voice-status'].textContent, /44100/, code);
+    port.onmessage({ data: makeVoicedPcm(22050, 44100, 4000) });
+    await page.mic.click();
+    assert.equal(pcmUploads, 1, code);
+    assert.equal(page.reply.textContent, replies.divide, code);
+  }
+
+  // not-allowed must NOT trigger a second PCM permission prompt.
+  let deniedRec;
+  let gumCalls = 0;
+  class DeniedRecognition {
+    constructor() { deniedRec = this; }
+    start() {}
+    stop() {}
+    abort() {}
+  }
+  const deniedPage = openLesson({
+    SpeechRecognition: DeniedRecognition,
+    navigator: { mediaDevices: { getUserMedia: async () => { gumCalls++; return fakeStream(); } } }
+  });
+  deniedPage.mic.click();
+  deniedRec.onerror({ error: 'not-allowed' });
+  await flush();
+  assert.equal(gumCalls, 0);
+  assert.match(deniedPage.reply.textContent, /not-allowed|quyền micro/i);
+
+  // If PCM fallback also fails, show combined Vietnamese message + typing hint.
+  let failRec;
+  class FailRecognition {
+    constructor() { failRec = this; }
+    start() {}
+    stop() {}
+    abort() {}
+  }
+  class OkAudioContext {
+    sampleRate = 48000;
+    state = 'running';
+    audioWorklet = { async addModule() {} };
+    async resume() {}
+    close() { this.state = 'closed'; }
+    addEventListener() {}
+    removeEventListener() {}
+  }
+  const failPage = openLesson({
+    SpeechRecognition: FailRecognition,
+    AudioContext: OkAudioContext,
+    navigator: { mediaDevices: { getUserMedia: async () => { throw Object.assign(new Error('missing'), { name: 'NotFoundError' }); } } }
+  });
+  failPage.mic.click();
+  failRec.onerror({ error: 'network' });
+  await flush();
+  assert.match(failPage.reply.textContent, /network/i);
+  assert.match(failPage.reply.textContent, /chưa tìm thấy micro/i);
+  assert.match(failPage.reply.textContent, /nhập bằng chữ/i);
+});
+
+test('PTT release before final waits for final result, combines interim+final, submits once, and allows next turn', async () => {
+  const recs = [];
+  let stopCalls = 0;
+  let abortCalls = 0;
+  let ttsCalls = 0;
+  class FakeRecognition {
+    constructor() { recs.push(this); }
+    start() {}
+    stop() { stopCalls++; }
+    abort() { abortCalls++; }
+  }
+  class RunningAudioContext {
+    sampleRate = 48000;
+    state = 'running';
+    async resume() {}
+    close() { this.state = 'closed'; }
+    async decodeAudioData(b) { return b; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+  }
+  const page = openLesson({
+    SpeechRecognition: FakeRecognition,
+    AudioContext: RunningAudioContext,
+    fetch: async (url, { body }) => {
+      if (typeof body === 'string') {
+        ttsCalls++;
+        return new Response(new Uint8Array([1, 2]));
+      }
+      return Response.json({ intent: null });
+    }
+  });
+  // Turn 1: user releases PTT via pointerup before final arrives.
+  page.mic.click();
+  assert.equal(page.mic['aria-pressed'], 'true');
+  const lateOnEnd = recs[0].onend;
+  recs[0].onresult({
+    results: [{ isFinal: false, 0: { transcript: 'em muốn học' } }]
+  });
+  page.mic.onpointerup();
+  assert.equal(stopCalls, 1);
+  assert.equal(abortCalls, 0);
+  assert.match(page['voice-status'].textContent, /Đang xử lý/i);
+  // Duplicate click/pointercancel/touchcancel while waiting must be ignored.
+  page.mic.click();
+  page.mic.onpointercancel();
+  page.mic.ontouchcancel();
+  assert.equal(stopCalls, 1);
+
+  // Delayed final arrives with final + trailing interim segment.
+  recs[0].onresult({
+    results: [
+      { isFinal: true, 0: { transcript: 'em muốn học' } },
+      { isFinal: false, 0: { transcript: 'toán lớp 3 , thưa thầy' } }
+    ]
+  });
+  assert.equal(recs[0].onend, null);
+  // Late saved onend must not double-submit.
+  lateOnEnd();
+  await flush();
+  assert.equal(page.reply.textContent, greeting);
+  assert.equal(ttsCalls, 1);
+
+  // Turn 2: can immediately start a new WebSpeech turn after Turn 1 settled.
+  page.mic.click();
+  assert.equal(recs.length, 2);
+  recs[1].onresult({
+    results: [{ isFinal: true, 0: { transcript: 'thầy ơi bảng nhân 3 ạ' } }]
+  });
+  page.mic.click();
+  await flush();
+  assert.equal(page.reply.textContent, replies.multiply);
+  assert.equal(ttsCalls, 2);
+});
+
+test('WebSpeech empty onend triggers PCM fallback and hung stop() resolves via timeout without spinning', async () => {
+  let rec;
+  let port;
+  let pcmUploads = 0;
+  class EmptyEndRecognition {
+    constructor() { rec = this; }
+    start() {}
+    stop() {}
+    abort() {}
+  }
+  class NativeAudioContext {
+    sampleRate = 48000;
+    state = 'running';
+    audioWorklet = { async addModule() {} };
+    async resume() {}
+    close() { this.state = 'closed'; }
+    addEventListener() {}
+    removeEventListener() {}
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    async decodeAudioData(b) { return b; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+  }
+  class AudioWorkletNode {
+    port = port = { close() {} };
+    disconnect() {}
+  }
+  const page = openLesson({
+    SpeechRecognition: EmptyEndRecognition,
+    AudioContext: NativeAudioContext,
+    AudioWorkletNode,
+    navigator: { mediaDevices: { getUserMedia: async () => fakeStream() } },
+    fetch: async (url, { body }) => {
+      if (typeof body !== 'string') {
+        pcmUploads++;
+        return Response.json({ intent: parse('thầy ơi bảng chia 3 ạ') });
+      }
+      return new Response(new Uint8Array([1, 2]));
+    }
+  });
+  page.mic.click();
+  rec.onend();
+  await flush();
+  await flush();
+  assert.match(page['voice-status'].textContent, /48000/);
+  port.onmessage({ data: makeVoicedPcm(24000, 48000, 4000) });
+  await page.mic.click();
+  assert.equal(pcmUploads, 1);
+  assert.equal(page.reply.textContent, replies.divide);
+
+  // Hung stop() after interim text must settle via stopTimer instead of hanging.
+  let hungRec;
+  class HungRecognition {
+    constructor() { hungRec = this; }
+    start() {}
+    stop() { /* never fires onend */ }
+    abort() {}
+  }
+  const timers = [];
+  const hungPage = openLesson({
+    SpeechRecognition: HungRecognition,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
+    clearTimeout: () => {},
+    fetch: async () => new Response(new Uint8Array([1, 2]))
+  });
+  hungPage.mic.click();
+  hungRec.onresult({ results: [{ isFinal: false, 0: { transcript: 'dạ lộ trình toán lớp 3 ạ' } }] });
+  hungPage.mic.onpointerup();
+  assert.match(hungPage['voice-status'].textContent, /Đang xử lý/i);
+  const stopWait = timers.find(t => t.ms === 1500);
+  assert.ok(stopWait, 'should schedule 1500ms final-wait timeout');
+  stopWait.fn();
+  await flush();
+  assert.equal(hungPage.reply.textContent, replies.roadmap);
+});
+
