@@ -82,6 +82,30 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
   assert.equal(data.asrMinutes, 0);
 });
 
+test('gateway resolves lesson and calculation IDs and rejects client prose or invalid operands', async t => {
+  const spoken = [];
+  const { post } = await start(t, {
+    asr: () => 'thầy ơi mười bảy chia năm bằng mấy',
+    tts: ({ text }) => {
+      spoken.push(text);
+      return voicedPcm();
+    }
+  });
+  const { intent } = await (await post(voicedPcm())).json();
+  assert.deepEqual(intent, { topic: 'calc:div:17:5' });
+  for (const reply of [intent.topic, 'lesson:81', 'unit:16']) {
+    assert.equal((await post({ reply })).status, 200);
+  }
+  for (const reply of ['lesson:0', 'lesson:82', 'unit:17', 'calc:div:1:2:3', 'calc:div:100001:1',
+    'calc:readRoman:IIII', 'calc:foo:3', 'calc:add:1:2 nói lại', 'calc:add:1:2:3', 'calc:time:8:64:0']) {
+    assert.equal((await post({ reply })).status, 400, reply);
+  }
+  assert.equal(spoken.length, 3);
+  assert.match(spoken[0], /3 dư 2/);
+  assert.match(spoken[1], /Bài 81/);
+  assert.match(spoken[2], /Chủ đề 16/);
+});
+
 test('Deepgram accepts a complete learning recording with silence after the last word', async t => {
   const audio = Buffer.alloc(2 * 32000);
   audio.fill(3, 0, 32000);

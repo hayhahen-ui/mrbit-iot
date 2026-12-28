@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
-  <title>Học tập · Toán lớp 3–12 · MRBIT IoT</title>
+  <title>Học tập · Toán lớp 3 · MRBIT IoT</title>
   <link rel="stylesheet" href="/device.css">
   <link rel="stylesheet" href="/learning.css">
-  <script src="/learning.js" defer></script>
+  <script src="/math3-solver.js" defer></script>
+  <script src="/math3-course.js" defer></script>
   <script src="/voice-intent.js" defer></script>
+  <script src="/learning.js" defer></script>
   <script src="/learning-voice.js" defer></script>
 </head>
 <body>
@@ -19,9 +21,10 @@
   </header>
   <p class="warning"><strong>Bản xem trước cách ly</strong> · Chưa mở pilot cho trẻ em.</p>
 
-  <h2>Lộ trình Toán lớp 3–12</h2>
+  <details>
+  <summary>Lộ trình Toán lớp 3–12</summary>
   <ol class="grades">
-    <li><a href="#bai-5">Lớp 3 <small>Bài 5 ↓</small></a></li>
+    <li><a href="#catalog">Lớp 3 <small>81 bài ↓</small></a></li>
     <li>Lớp 4 <small>Sắp có</small></li>
     <li>Lớp 5 <small>Sắp có</small></li>
     <li>Lớp 6 <small>Sắp có</small></li>
@@ -32,10 +35,11 @@
     <li>Lớp 11 <small>Sắp có</small></li>
     <li>Lớp 12 <small>Sắp có</small></li>
   </ol>
+  </details>
 
   <section id="teacher" aria-labelledby="teacher-title" data-rights-status="unverified" data-publishable="false" data-pilot="false">
     <h2 id="teacher-title">Hỏi thầy Mr.Bit</h2>
-    <p id="reply" role="status">Em muốn học bảng nhân 3, bảng chia 3 hay luyện tập?</p>
+    <p id="reply" role="status">Em muốn học bài nào? Thử nói “Bài 25”, “Chủ đề 9” hoặc “17 chia 5 bằng mấy?”</p>
     <ol id="roadmap-stages" class="roadmap-stages" aria-label="Lộ trình học Toán lớp 3" hidden></ol>
     <div class="mic-row">
       <button id="mic" type="button" aria-pressed="false" aria-describedby="mic-note">Bật mic</button>
@@ -49,28 +53,43 @@
     </form>
   </section>
 
-  <article id="bai-5">
+  <section id="catalog" aria-labelledby="catalog-title">
+    <h2 id="catalog-title">Toán lớp 3 · Kết nối tri thức</h2>
+    <div class="filters">
+      <label for="topic-select">Chủ đề
+        <select id="topic-select"><option value="">Tất cả 16 chủ đề</option></select>
+      </label>
+      <label for="lesson-search">Tìm bài
+        <input id="lesson-search" type="search" placeholder="Số bài, tên bài hoặc từ khóa" autocomplete="off">
+      </label>
+    </div>
+    <p id="result-count" role="status"></p>
+    <div id="lesson-list" role="group" aria-label="Danh sách bài học"></div>
+  </section>
+
+  <article id="current-lesson" aria-labelledby="lesson-title">
     <div class="lesson-heading">
       <div>
-        <strong>Toán lớp 3 · Bài 5</strong>
-        <h2>Bảng nhân 3 và bảng chia 3</h2>
+        <strong id="lesson-number"></strong>
+        <h2 id="lesson-title" tabindex="-1"></h2>
       </div>
       <a href="#luyen-tap">Luyện tập ↓</a>
     </div>
-    <noscript>Bật JavaScript để xem hai bảng và luyện tập.</noscript>
+    <noscript>Bật JavaScript để chọn bài và luyện tập.</noscript>
     <div class="lesson">
       <section class="example">
+        <h3>Ghi nhớ</h3>
+        <p id="lesson-rule"></p>
         <h3>Ví dụ minh họa</h3>
-        <div class="groups" aria-hidden="true">
+        <div class="groups" id="groups" aria-hidden="true">
           <span></span><span></span><span></span><span></span>
         </div>
-        <p>Mỗi nhóm có 3 chấm. Có 4 nhóm nên có tất cả <b>3 × 4 = 12</b> chấm.</p>
-        <p>Chia 12 chấm thành các nhóm, mỗi nhóm 3 chấm, ta được <b>12 : 3 = 4</b> nhóm.</p>
+        <p id="lesson-example"></p>
       </section>
       <section class="tables" id="tables">
-        <table aria-label="Bảng nhân 3 và bảng chia 3">
+        <table aria-label="Bảng nhân và bảng chia">
           <thead>
-            <tr><th scope="col">Bảng nhân 3</th><th scope="col">Bảng chia 3</th></tr>
+            <tr><th scope="col" id="mul-label"></th><th scope="col" id="div-label"></th></tr>
           </thead>
           <tbody id="facts"></tbody>
         </table>
@@ -91,6 +110,11 @@
         <button id="next" type="button" hidden>Câu tiếp theo →</button>
       </section>
     </div>
+    <nav aria-label="Chuyển bài">
+      <button type="button" id="previous-lesson">← Bài trước</button>
+      <a href="#catalog">Mục lục</a>
+      <button type="button" id="next-lesson">Bài sau →</button>
+    </nav>
     <p class="note">Điểm chỉ hiển thị trong lượt làm bài này. Tải lại trang để xóa tiến độ.</p>
   </article>
 </main>
