@@ -316,3 +316,44 @@ test('mic worklet converts and clamps mono samples to PCM16', () => {
   processor.process([[[-2, -0.5, 0, 0.5, 1]]]);
   assert.deepEqual(result, [-32768, -16384, 0, 16384, 32767]);
 });
+
+test('edge case "Con buồn" responds warmly without medical inference, reminds trusted adults, and keeps pending context', () => {
+  const respond = createSession();
+  assert.equal(respond(parse('Toán')), 'grade');
+  for (const utterance of ['Con buồn', 'Con buồn quá', 'Em thấy buồn', 'Hôm nay con buồn']) {
+    const key = respond(parse(utterance));
+    assert.equal(key, 'sad', utterance);
+    const text = replies[key];
+    assert.match(text, /buồn/i);
+    assert.match(text, /bố mẹ|người lớn/i);
+    assert.doesNotMatch(text, /trầm cảm|rối loạn|bệnh|thuốc|bác sĩ|chẩn đoán|tâm lý/i);
+  }
+  // Pending subject "math" must remain intact so answering "lớp 3" completes the greeting.
+  assert.equal(replies[respond(parse('lớp 3'))], greeting);
+  assert.equal(replies.outside, outside);
+  assert.equal(replies.ready, greeting);
+});
+
+test('edge case negative numbers stay safely outside Toán lớp 3 scope and never corrupt intent', () => {
+  const respond = createSession();
+  assert.equal(respond(parse('Toán lớp 3')), 'ready');
+  for (const utterance of [
+    'lớp -3',
+    'toán lớp -3',
+    'bài -5',
+    'bảng nhân -3',
+    'bảng chia -3',
+    '3 nhân -4',
+    '-3 nhân 4',
+    'âm 3 nhân 4',
+    'Toán lớp 3 bảng nhân -3',
+    'Toán lớp 3, -5',
+    'toán lớp −3',
+    'bảng nhân 3 - 5'
+  ]) {
+    assert.equal(parse(utterance), null, utterance);
+    assert.equal(replies[respond(parse(utterance))], outside, utterance);
+  }
+  // Existing valid Grade 3 session remains usable right after an out-of-scope negative prompt.
+  assert.equal(respond(parse('bảng nhân 3')), 'multiply');
+});

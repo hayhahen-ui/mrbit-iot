@@ -2394,41 +2394,52 @@ function conversationTarget(source, partnerLang) {
 async function learningVoice(req, res, speech, rateHeaders) {
   const controller = new AbortController();
   const { signal } = controller;
+  const privacyHeaders = {
+    ...rateHeaders,
+    'Cache-Control': 'no-store',
+    Pragma: 'no-cache',
+    'X-MRBIT-Audio-Retained': 'false'
+  };
   res.once('close', () => controller.abort());
   let stream;
+  let pcm = null;
+  let wav = null;
   try {
     if (req.headers['content-type'] === 'application/octet-stream') {
       const limit = AUDIO.sample_rate * 2 * 12;
-      const pcm = await readBody(req, limit);
-      if (!pcm.length || pcm.length % 2) return sendJson(res, 400, { code: 'invalid_pcm' }, rateHeaders);
-      if (!speech.status.asrConfigured) return sendJson(res, 503, { code: 'asr_not_configured' }, rateHeaders);
+      pcm = await readBody(req, limit);
+      if (!pcm.length || pcm.length % 2) return sendJson(res, 400, { code: 'invalid_pcm' }, privacyHeaders);
+      if (!speech.status.asrConfigured) return sendJson(res, 503, { code: 'asr_not_configured' }, privacyHeaders);
       signal.throwIfAborted();
       stream = speech.startStream('vi', { maxReplayBytes: limit });
       stream?.send(pcm);
       const text = await speech.recognize(pcm, 'vi', signal, stream);
-      if (!text.trim()) return sendJson(res, 422, { code: 'no_speech' }, rateHeaders);
-      return sendJson(res, 200, { intent: voiceIntent.parse(text) }, rateHeaders);
+      if (!text.trim()) return sendJson(res, 422, { code: 'no_speech' }, privacyHeaders);
+      return sendJson(res, 200, { intent: voiceIntent.parse(text) }, privacyHeaders);
     }
 
-    if (validateJsonRequest(req)) return sendJson(res, 415, { code: 'unsupported_type' }, rateHeaders);
+    if (validateJsonRequest(req)) return sendJson(res, 415, { code: 'unsupported_type' }, privacyHeaders);
     const { reply } = await readJsonBody(req);
     if (typeof reply !== 'string' || !Object.hasOwn(voiceIntent.replies, reply)) {
-      return sendJson(res, 400, { code: 'unknown_reply' }, rateHeaders);
+      return sendJson(res, 400, { code: 'unknown_reply' }, privacyHeaders);
     }
-    if (!speech.status.ttsConfigured) return sendJson(res, 503, { code: 'tts_not_configured' }, rateHeaders);
-    const pcm = await speech.synthesize(voiceIntent.replies[reply], 'vi', signal);
+    if (!speech.status.ttsConfigured) return sendJson(res, 503, { code: 'tts_not_configured' }, privacyHeaders);
+    pcm = await speech.synthesize(voiceIntent.replies[reply], 'vi', signal);
     if (!pcm.length || pcm.length % 2) throw new Error('invalid_audio');
+    wav = pcm16ToWav(pcm);
     setSecurityHeaders(res);
-    res.writeHead(200, { ...rateHeaders, 'Content-Type': 'audio/wav', 'Cache-Control': 'no-store' });
-    res.end(pcm16ToWav(pcm));
+    res.writeHead(200, { ...privacyHeaders, 'Content-Type': 'audio/wav' });
+    res.end(wav);
   } catch (err) {
     if (res.destroyed || res.writableEnded) return;
     if (err.statusCode === 413) {
-      return sendJson(res, 413, { code: 'payload_too_large' }, { ...rateHeaders, Connection: 'close' });
+      return sendJson(res, 413, { code: 'payload_too_large' }, { ...privacyHeaders, Connection: 'close' });
     }
-    return sendJson(res, err.statusCode === 400 ? 400 : 502, { code: 'speech_failed' }, rateHeaders);
+    return sendJson(res, err.statusCode === 400 ? 400 : 502, { code: 'speech_failed' }, privacyHeaders);
   } finally {
     stream?.cancel();
+    if (Buffer.isBuffer(pcm)) pcm.fill(0);
+    if (Buffer.isBuffer(wav)) wav.fill(0);
   }
 }
 
@@ -3505,12 +3516,15 @@ function createServer({
     }
 
     if (pathname === '/translate' || pathname === '/api/learning/voice') {
+      const learningNoStore = pathname === '/api/learning/voice'
+        ? { 'Cache-Control': 'no-store', Pragma: 'no-cache', 'X-MRBIT-Audio-Retained': 'false' }
+        : null;
       if (method !== 'POST') {
         return sendJson(
           res,
           405,
           { error: 'Phương thức không được hỗ trợ, hãy dùng POST' },
-          { Allow: 'POST' }
+          { Allow: 'POST', ...(learningNoStore || {}) }
         );
       }
 
@@ -3519,7 +3533,8 @@ function createServer({
         'RateLimit-Limit': String(rate.limit),
         'RateLimit-Remaining': String(rate.remaining),
         'RateLimit-Reset': String(rate.resetSeconds),
-        'RateLimit-Policy': `${rate.limit};w=${Math.max(1, Math.ceil(rateWindowMs / 1000))}`
+        'RateLimit-Policy': `${rate.limit};w=${Math.max(1, Math.ceil(rateWindowMs / 1000))}`,
+        ...(learningNoStore || {})
       };
       if (!rate.allowed) {
         return sendJson(
@@ -3557,7 +3572,7 @@ function createServer({
             res,
             429,
             { error: 'Quá nhiều yêu cầu trong phiên hiện tại, vui lòng thử lại sau.', code: 'rate_limited' },
-            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store' }
+            { ...buildRateHeaders(sessRate, rateWindowMs), 'Retry-After': String(sessRate.retryAfterSeconds), 'Cache-Control': 'no-store', ...(learningNoStore || {}) }
           );
         }
       }

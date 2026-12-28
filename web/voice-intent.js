@@ -4,6 +4,7 @@
 const voiceIntent = (() => {
   const replies = Object.freeze({
     outside: 'Câu này ngoài phần học tập thầy đang dạy, em hỏi bố mẹ giải đáp nhé. Thầy sẽ nâng cấp thêm để giải đáp cho em sau.',
+    sad: 'Thầy nghe em nói đang buồn. Em hãy chia sẻ với bố mẹ hoặc người lớn đáng tin nhé. Khi em sẵn sàng, mình cùng học Toán lớp 3 với thầy!',
     subject: 'Em muốn học môn gì nào?',
     grade: 'Em học lớp mấy nào?',
     both: 'Em muốn học môn gì, lớp mấy nào?',
@@ -20,6 +21,7 @@ const voiceIntent = (() => {
     ['bang chia 3', 'divide'], ['bang chia ba', 'divide'],
     ['luyen tap', 'practice'], ['lam bai tap', 'practice']
   ]);
+  const sadPattern = /^(?:hom nay )?(?:thay oi )?(?:em |con |minh )?(?:dang |cam thay |thay )?buon(?: qua| lam| nha| oi)?$/;
 
   function parse(text) {
     if (typeof text !== 'string' || text.length > 200) return null;
@@ -27,6 +29,7 @@ const voiceIntent = (() => {
       .replace(/[.,!?;:…\s]+/g, ' ').trim()
       .replace(/^(?:thay oi |thay )?(?:em |con |minh )?(?:muon |xin )?(?:hoc |on |xem |nghe |giang |day )?(?:cho em |em )?/, '')
       .replace(/ (?:di thay|nhe thay|thay oi|voi a|a|nhe|voi|di)$/, '');
+    if (sadPattern.test(words)) return { support: 'sad' };
     const slots = {};
     let rest = words;
     while (rest) {
@@ -56,6 +59,7 @@ const voiceIntent = (() => {
     let pending = {};
     return function respond(intent) {
       if (!intent) return 'outside';
+      if (intent.support === 'sad') return 'sad';
       // A standalone table or practice command refers to the open Bài 5 preview.
       const newRequest = pending.subject && pending.grade && (intent.subject || intent.grade);
       const context = newRequest ? { ...intent } : { ...pending, ...intent };

@@ -13,7 +13,7 @@
   const micError = 'Thầy chưa nghe rõ. Em thử lại hoặc nhập bằng chữ nhé.';
   let current;
 
-  function stopMic(turn) {
+  function stopMic(turn, wipe = true) {
     clearTimeout(turn.timer);
     turn.stream?.getTracks().forEach(track => track.stop());
     turn.stream = null;
@@ -24,6 +24,7 @@
       turn.node.disconnect();
       turn.node = null;
     }
+    if (wipe && turn.pcm) turn.pcm.fill(0);
     turn.pcm = null;
     mic.setAttribute('aria-pressed', 'false');
     mic.textContent = 'Bật mic';
@@ -116,7 +117,7 @@
   async function finish(turn) {
     if (current !== turn || !turn.pcm) return;
     const pcm = turn.pcm.subarray(0, turn.length);
-    stopMic(turn);
+    stopMic(turn, false);
     status.textContent = 'Đã tắt mic. Thầy đang xử lý…';
     try {
       if (!pcm.length) throw new Error('no audio');
@@ -128,6 +129,8 @@
       if (turn.authRequired) return cancel('Cần đăng nhập ở trang Dịch để dùng mic. Em vẫn có thể nhập bằng chữ.');
       if (turn.unavailable) return cancel('Nhận dạng giọng nói chưa sẵn sàng. Em nhập bằng chữ nhé.');
       cancel(micError);
+    } finally {
+      pcm.fill(0);
     }
   }
 
