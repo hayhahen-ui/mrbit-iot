@@ -18,9 +18,9 @@ def _valid_operand(value: object) -> bool:
 
 
 def expected_steps(a: int, b: int) -> list[str]:
-    """Return no steps for operands outside the three-digit exercise domain."""
+    """Raise ValueError for operands outside the three-digit exercise domain."""
     if not _valid_operand(a) or not _valid_operand(b):
-        return []
+        raise ValueError("operands must be int 100..999")
     steps = []
     carry = 0
     for place, divisor in (("đơn vị", 1), ("chục", 10), ("trăm", 100)):

@@ -94,8 +94,19 @@ def test_placeholders_can_move_with_translation():
     ("$x+1$", "$x+2$"),
     ("$1+{x}$ $2+{y}$", "$1+{y}$ $2+{x}$"),
     ("$x$ $x$", "$x$"),
+    ('href="{url}"', "{url}"),
+    ('href="{url}"', "href={url}"),
+    ("href='{url}'", "{url}"),
+    ('href="{url}"', "href='{url}'"),
+    ('href="{{url}}"', "{{url}}"),
+    ('href="https://example.com/{id}"', "href=https://example.com/{id}"),
     (None, "hi"),
     ("ok", []),
 ])
 def test_lost_or_changed_token(before, after):
     assert placeholders_preserved(before, after) is False
+
+
+def test_href_placeholder_preserved_when_unchanged():
+    assert placeholders_preserved('Xem href="{url}" nhé', 'See href="{url}" please') is True
+    assert placeholders_preserved('<a href="{url}">x</a>', '<a href="{url}">y</a>') is True

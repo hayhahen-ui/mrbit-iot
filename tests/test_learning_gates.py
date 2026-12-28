@@ -178,8 +178,10 @@ def test_carry_transitions(left, right, total, carries):
 
 @pytest.mark.parametrize("bad", [True, 456.0, "456", -456, 99, 1000, [], {}, None])
 def test_bad_operands_fail_closed(bad):
-    assert expected_steps(bad, 278) == []
-    assert expected_steps(456, bad) == []
+    with pytest.raises(ValueError):
+        expected_steps(bad, 278)
+    with pytest.raises(ValueError):
+        expected_steps(456, bad)
     errors = validate_worked_example({**WORKED_EXAMPLE, "operands": [bad, bad]})
     assert_errors(errors, "operands[0]", "operands[1]")
 

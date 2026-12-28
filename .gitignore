@@ -7,3 +7,5 @@
 /firmware/__pycache__/
 
 firmware/.pio/
+__pycache__/
+.pytest_cache/
