@@ -97,7 +97,10 @@ try {
 } catch (_) {
   // Fallback to workspace node_modules path
 }
-const DEVICE_FILES = new Map([
+const STATIC_WEB_FILES = new Map([
+  ['/hoc-tap', ['learning.html', 'text/html; charset=utf-8']],
+  ['/learning.css', ['learning.css', 'text/css']],
+  ['/learning.js', ['learning.js', 'text/javascript']],
   ['/firmware', ['firmware.html', 'text/html; charset=utf-8']],
   ['/guide', ['guide.html', 'text/html; charset=utf-8']],
   ['/device.css', ['device.css', 'text/css']],
@@ -2503,9 +2506,9 @@ function createServer({
       }
     }
 
-    if (DEVICE_FILES.has(pathname)) {
+    if (STATIC_WEB_FILES.has(pathname)) {
       if (method !== 'GET') return sendJson(res, 405, { code: 'method_not_allowed' }, { Allow: 'GET' });
-      const [file, type, cacheControl = 'no-store'] = DEVICE_FILES.get(pathname);
+      const [file, type, cacheControl = 'no-store'] = STATIC_WEB_FILES.get(pathname);
       try {
         const data = await fs.promises.readFile(path.join(__dirname, '..', 'web', file));
         res.writeHead(200, {

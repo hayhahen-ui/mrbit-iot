@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'">
+  <title>Học tập · Toán lớp 3–12 · MRBIT IoT</title>
+  <link rel="stylesheet" href="/device.css">
+  <link rel="stylesheet" href="/learning.css">
+  <script src="/learning.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Học tập</h1>
+    <a href="/">← Dịch giọng nói</a>
+  </header>
+  <p class="warning"><strong>Bản xem trước cách ly</strong> · Chưa mở pilot cho trẻ em.</p>
+
+  <h2>Lộ trình Toán lớp 3–12</h2>
+  <ol class="grades">
+    <li><a href="#bai-5">Lớp 3 <small>Bài 5 ↓</small></a></li>
+    <li>Lớp 4 <small>Sắp có</small></li>
+    <li>Lớp 5 <small>Sắp có</small></li>
+    <li>Lớp 6 <small>Sắp có</small></li>
+    <li>Lớp 7 <small>Sắp có</small></li>
+    <li>Lớp 8 <small>Sắp có</small></li>
+    <li>Lớp 9 <small>Sắp có</small></li>
+    <li>Lớp 10 <small>Sắp có</small></li>
+    <li>Lớp 11 <small>Sắp có</small></li>
+    <li>Lớp 12 <small>Sắp có</small></li>
+  </ol>
+
+  <article id="bai-5">
+    <div class="lesson-heading">
+      <div>
+        <strong>Toán lớp 3 · Bài 5</strong>
+        <h2>Bảng nhân 3 và bảng chia 3</h2>
+      </div>
+      <a href="#luyen-tap">Luyện tập ↓</a>
+    </div>
+    <noscript>Bật JavaScript để xem hai bảng và luyện tập.</noscript>
+    <div class="lesson">
+      <section class="example">
+        <h3>Ví dụ minh họa</h3>
+        <div class="groups" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <p>Mỗi nhóm có 3 chấm. Có 4 nhóm nên có tất cả <b>3 × 4 = 12</b> chấm.</p>
+        <p>Chia 12 chấm thành các nhóm, mỗi nhóm 3 chấm, ta được <b>12 : 3 = 4</b> nhóm.</p>
+      </section>
+      <section class="tables">
+        <table aria-label="Bảng nhân 3 và bảng chia 3">
+          <thead>
+            <tr><th scope="col">Bảng nhân 3</th><th scope="col">Bảng chia 3</th></tr>
+          </thead>
+          <tbody id="facts"></tbody>
+        </table>
+      </section>
+      <section id="luyen-tap" aria-labelledby="practice-title">
+        <div class="practice-heading">
+          <h3 id="practice-title">Luyện tập</h3>
+          <button id="restart" type="button">Làm lại</button>
+        </div>
+        <div class="stats">
+          <span id="position"></span>
+          <strong id="score"></strong>
+        </div>
+        <progress id="progress" aria-label="Số câu đã trả lời" value="0"></progress>
+        <p id="question" tabindex="-1"></p>
+        <div id="answers" role="group" aria-labelledby="question"></div>
+        <p id="feedback" role="status"></p>
+        <button id="next" type="button" hidden>Câu tiếp theo →</button>
+      </section>
+    </div>
+    <p class="note">Điểm chỉ hiển thị trong lượt làm bài này. Tải lại trang để xóa tiến độ.</p>
+  </article>
+</main>
+</body>
+</html>
