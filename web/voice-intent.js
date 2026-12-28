@@ -5,6 +5,7 @@ const voiceIntent = (() => {
   const replies = Object.freeze({
     outside: 'Câu này ngoài phần học tập thầy đang dạy, em hỏi bố mẹ giải đáp nhé. Thầy sẽ nâng cấp thêm để giải đáp cho em sau.',
     sad: 'Thầy nghe em nói đang buồn. Em hãy chia sẻ với bố mẹ hoặc người lớn đáng tin nhé. Khi em sẵn sàng, mình cùng học Toán lớp 3 với thầy!',
+    hello: 'Chào em! Thầy là Mr.Bit. Em muốn học môn nào, lớp mấy hay bài gì nào?',
     subject: 'Em muốn học môn gì nào?',
     grade: 'Em học lớp mấy nào?',
     both: 'Em muốn học môn gì, lớp mấy nào?',
@@ -72,9 +73,91 @@ const voiceIntent = (() => {
     return replies.outside;
   }
 
+  function foldVietnamese(text) {
+    return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd');
+  }
+
   function normalize(text) {
-    return text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replace(/đ/g, 'd')
-      .replace(/[.,!?;:…\s]+/g, ' ').trim();
+    return foldVietnamese(text).replace(/[.,!?;:…\s]+/g, ' ').trim();
+  }
+
+  // Strip polite salutations/fillers repeatedly at boundaries, around punctuation,
+  // and safe multi-word/non-content fillers inside sentences.
+  const leadingPolite = [
+    'da thua thay oi', 'da em chao thay', 'da con chao thay', 'da chao thay',
+    'em chao thay', 'con chao thay', 'xin chao thay', 'thua thay oi', 'da thua thay',
+    'da thay oi', 'chao thay', 'thua thay', 'thay oi', 'cam on thay', 'xin chao',
+    'da vang', 'hay giup em', 'hay cho em', 'giup em xem', 'cho em xem',
+    'giup em', 'cho em', 'giup con', 'cho con', 'giup minh', 'cho minh',
+    'chao mr bit',
+    'da', 'vang', 'a', 'oi', 'nhe', 'nha', 'voi', 'di', 'um', 'uhm', 'uh', 'o', 'hmm', 'hay', 'chao'
+  ];
+  const trailingPolite = [
+    'da thua thay oi', 'da em chao thay', 'da con chao thay', 'da chao thay',
+    'em chao thay', 'con chao thay', 'xin chao thay', 'thua thay oi', 'da thua thay',
+    'da thay oi', 'cam on thay', 'chao thay', 'thua thay', 'thay oi', 'xin chao',
+    'da vang', 'nhe thay', 'di thay', 'nha thay', 'voi thay', 'giup em', 'cho em',
+    'giup con', 'cho con', 'giup minh', 'cho minh', 'chao mr bit',
+    'voi a', 'nhe a', 'di a', 'nha a', 'thay a',
+    'da', 'vang', 'a', 'oi', 'nhe', 'nha', 'voi', 'di', 'um', 'uhm', 'uh', 'o', 'hmm'
+  ];
+  const innerPolitePattern = /(?:^| )(?:da thua thay oi|da em chao thay|da con chao thay|da chao thay|em chao thay|con chao thay|xin chao thay|thua thay oi|da thua thay|da thay oi|cam on thay|chao thay|thua thay|thay oi|xin chao|da vang|hay giup em|hay cho em|giup em xem|cho em xem|giup em|cho em|giup con|cho con|giup minh|cho minh|chao mr bit|nhe thay|di thay|nha thay|voi thay|voi a|nhe a|di a|nha a|um|uhm|uh|hmm|vang|da|a|o)(?: a)?(?= |$)/g;
+  const punctuatedFillerTokens = new Set([
+    'da', 'vang', 'a', 'oi', 'nhe', 'nha', 'voi', 'di', 'um', 'uhm', 'uh', 'o', 'hmm',
+    'hay', 'chao', 'thua', 'thay', 'em', 'con', 'minh', 'xin', 'cho', 'giup', 'cam', 'on', 'mr', 'bit'
+  ]);
+  const greetingCuePattern = /\b(?:thay|chao|da|thua|oi)\b/;
+  const requestLeadPattern = /^(?:thay oi |thay )?(?:hay )?(?:cho (?:em|con|minh|toi) (?:xem |xin |hoc )?)?(?:em |con |minh |toi )?(?:muon |xin )?(?:hoc |on |xem |nghe |giang |day )?(?:cho (?:em|con|minh|toi) |(?:em|con|minh|toi) )?/;
+
+  function stripPunctuatedFillers(text) {
+    // Strip filler-only clauses and boundary polite particles per punctuation clause
+    // (e.g. "môn toán ạ! lớp ba, với, nha" -> "mon toan lop ba").
+    const folded = foldVietnamese(text);
+    return folded.split(/([.,!?;:…]+)/).map(part => {
+      if (!part || /^[.,!?;:…]+$/.test(part)) return ' ';
+      const trimmed = part.trim().replace(/\s+/g, ' ');
+      if (!trimmed) return ' ';
+      const tokens = trimmed.split(' ');
+      if (tokens.every(tok => punctuatedFillerTokens.has(tok))) return ' ';
+      return stripPoliteness(trimmed);
+    }).join(' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function stripPoliteness(rawWords) {
+    let s = rawWords;
+    let changed = true;
+    while (changed && s) {
+      changed = false;
+      const nextInner = s.replace(innerPolitePattern, ' ').replace(/\s+/g, ' ').trim();
+      if (nextInner !== s) {
+        s = nextInner;
+        changed = true;
+        continue;
+      }
+      for (const phrase of leadingPolite) {
+        if (s === phrase) return '';
+        if (s.startsWith(phrase + ' ')) {
+          s = s.slice(phrase.length + 1).trim();
+          changed = true;
+          break;
+        }
+      }
+      if (changed) continue;
+      for (const phrase of trailingPolite) {
+        if (s === phrase) return '';
+        if (s.endsWith(' ' + phrase)) {
+          s = s.slice(0, -(phrase.length + 1)).trim();
+          changed = true;
+          break;
+        }
+      }
+    }
+    return s;
+  }
+
+  function isPureGreeting(rawWords) {
+    if (!rawWords || !greetingCuePattern.test(rawWords)) return false;
+    return rawWords.split(' ').every(tok => punctuatedFillerTokens.has(tok));
   }
 
   function parseRoadmap(words) {
@@ -82,9 +165,9 @@ const voiceIntent = (() => {
     // "hãy cho em lộ trình học toán lớp 3", "lộ trình toán 3",
     // "em muốn học toán lớp ba theo lộ trình", "cho em kế hoạch học Toán lớp 3".
     let cleaned = words
-      .replace(/^(?:thay oi |thay )?(?:hay )?(?:cho (?:em|con|minh|toi) (?:xem |xin )?)?(?:em |con |minh |toi )?(?:muon )?(?:xin |xem |hoc )?(?:cho em |em )?/, '')
+      .replace(requestLeadPattern, '')
       .replace(/\b(?:theo )?(?:lo trinh|ke hoach)(?: hoc(?: tap)?)?\b/g, ' ')
-      .replace(/\b(?:hoc|xem|xin|giup|voi|cho|em|con|minh|toi|cua|de|nhe|di|a|thay|oi|theo)\b/g, ' ')
+      .replace(/\b(?:hoc|xem|xin|giup|voi|cho|em|con|minh|toi|cua|de|nhe|nha|di|a|da|vang|thua|chao|thay|oi|theo|hay|um|uhm|uh|o|hmm)\b/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     const slots = { topic: 'roadmap' };
@@ -120,11 +203,21 @@ const voiceIntent = (() => {
     if (typeof text !== 'string' || text.length > 200) return null;
     const rawWords = normalize(text);
     if (!rawWords) return null;
-    const words = rawWords
-      .replace(/^(?:thay oi |thay )?(?:em |con |minh )?(?:muon |xin )?(?:hoc |on |xem |nghe |giang |day )?(?:cho em |em )?/, '')
-      .replace(/ (?:di thay|nhe thay|thay oi|voi a|a|nhe|voi|di)$/, '');
+    const dePunctuated = stripPunctuatedFillers(text);
+    if (!dePunctuated) {
+      return isPureGreeting(rawWords) ? { greeting: true } : null;
+    }
+    const politeWords = stripPoliteness(dePunctuated);
+    if (!politeWords) {
+      return isPureGreeting(rawWords) ? { greeting: true } : null;
+    }
+    if (sadPattern.test(politeWords)) return { support: 'sad' };
+    if (roadmapCuePattern.test(politeWords)) return parseRoadmap(politeWords);
+    const words = stripPoliteness(politeWords.replace(requestLeadPattern, ''));
+    if (!words) {
+      return isPureGreeting(rawWords) ? { greeting: true } : null;
+    }
     if (sadPattern.test(words)) return { support: 'sad' };
-    if (roadmapCuePattern.test(rawWords)) return parseRoadmap(rawWords);
     const slots = {};
     let rest = words;
     while (rest) {
@@ -155,6 +248,7 @@ const voiceIntent = (() => {
     return function respond(intent) {
       if (!intent || typeof intent !== 'object') return 'outside';
       if (intent.support === 'sad') return 'sad';
+      if (intent.greeting === true) return 'hello';
       // A standalone table or practice command refers to the open Bài 5 preview.
       const newRequest = pending.subject && pending.grade && (intent.subject || intent.grade);
       const context = newRequest ? { ...intent } : { ...pending, ...intent };

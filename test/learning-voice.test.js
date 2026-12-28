@@ -59,7 +59,7 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
   transcript = 'private example unrelated to the lesson';
   assert.deepEqual(await (await post(pcm)).json(), { intent: null });
   assert.ok(!JSON.stringify(logs).includes(transcript));
-  for (const reply of ['ready', 'outside', 'sad', 'roadmap']) {
+  for (const reply of ['hello', 'ready', 'outside', 'sad', 'roadmap']) {
     const voice = await post({ reply });
     assert.equal(voice.headers.get('content-type'), 'audio/wav');
     assert.equal(voice.headers.get('cache-control'), 'no-store');
@@ -75,7 +75,7 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
     assert.equal(bad.status, 400);
     assert.equal(bad.headers.get('x-mrbit-audio-retained'), 'false');
   }
-  assert.deepEqual(speech, [replies.ready, replies.outside, replies.sad, replies.roadmap]);
+  assert.deepEqual(speech, [replies.hello, replies.ready, replies.outside, replies.sad, replies.roadmap]);
   const journal = await fetch(origin + '/journal', { headers: { Authorization: 'Bearer test-journal' } });
   const data = await journal.json();
   assert.equal(data.count, 0);
