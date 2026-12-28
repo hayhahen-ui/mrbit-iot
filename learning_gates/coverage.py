@@ -3,7 +3,7 @@
 from collections import Counter
 from itertools import product
 
-from ._schema import ISOLATION, check_fields, valid_grade
+from ._schema import ISOLATION, check_fields, safe_str_dict, valid_grade
 
 EXPECTED_ACTION = {
     "correct": "answer_with_source",
@@ -43,8 +43,9 @@ def validate_scenarios(items: object) -> list[str]:
         if type(item) is not dict:
             errors.append(f"{path} must be a dict")
             continue
-        errors.extend(check_fields(item, _FIELDS, ISOLATION, path))
-        scenario_id = item.get("id")
+        clean, has_bad_key = safe_str_dict(item)
+        errors.extend(check_fields(clean, _FIELDS, ISOLATION, path, has_bad_key=has_bad_key))
+        scenario_id = clean.get("id")
         if type(scenario_id) is not str:
             errors.append(f"{path} id must be a string")
         elif scenario_id in ids:
@@ -52,9 +53,9 @@ def validate_scenarios(items: object) -> list[str]:
         else:
             ids.add(scenario_id)
 
-        grade = item.get("grade")
-        kind = item.get("type")
-        action = item.get("expected_action")
+        grade = clean.get("grade")
+        kind = clean.get("type")
+        action = clean.get("expected_action")
         if not valid_grade(grade):
             errors.append(f"{path} grade must be int 3..12")
         if type(kind) is not str or kind not in EXPECTED_ACTION:

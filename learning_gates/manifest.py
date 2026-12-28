@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from graphlib import CycleError, TopologicalSorter
 
-from ._schema import ISOLATION, check_fields, valid_grade
+from ._schema import ISOLATION, check_fields, safe_str_dict, valid_grade
 
 EXPECTED_COUNTS = {
     3: 11, 4: 12, 5: 12, 6: 12, 7: 12, 8: 12, 9: 12,
@@ -96,19 +96,22 @@ def validate_manifest(records: object) -> list[str]:
     counts = Counter()
     grades = {}
     objectives = set()
+    clean_rows: list[tuple[int, dict[str, object]]] = []
     for index, record in enumerate(records):
         path = f"record[{index}]"
         if type(record) is not dict:
             errors.append(f"{path} must be a dict")
             continue
-        errors.extend(check_fields(record, _FIELDS, _FIXED, path))
-        grade = record.get("grade")
+        clean, has_bad_key = safe_str_dict(record)
+        clean_rows.append((index, clean))
+        errors.extend(check_fields(clean, _FIELDS, _FIXED, path, has_bad_key=has_bad_key))
+        grade = clean.get("grade")
         if valid_grade(grade):
             counts[grade] += 1
         else:
             errors.append(f"{path} grade must be int 3..12")
 
-        record_id = record.get("id")
+        record_id = clean.get("id")
         position = _parse_id(record_id)
         if position is None:
             errors.append(f"{path} id invalid or out of range")
@@ -120,7 +123,7 @@ def validate_manifest(records: object) -> list[str]:
             else:
                 grades[record_id] = grade
 
-        objective = record.get("objective_id")
+        objective = clean.get("objective_id")
         if type(objective) is not str:
             errors.append(f"{path} objective_id must be a string")
         else:
@@ -136,9 +139,8 @@ def validate_manifest(records: object) -> list[str]:
 
     # A reference may point to a later row when the input is shuffled.
     graph = TopologicalSorter()
-    for index, record in enumerate(records):
-        if type(record) is dict:
-            errors.extend(_check_dependencies(record, f"record[{index}]", grades, graph))
+    for index, clean in clean_rows:
+        errors.extend(_check_dependencies(clean, f"record[{index}]", grades, graph))
     try:
         graph.prepare()
     except CycleError:

@@ -1,6 +1,6 @@
 """Grade 3 column addition and the single allowed worked example."""
 
-from ._schema import check_fields
+from ._schema import check_fields, safe_str_dict
 
 _OPERANDS = (456, 278)
 _FIXED = {
@@ -51,8 +51,9 @@ WORKED_EXAMPLE = {
 def validate_worked_example(data: object) -> list[str]:
     if type(data) is not dict:
         return ["example must be a dict"]
-    errors = check_fields(data, _FIELDS, _FIXED, "example")
-    operands = data.get("operands")
+    clean, has_bad_key = safe_str_dict(data)
+    errors = check_fields(clean, _FIELDS, _FIXED, "example", has_bad_key=has_bad_key)
+    operands = clean.get("operands")
     if type(operands) is not list or len(operands) != 2:
         errors.append("operands must be list of 2 integers")
     if type(operands) is list:
@@ -63,7 +64,7 @@ def validate_worked_example(data: object) -> list[str]:
                 errors.append(f"operands[{index}] differs from the unique worked example")
 
     # Compare independently so malformed operands cannot mask a wrong explanation.
-    steps = data.get("steps")
+    steps = clean.get("steps")
     if type(steps) is not list or any(type(step) is not str for step in steps):
         errors.append("steps must be list[str]")
     elif steps != expected_steps(*_OPERANDS):

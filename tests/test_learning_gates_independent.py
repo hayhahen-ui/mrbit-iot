@@ -397,3 +397,73 @@ def test_placeholders_exact_count_and_order():
         "<b>{a}</b> và <i>{b}</i>",
         "<i>{b}</i> and <b>{a}</b>",
     ) is False
+
+
+# =====================================================================
+# Round-3 Devin/Muse BLOCK fixes: href >, unbalanced {}/$, BadKey
+# =====================================================================
+
+def test_json_guard_devin_r3_cases():
+    assert placeholders_preserved('href="a>b/{url}"', "{url}") is False
+    assert placeholders_preserved("href='a>b/{url}'", "{url}") is False
+    assert placeholders_preserved('href="a>b/{url}"', 'See href="a>b/{url}"') is True
+    assert placeholders_preserved("{name}", "{name} {{name}") is False
+    assert placeholders_preserved("{{name}", "{{name}") is False
+    assert placeholders_preserved("{name}}", "{name}}") is False
+    assert placeholders_preserved("} {name}", "} {name}") is False
+    assert placeholders_preserved("$x+1$", "$$x+1$") is False
+    assert placeholders_preserved("$x$", "$x$$") is False
+    assert placeholders_preserved("$$x+1$$", "Compute $$x+1$$") is True
+    assert placeholders_preserved("$$x+1$$", "$x+1$") is False
+
+
+def test_validators_bad_key_no_crash():
+    """Hostile str-subclass keys whose __eq__/__ne__ raise RuntimeError must not crash."""
+    class BadKey(str):
+        def __hash__(self) -> int:
+            return hash(self._collide)
+
+        def __eq__(self, other: object) -> bool:
+            raise RuntimeError("boom eq")
+
+        def __ne__(self, other: object) -> bool:
+            raise RuntimeError("boom ne")
+
+    def make_bad_key(label: str, collide: str) -> BadKey:
+        k = BadKey(label)
+        k._collide = collide
+        return k
+
+    m_row = {make_bad_key("id", "id"): "g03-001", make_bad_key("grade", "grade"): 3}
+    m_errs = validate_manifest([m_row])
+    assert _has(m_errs, "extra fields")
+    assert _has(m_errs, "missing fields")
+
+    c_row = {make_bad_key("id", "id"): "sc-g03-correct", make_bad_key("type", "type"): "correct"}
+    c_errs = validate_scenarios([c_row])
+    assert _has(c_errs, "extra fields")
+    assert _has(c_errs, "missing fields")
+
+    p_row = {make_bad_key("grade", "grade"): 3, make_bad_key("operands", "operands"): [456, 278]}
+    p_errs = validate_worked_example(p_row)
+    assert _has(p_errs, "extra fields")
+    assert _has(p_errs, "missing fields")
+
+    # Also test BadKey colliding on a field of an otherwise complete row
+    m_full = generate_manifest()[0]
+    del m_full["subject"]
+    m_full[make_bad_key("subject", "subject")] = "math"
+    assert _has(validate_manifest([m_full]), "extra fields")
+    assert _has(validate_manifest([m_full]), "missing fields")
+
+    c_full = generate_scenarios()[0]
+    del c_full["pilot"]
+    c_full[make_bad_key("pilot", "pilot")] = False
+    assert _has(validate_scenarios([c_full]), "extra fields")
+    assert _has(validate_scenarios([c_full]), "missing fields")
+
+    p_full = _fresh_example()
+    del p_full["result"]
+    p_full[make_bad_key("result", "result")] = 734
+    assert _has(validate_worked_example(p_full), "extra fields")
+    assert _has(validate_worked_example(p_full), "missing fields")
