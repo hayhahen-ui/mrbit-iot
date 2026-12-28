@@ -192,18 +192,30 @@ function fakeStream() {
   return { track, getTracks: () => [track], getAudioTracks: () => [track] };
 }
 
+function makeVoicedPcm(length = 4800, rate = 16000, amplitude = 4000) {
+  const pcm = new Int16Array(length);
+  for (let i = 0; i < length; i++) {
+    pcm[i] = Math.round(Math.sin((2 * Math.PI * 440 * i) / rate) * amplitude);
+  }
+  return pcm;
+}
+
 test('press to start and stop, then type a follow-up using the same session and TTS', async () => {
   const stream = fakeStream();
   const spoken = [];
+  const voiced = makeVoicedPcm(4800, 16000, 4000);
   let opens = 0;
   const page = mockVoice(async () => {
     opens++;
     return stream;
-  }, async (url, { body }) => {
+  }, async (url, { body, headers }) => {
     assert.equal(url, '/api/learning/voice');
     if (typeof body !== 'string') {
       assert.ok(stream.track.stopped);
-      assert.deepEqual(Array.from(body), [10, -20]);
+      assert.equal(headers['X-Audio-Sample-Rate'], '16000');
+      assert.equal(headers['X-Audio-Channels'], '1');
+      assert.equal(headers['X-Audio-Encoding'], 'pcm16');
+      assert.equal(body.length, voiced.length);
       return Response.json({ intent: parse('em muốn học toán') });
     }
     spoken.push(replies[JSON.parse(body).reply]);
@@ -214,7 +226,7 @@ test('press to start and stop, then type a follow-up using the same session and 
   assert.equal(opens, 1);
   assert.equal(page.mic['aria-pressed'], 'true');
   assert.match(page['voice-status'].textContent, /Đang nghe/);
-  page.feed(new Int16Array([10, -20]));
+  page.feed(voiced);
   await page.mic.click();
   assert.equal(page.mic['aria-pressed'], 'false');
   assert.equal(page.reply.textContent, replies.grade);
@@ -244,17 +256,18 @@ test('mic denial and ASR failure leave text and browser speech fallback usable',
   const window = new Element();
   window.speechSynthesis = { speak(utterance) { spoken.push(utterance.text); }, cancel() {} };
   const page = mockVoice(async () => {
-    if (++attempts === 1) throw new Error('denied');
+    if (++attempts === 1) throw Object.assign(new Error('denied'), { name: 'NotAllowedError' });
     return stream;
-  }, async () => new Response('', { status: 503 }), {
+  }, async () => new Response(JSON.stringify({ code: 'asr_not_configured' }), { status: 503 }), {
     window, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } }
   });
   await page.mic.click();
   assert.match(page['voice-status'].textContent, /nhập bằng chữ/);
+  assert.match(page.reply.textContent, /quyền micro/i);
   await page.type('lớp ba');
   assert.equal(page.reply.textContent, replies.subject);
   await page.mic.click();
-  page.feed(new Int16Array([1]));
+  page.feed(makeVoicedPcm(4800, 16000, 4000));
   await page.mic.click();
   assert.ok(stream.track.stopped);
   assert.match(page['voice-status'].textContent, /nhập bằng chữ/);
@@ -279,7 +292,7 @@ test('cancelling a permission prompt or hiding the page releases the mic without
   await flush();
   resolve(second);
   await next;
-  page.feed(new Int16Array([1]));
+  page.feed(makeVoicedPcm(4800, 16000, 4000));
   page.document.hidden = true;
   page.document.onvisibilitychange();
   assert.ok(second.track.stopped);
@@ -296,7 +309,7 @@ test('recording stops at 12 seconds and late ASR cannot override a newer typed t
     return new Promise(done => { resolve = done; });
   });
   await page.mic.click();
-  page.feed(new Int16Array(16000 * 13));
+  page.feed(makeVoicedPcm(16000 * 13, 16000, 4000));
   assert.equal(samples, 16000 * 12);
   assert.ok(stream.track.stopped);
   await page.type('toán');
@@ -315,6 +328,8 @@ test('mic worklet converts and clamps mono samples to PCM16', () => {
   processor.port = { postMessage(data) { result = Array.from(data); } };
   processor.process([[[-2, -0.5, 0, 0.5, 1]]]);
   assert.deepEqual(result, [-32768, -16384, 0, 16384, 32767]);
+  processor.process([[[NaN, Infinity, -Infinity, 0]]]);
+  assert.deepEqual(result, [0, 0, 0, 0]);
 });
 
 test('edge case "Con buồn" responds warmly without medical inference, reminds trusted adults, and keeps pending context', () => {
@@ -356,4 +371,219 @@ test('edge case negative numbers stay safely outside Toán lớp 3 scope and nev
   }
   // Existing valid Grade 3 session remains usable right after an out-of-scope negative prompt.
   assert.equal(respond(parse('bảng nhân 3')), 'multiply');
+});
+
+test('roadmap intent recognizes natural Vietnamese variants and renders 5 stages without breaking other intents', async () => {
+  const variants = [
+    'hãy cho em lộ trình học toán lớp 3',
+    'lộ trình toán 3',
+    'em muốn học toán lớp ba theo lộ trình',
+    'cho em kế hoạch học Toán lớp 3',
+    'hay cho em lo trinh hoc toan lop 3',
+    'tôi muốn xem lộ trình môn toán lớp 3'
+  ];
+  for (const text of variants) {
+    const respond = createSession();
+    const intent = parse(text);
+    assert.deepEqual(intent, { topic: 'roadmap', subject: 'math', grade: 3 }, text);
+    const key = respond(intent);
+    assert.equal(key, 'roadmap', text);
+    assert.ok(replies.roadmap.length > 40);
+    assert.match(replies.roadmap, /Bảng nhân 3/);
+    assert.match(replies.roadmap, /Bảng chia 3/);
+    assert.match(replies.roadmap, /định hướng/i);
+  }
+
+  // Partial roadmap requests ask only the missing slot and remember roadmap.
+  const s1 = createSession();
+  assert.equal(s1(parse('lộ trình học toán')), 'grade');
+  assert.equal(s1(parse('lớp 3')), 'roadmap');
+
+  const s2 = createSession();
+  assert.equal(s2(parse('lộ trình lớp 3')), 'subject');
+  assert.equal(s2(parse('môn Toán')), 'roadmap');
+
+  // Out-of-scope / unsafe / negative roadmap requests remain safely blocked.
+  for (const bad of ['lộ trình toán lớp 4', 'lộ trình chế bom', 'lộ trình toán lớp -3']) {
+    const respond = createSession();
+    assert.equal(replies[respond(parse(bad))], outside, bad);
+  }
+
+  // UI renders 5 roadmap stages and hides them when moving to another topic.
+  const page = mockVoice(async () => fakeStream(), async () => new Response(new Uint8Array([1, 2])));
+  await page.type('hãy cho em lộ trình học toán lớp 3');
+  assert.equal(page.reply.textContent, replies.roadmap);
+  assert.equal(page['roadmap-stages'].hidden, false);
+  assert.equal(page['roadmap-stages'].children.length, 5);
+  await page.type('bảng nhân 3');
+  assert.equal(page['roadmap-stages'].hidden, true);
+  assert.equal(page.reply.textContent, replies.multiply);
+});
+
+test('no-silence guarantee: empty submit, unknown reply key, and malformed server payloads always show text', async () => {
+  const { replyText } = require('../web/voice-intent');
+  for (const key of Object.keys(replies)) {
+    assert.ok(typeof replyText(key) === 'string' && replyText(key).trim().length > 0, key);
+  }
+  assert.equal(replyText('nonexistent_key'), outside);
+  assert.equal(replyText(''), outside);
+  assert.equal(replyText(null), outside);
+
+  const page1 = mockVoice(async () => fakeStream(), async () => new Response('not-json{{{', { status: 200 }));
+  await page1.type('   ');
+  assert.ok(page1.reply.textContent.trim().length > 0);
+  await page1.mic.click();
+  page1.feed(makeVoicedPcm(4800, 16000, 4000));
+  await page1.mic.click();
+  assert.match(page1.reply.textContent, /lỗi định dạng/i);
+
+  const page2 = mockVoice(async () => fakeStream(), async () => Response.json({ wrongField: true }));
+  await page2.mic.click();
+  page2.feed(makeVoicedPcm(4800, 16000, 4000));
+  await page2.mic.click();
+  assert.match(page2.reply.textContent, /thiếu dữ liệu ý định/i);
+
+  const page3 = mockVoice(async () => fakeStream(), async () => new Response(JSON.stringify({ code: 'no_speech' }), { status: 422 }));
+  await page3.mic.click();
+  page3.feed(makeVoicedPcm(4800, 16000, 4000));
+  await page3.mic.click();
+  assert.match(page3.reply.textContent, /chưa nghe rõ/i);
+});
+
+test('resampling handles 44100 Hz and 48000 Hz AudioContexts, suspended resume, ScriptProcessor fallback, and PCM checks', async () => {
+  for (const deviceRate of [44100, 48000]) {
+    let uploadedLen = 0;
+    let resumed = 0;
+    let port;
+    class DeviceAudioContext {
+      sampleRate = deviceRate;
+      state = 'suspended';
+      audioWorklet = { async addModule() {} };
+      async resume() { resumed++; this.state = 'running'; }
+      close() { this.state = 'closed'; }
+      addEventListener() {}
+      removeEventListener() {}
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      async decodeAudioData(b) { return b; }
+      createBufferSource() { return { connect() {}, start() {} }; }
+    }
+    class AudioWorkletNode {
+      port = port = { close() {} };
+      disconnect() {}
+    }
+    const stream = fakeStream();
+    const page = openLesson({
+      AudioContext: DeviceAudioContext,
+      AudioWorkletNode,
+      navigator: { mediaDevices: { getUserMedia: async () => stream } },
+      fetch: async (url, { body, headers }) => {
+        if (typeof body !== 'string') {
+          assert.equal(headers['X-Audio-Sample-Rate'], '16000');
+          uploadedLen = body.length;
+          return Response.json({ intent: parse('bảng nhân 3') });
+        }
+        return new Response(new Uint8Array([1, 2]));
+      }
+    });
+    await page.mic.click();
+    assert.ok(resumed >= 1, `resume should be called for ${deviceRate}`);
+    assert.equal(page.mic['aria-pressed'], 'true');
+    assert.ok(page['voice-status'].textContent.includes(String(deviceRate)));
+    port.onmessage({ data: makeVoicedPcm(Math.floor(deviceRate * 0.5), deviceRate, 4000) });
+    await page.mic.click();
+    assert.ok(uploadedLen >= 7900 && uploadedLen <= 8100, `unexpected 16kHz len ${uploadedLen} from ${deviceRate}`);
+    assert.equal(page.reply.textContent, replies.multiply);
+    assert.ok(stream.track.stopped);
+  }
+
+  // ScriptProcessor fallback when AudioWorklet fails to load.
+  let proc = null;
+  let gainVal = 1;
+  class FallbackAudioContext {
+    sampleRate = 48000;
+    state = 'running';
+    audioWorklet = { async addModule() { throw new Error('worklet_blocked'); } };
+    destination = {};
+    async resume() {}
+    close() { this.state = 'closed'; }
+    addEventListener() {}
+    removeEventListener() {}
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createGain() { return { gain: { set value(v) { gainVal = v; } }, connect() {}, disconnect() {} }; }
+    createScriptProcessor() {
+      proc = { connect() {}, disconnect() {}, onaudioprocess: null };
+      return proc;
+    }
+    async decodeAudioData(b) { return b; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+  }
+  let fallbackSamples = 0;
+  const fbStream = fakeStream();
+  const fbPage = openLesson({
+    AudioContext: FallbackAudioContext,
+    navigator: { mediaDevices: { getUserMedia: async () => fbStream } },
+    fetch: async (url, { body }) => {
+      if (typeof body !== 'string') {
+        fallbackSamples = body.length;
+        return Response.json({ intent: parse('bảng chia 3') });
+      }
+      return new Response(new Uint8Array([1, 2]));
+    }
+  });
+  await fbPage.mic.click();
+  assert.equal(gainVal, 0);
+  const floats = new Float32Array(24000);
+  for (let i = 0; i < floats.length; i++) floats[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.25;
+  proc.onaudioprocess({ inputBuffer: { getChannelData: () => floats } });
+  await fbPage.mic.click();
+  assert.ok(fallbackSamples >= 7900 && fallbackSamples <= 8100);
+  assert.equal(fbPage.reply.textContent, replies.divide);
+
+  // Empty, too-short, and too-quiet PCM are blocked cleanly before upload.
+  const win = new Element();
+  let uploads = 0;
+  const p = openLesson({
+    window: win,
+    AudioContext: FallbackAudioContext,
+    navigator: { mediaDevices: { getUserMedia: async () => fakeStream() } },
+    fetch: async () => { uploads++; return Response.json({ intent: null }); }
+  });
+  assert.equal(win.mrbitLearningAudio.assessPcm(new Int16Array(0), 16000).reason, 'empty');
+  assert.equal(win.mrbitLearningAudio.assessPcm(makeVoicedPcm(1000, 16000, 4000), 16000).reason, 'too_short');
+  assert.equal(win.mrbitLearningAudio.assessPcm(new Int16Array(8000), 16000).reason, 'too_quiet');
+  await p.mic.click();
+  await p.mic.click();
+  assert.equal(uploads, 0);
+  assert.match(p.reply.textContent, /chưa thu được âm thanh/i);
+});
+
+test('getUserMedia errors and insecure context show clear Vietnamese messages and retry OverconstrainedError', async () => {
+  const win = Object.assign(new Element(), { isSecureContext: true });
+  let captured = [];
+  const p = openLesson({ window: win });
+  const helper = win.mrbitLearningAudio;
+  for (const name of ['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError', 'SecurityError']) {
+    const msg = helper.describeMicError({ name });
+    assert.ok(msg.length > 20 && /chữ/i.test(msg), name);
+    captured.push(msg);
+  }
+  assert.equal(new Set(captured).size, 5);
+  assert.match(helper.describeMicError(new Error('insecure_context')), /HTTPS/i);
+
+  // OverconstrainedError triggers one automatic retry with { audio: true }.
+  let calls = 0;
+  const retryStream = fakeStream();
+  const retryPage = mockVoice(async (constraints) => {
+    calls++;
+    if (calls === 1) throw Object.assign(new Error('bad'), { name: 'OverconstrainedError' });
+    assert.deepEqual(Object.keys(constraints), ['audio']);
+    assert.equal(constraints.audio, true);
+    return retryStream;
+  }, async () => Response.json({ intent: null }));
+  await retryPage.mic.click();
+  assert.equal(calls, 2);
+  assert.equal(retryPage.mic['aria-pressed'], 'true');
+  retryPage.document.hidden = true;
+  retryPage.document.onvisibilitychange();
+  assert.ok(retryStream.track.stopped);
 });

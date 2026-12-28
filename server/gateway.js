@@ -2406,6 +2406,16 @@ async function learningVoice(req, res, speech, rateHeaders) {
   let wav = null;
   try {
     if (req.headers['content-type'] === 'application/octet-stream') {
+      const rateHeader = req.headers['x-audio-sample-rate'];
+      const channelsHeader = req.headers['x-audio-channels'];
+      const encodingHeader = req.headers['x-audio-encoding'];
+      if (
+        (rateHeader !== undefined && String(rateHeader) !== String(AUDIO.sample_rate)) ||
+        (channelsHeader !== undefined && String(channelsHeader) !== String(AUDIO.channels)) ||
+        (encodingHeader !== undefined && String(encodingHeader).toLowerCase() !== AUDIO.format)
+      ) {
+        return sendJson(res, 400, { code: 'unsupported_audio_format' }, privacyHeaders);
+      }
       const limit = AUDIO.sample_rate * 2 * 12;
       pcm = await readBody(req, limit);
       if (!pcm.length || pcm.length % 2) return sendJson(res, 400, { code: 'invalid_pcm' }, privacyHeaders);
@@ -2434,6 +2444,9 @@ async function learningVoice(req, res, speech, rateHeaders) {
     if (res.destroyed || res.writableEnded) return;
     if (err.statusCode === 413) {
       return sendJson(res, 413, { code: 'payload_too_large' }, { ...privacyHeaders, Connection: 'close' });
+    }
+    if (err && (err.name === 'TimeoutError' || err.speechCode === 'timeout')) {
+      return sendJson(res, 504, { code: 'speech_timeout' }, privacyHeaders);
     }
     return sendJson(res, err.statusCode === 400 ? 400 : 502, { code: 'speech_failed' }, privacyHeaders);
   } finally {

@@ -49,7 +49,7 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
   transcript = 'private example unrelated to the lesson';
   assert.deepEqual(await (await post(pcm)).json(), { intent: null });
   assert.ok(!JSON.stringify(logs).includes(transcript));
-  for (const reply of ['ready', 'outside', 'sad']) {
+  for (const reply of ['ready', 'outside', 'sad', 'roadmap']) {
     const voice = await post({ reply });
     assert.equal(voice.headers.get('content-type'), 'audio/wav');
     assert.equal(voice.headers.get('cache-control'), 'no-store');
@@ -65,7 +65,7 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
     assert.equal(bad.status, 400);
     assert.equal(bad.headers.get('x-mrbit-audio-retained'), 'false');
   }
-  assert.deepEqual(speech, [replies.ready, replies.outside, replies.sad]);
+  assert.deepEqual(speech, [replies.ready, replies.outside, replies.sad, replies.roadmap]);
   const journal = await fetch(origin + '/journal', { headers: { Authorization: 'Bearer test-journal' } });
   const data = await journal.json();
   assert.equal(data.count, 0);
@@ -103,9 +103,17 @@ test('gateway bounds audio before ASR and suppresses provider errors and empty r
   const { post } = await start(t, {
     asr: () => {
       if (++calls === 1) return '';
+      if (calls === 2) throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
       throw new Error('private example');
     }
   });
+  const badRate = await post(Buffer.alloc(640), { 'X-Audio-Sample-Rate': '48000' });
+  assert.equal(badRate.status, 400);
+  assert.equal(badRate.headers.get('x-mrbit-audio-retained'), 'false');
+  assert.deepEqual(await badRate.json(), { code: 'unsupported_audio_format' });
+  const badEnc = await post(Buffer.alloc(640), { 'X-Audio-Encoding': 'mp3' });
+  assert.equal(badEnc.status, 400);
+  assert.equal(badEnc.headers.get('x-mrbit-audio-retained'), 'false');
   const invalid = await post(Buffer.alloc(1));
   assert.equal(invalid.status, 400);
   assert.equal(invalid.headers.get('x-mrbit-audio-retained'), 'false');
@@ -116,6 +124,10 @@ test('gateway bounds audio before ASR and suppresses provider errors and empty r
   const noSpeech = await post(Buffer.alloc(640));
   assert.equal(noSpeech.status, 422);
   assert.equal(noSpeech.headers.get('x-mrbit-audio-retained'), 'false');
+  const timedOut = await post(Buffer.alloc(640));
+  assert.equal(timedOut.status, 504);
+  assert.equal(timedOut.headers.get('x-mrbit-audio-retained'), 'false');
+  assert.deepEqual(await timedOut.json(), { code: 'speech_timeout' });
   const failed = await post(Buffer.alloc(640));
   assert.equal(failed.status, 502);
   assert.equal(failed.headers.get('x-mrbit-audio-retained'), 'false');

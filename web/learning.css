@@ -116,3 +116,26 @@ progress { display: block; margin-top: 6px; height: 12px; }
   .example, #luyen-tap { grid-column: 2; }
   .lesson-heading a { display: none; }
 }
+.roadmap-stages {
+  margin: 10px 0 12px;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+}
+.roadmap-stages li {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+.roadmap-stages li.is-ready {
+  background: #0d2f31;
+  border-color: #2dd4bf;
+}
+.roadmap-stages strong { color: #f8fafc; }
+.roadmap-stages small { color: #99f6e4; font-weight: 600; }
+.roadmap-stages li.is-upcoming small { color: #b4c1d5; }
+.roadmap-stages span { color: #cbd5e1; font-size: .92rem; }
