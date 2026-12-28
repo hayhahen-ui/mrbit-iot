@@ -6,23 +6,218 @@
   const input = document.getElementById('request');
   const reply = document.getElementById('reply');
   const tables = document.getElementById('tables');
+  const roadmapEl = document.getElementById('roadmap-stages');
   const respond = voiceIntent.createSession();
-  const sampleRate = 16000;
+  const targetSampleRate = 16000;
   const maxSeconds = 12;
+  const minDurationMs = 250;
+  const minRms = 64;
+  const minPeak = 128;
   const idle = 'Mic đang tắt';
   const micError = 'Thầy chưa nghe rõ. Em thử lại hoặc nhập bằng chữ nhé.';
+  const fallbackReply = 'Thầy chưa xử lý được lượt này. Em thử lại hoặc nhập bằng chữ như “Toán lớp 3”, “lộ trình học Toán lớp 3”, “bảng nhân 3” nhé.';
   let current;
+
+  function clampPcm16(value) {
+    if (!Number.isFinite(value)) return 0;
+    return Math.max(-32768, Math.min(32767, Math.round(value)));
+  }
+
+  function resamplePcm16(inputSamples, fromRate, toRate = targetSampleRate) {
+    if (!inputSamples || !inputSamples.length) return new Int16Array(0);
+    const srcRate = Number(fromRate) > 0 ? Number(fromRate) : toRate;
+    const dstRate = Number(toRate) > 0 ? Number(toRate) : targetSampleRate;
+    if (srcRate === dstRate) {
+      const out = new Int16Array(inputSamples.length);
+      for (let i = 0; i < inputSamples.length; i++) out[i] = clampPcm16(inputSamples[i]);
+      return out;
+    }
+    const ratio = srcRate / dstRate;
+    const outLength = Math.max(1, Math.floor(inputSamples.length / ratio));
+    const out = new Int16Array(outLength);
+    if (ratio > 1) {
+      // Box-average downsampling reduces aliasing from 44.1/48 kHz device mics.
+      for (let i = 0; i < outLength; i++) {
+        const start = i * ratio;
+        const end = Math.min(inputSamples.length, (i + 1) * ratio);
+        const first = Math.floor(start);
+        const last = Math.min(inputSamples.length - 1, Math.floor(end));
+        let sum = 0;
+        let weight = 0;
+        for (let j = first; j <= last; j++) {
+          const left = Math.max(start, j);
+          const right = Math.min(end, j + 1);
+          const w = Math.max(0, right - left);
+          if (w > 0) {
+            sum += inputSamples[j] * w;
+            weight += w;
+          }
+        }
+        out[i] = weight > 0 ? clampPcm16(sum / weight) : 0;
+      }
+    } else {
+      for (let i = 0; i < outLength; i++) {
+        const pos = i * ratio;
+        const idx = Math.min(inputSamples.length - 1, Math.floor(pos));
+        const next = Math.min(inputSamples.length - 1, idx + 1);
+        const frac = pos - idx;
+        out[i] = clampPcm16(inputSamples[idx] + (inputSamples[next] - inputSamples[idx]) * frac);
+      }
+    }
+    return out;
+  }
+
+  function assessPcm(pcm, sampleRate = targetSampleRate) {
+    if (!pcm || !pcm.length) {
+      return { ok: false, reason: 'empty', message: 'Thầy chưa thu được âm thanh nào. Em bấm mic, nói gần hơn hoặc nhập bằng chữ nhé.' };
+    }
+    const minSamples = Math.floor((sampleRate * minDurationMs) / 1000);
+    if (pcm.length < minSamples) {
+      return { ok: false, reason: 'too_short', message: 'Em nói hơi ngắn nên thầy chưa nghe kịp. Em bấm mic nói rõ hơn hoặc nhập bằng chữ nhé.' };
+    }
+    let sum = 0;
+    let squares = 0;
+    let peak = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const sample = pcm[i];
+      sum += sample;
+      squares += sample * sample;
+      const abs = Math.abs(sample);
+      if (abs > peak) peak = abs;
+    }
+    const mean = sum / pcm.length;
+    const acRms = Math.sqrt(Math.max(0, squares / pcm.length - mean * mean));
+    if (peak === 0) {
+      return { ok: false, reason: 'all_zero', message: 'Micro chỉ gửi tín hiệu im lặng (toàn số 0). Em kiểm tra micro, tắt chế độ câm rồi thử lại, hoặc nhập bằng chữ nhé.' };
+    }
+    if (peak < minPeak || acRms < minRms) {
+      return { ok: false, reason: 'too_quiet', message: 'Âm thanh hơi nhỏ nên thầy chưa nghe rõ. Em kiểm tra mic, nói gần hơn hoặc nhập bằng chữ nhé.' };
+    }
+    return { ok: true, durationMs: Math.round((pcm.length * 1000) / sampleRate), rms: Math.round(acRms), peak };
+  }
+
+  function describeMicError(err) {
+    const name = err && err.name ? String(err.name) : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Trình duyệt chưa được phép dùng micro. Em mở quyền micro cho trang này rồi thử lại, hoặc nhập bằng chữ nhé.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'Chưa tìm thấy micro trên thiết bị. Em kiểm tra tai nghe/micro rồi thử lại, hoặc nhập bằng chữ nhé.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'Micro đang bị ứng dụng khác dùng hoặc tạm lỗi. Em đóng ứng dụng kia rồi thử lại, hoặc nhập bằng chữ nhé.';
+    }
+    if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+      return 'Micro chưa hỗ trợ cấu hình âm thanh yêu cầu. Em thử lại hoặc nhập bằng chữ nhé.';
+    }
+    if (name === 'SecurityError') {
+      return 'Trình duyệt chặn micro vì lý do bảo mật (cần kết nối HTTPS). Em vẫn có thể nhập bằng chữ nhé.';
+    }
+    if (name === 'AbortError') {
+      return 'Đã dừng mở micro giữa chừng. Em bấm lại để thử hoặc nhập bằng chữ nhé.';
+    }
+    if (err && err.message === 'insecure_context') {
+      return 'Trang chưa chạy trên kết nối bảo mật HTTPS nên trình duyệt không mở micro. Em vẫn có thể nhập bằng chữ nhé.';
+    }
+    if (err && err.message === 'no_media_devices') {
+      return 'Trình duyệt này chưa hỗ trợ micro trực tiếp. Em dùng Chrome/Safari mới hoặc nhập bằng chữ nhé.';
+    }
+    if (err && err.message === 'audio_closed') {
+      return 'Âm thanh trình duyệt đã bị đóng. Em bấm lại nút mic hoặc nhập bằng chữ nhé.';
+    }
+    if (err && err.message === 'no_capture_backend') {
+      return 'Trình duyệt chưa hỗ trợ thu âm trực tiếp. Em hãy nhập câu hỏi bằng chữ nhé.';
+    }
+    return micError;
+  }
+
+  function describeHttpError(statusCode, code) {
+    if (statusCode === 401 || statusCode === 403) {
+      return 'Cần đăng nhập ở trang Dịch để dùng mic. Em vẫn có thể nhập bằng chữ.';
+    }
+    if (statusCode === 503) {
+      return 'Nhận dạng giọng nói chưa sẵn sàng trên máy chủ. Em nhập bằng chữ nhé.';
+    }
+    if (statusCode === 422 || code === 'no_speech') {
+      return 'Thầy chưa nghe rõ chữ nào. Em nói gần micro hơn hoặc nhập bằng chữ nhé.';
+    }
+    if (statusCode === 413 || code === 'payload_too_large') {
+      return 'Lượt nói hơi dài (tối đa 12 giây). Em nói ngắn lại hoặc nhập bằng chữ nhé.';
+    }
+    if (statusCode === 429) {
+      return 'Em gửi hơi nhanh rồi. Nghỉ vài giây rồi thử lại hoặc nhập bằng chữ nhé.';
+    }
+    if (statusCode === 400 || code === 'unsupported_audio_format' || code === 'invalid_pcm') {
+      return 'Định dạng âm thanh chưa hợp lệ. Em thử nói lại hoặc nhập bằng chữ nhé.';
+    }
+    if (statusCode === 504 || code === 'speech_timeout') {
+      return 'Máy chủ nhận giọng phản hồi chậm. Em thử lại hoặc nhập bằng chữ nhé.';
+    }
+    if (statusCode >= 500) {
+      return 'Dịch vụ nhận giọng đang bận. Em thử lại sau hoặc nhập bằng chữ nhé.';
+    }
+    return micError;
+  }
+
+  function ensureReplyText(text) {
+    const clean = typeof text === 'string' && text.trim() ? text.trim() : fallbackReply;
+    reply.textContent = clean;
+    return clean;
+  }
+
+  function renderRoadmap(visible) {
+    if (!roadmapEl) return;
+    roadmapEl.replaceChildren();
+    if (!visible || !voiceIntent.roadmaps || !Array.isArray(voiceIntent.roadmaps.math3)) {
+      roadmapEl.hidden = true;
+      return;
+    }
+    for (const item of voiceIntent.roadmaps.math3) {
+      const li = document.createElement('li');
+      li.className = item.status === 'ready' ? 'is-ready' : 'is-upcoming';
+      const title = document.createElement('strong');
+      title.textContent = `Chặng ${item.stage}: ${item.title}`;
+      const badge = document.createElement('small');
+      badge.textContent = item.badge;
+      const goal = document.createElement('span');
+      goal.textContent = item.goal;
+      li.append(title, badge, goal);
+      roadmapEl.append(li);
+    }
+    roadmapEl.hidden = false;
+  }
 
   function stopMic(turn, wipe = true) {
     clearTimeout(turn.timer);
-    turn.stream?.getTracks().forEach(track => track.stop());
-    turn.stream = null;
-    turn.source?.disconnect();
-    turn.source = null;
+    turn.timer = null;
+    if (turn.audio && turn.audioStateHandler) {
+      try {
+        turn.audio.removeEventListener?.('statechange', turn.audioStateHandler);
+      } catch {
+        // ignore listener cleanup errors
+      }
+      turn.audioStateHandler = null;
+    }
+    if (turn.stream) {
+      turn.stream.getTracks().forEach(track => {
+        track.onended = null;
+        try { track.stop(); } catch { /* ignore */ }
+      });
+      turn.stream = null;
+    }
+    if (turn.source) {
+      try { turn.source.disconnect(); } catch { /* ignore */ }
+      turn.source = null;
+    }
     if (turn.node) {
-      turn.node.port.close();
-      turn.node.disconnect();
+      try { turn.node.port?.close?.(); } catch { /* ignore */ }
+      try { turn.node.onaudioprocess = null; } catch { /* ignore */ }
+      try { turn.node.disconnect(); } catch { /* ignore */ }
       turn.node = null;
+    }
+    if (turn.sink) {
+      try { turn.sink.disconnect(); } catch { /* ignore */ }
+      turn.sink = null;
     }
     if (wipe && turn.pcm) turn.pcm.fill(0);
     turn.pcm = null;
@@ -30,43 +225,83 @@
     mic.textContent = 'Bật mic';
   }
 
-  function cancel(message = idle) {
+  function cancel(message = idle, updateReply = false) {
     const turn = current;
     current = null;
     if (turn) {
       turn.controller.abort();
-      stopMic(turn);
-      turn.audio?.close();
-      window.speechSynthesis?.cancel();
+      stopMic(turn, true);
+      if (turn.audio) {
+        try { turn.audio.close?.(); } catch { /* ignore */ }
+      }
+      try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
     }
-    status.textContent = message;
+    status.textContent = message || idle;
+    if (updateReply) ensureReplyText(message);
+  }
+
+  function createAudioContext() {
+    if (typeof AudioContext !== 'function') return null;
+    try {
+      return new AudioContext({ sampleRate: targetSampleRate });
+    } catch {
+      try {
+        return new AudioContext();
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  async function ensureAudioRunning(audio) {
+    if (!audio) return false;
+    if (audio.state === 'closed') throw new Error('audio_closed');
+    if ((audio.state === 'suspended' || audio.state === 'interrupted') && typeof audio.resume === 'function') {
+      await audio.resume();
+    }
+    if (audio.state === 'closed') throw new Error('audio_closed');
+    return audio.state === 'running';
   }
 
   function begin() {
     cancel();
     const turn = { controller: new AbortController() };
     current = turn;
-    // Unlock playback in the button gesture, before waiting for a network reply.
-    try {
-      turn.audio = new AudioContext({ sampleRate });
+    // Unlock AudioContext inside the user gesture before awaiting network/mic.
+    turn.audio = createAudioContext();
+    if (turn.audio && (turn.audio.state === 'suspended' || turn.audio.state === 'interrupted') && typeof turn.audio.resume === 'function') {
       turn.audio.resume().catch(() => {});
-    } catch {
-      // Typed requests still work without Web Audio.
     }
     return turn;
   }
 
-  async function gateway(turn, type, body) {
+  async function gateway(turn, headers, body) {
+    const signals = [turn.controller.signal];
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      signals.push(AbortSignal.timeout(25000));
+    }
+    const signal = signals.length > 1 && typeof AbortSignal.any === 'function'
+      ? AbortSignal.any(signals)
+      : turn.controller.signal;
     const response = await fetch('/api/learning/voice', {
       method: 'POST',
-      headers: { 'Content-Type': type },
+      headers,
       body,
-      signal: AbortSignal.any([turn.controller.signal, AbortSignal.timeout(25000)])
+      signal
     });
+    if (!response) throw new Error('empty_response');
     if (!response.ok) {
-      if ([401, 403].includes(response.status)) turn.authRequired = true;
-      if (response.status === 503) turn.unavailable = true;
-      throw new Error('speech unavailable');
+      let code = '';
+      try {
+        const errBody = await response.json();
+        if (errBody && typeof errBody.code === 'string') code = errBody.code;
+      } catch {
+        // ignore non-JSON error body
+      }
+      const err = new Error(code || 'speech_unavailable');
+      err.httpStatus = response.status;
+      err.serverCode = code;
+      throw err;
     }
     return response;
   }
@@ -75,6 +310,10 @@
     const failed = () => {
       if (current === turn) status.textContent = 'Chưa phát được tiếng. Em đọc câu trả lời trên màn hình nhé.';
     };
+    if (typeof SpeechSynthesisUtterance !== 'function' || !window.speechSynthesis || typeof window.speechSynthesis.speak !== 'function') {
+      failed();
+      return;
+    }
     try {
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'vi-VN';
@@ -86,25 +325,40 @@
   }
 
   async function answer(turn, intent) {
-    const key = respond(intent);
-    const text = voiceIntent.replies[key];
-    reply.textContent = text;
+    let key = 'outside';
+    try {
+      key = respond(intent);
+    } catch {
+      key = 'outside';
+    }
+    const text = ensureReplyText(
+      typeof voiceIntent.replyText === 'function' ? voiceIntent.replyText(key) : voiceIntent.replies[key]
+    );
     status.textContent = idle;
-    tables.dataset.topic = key;
+    if (tables && tables.dataset) tables.dataset.topic = key;
+    renderRoadmap(key === 'roadmap');
     if (key === 'multiply' || key === 'divide') {
-      tables.scrollIntoView({ block: 'nearest' });
+      tables?.scrollIntoView?.({ block: 'nearest' });
     } else if (key === 'practice') {
-      document.getElementById('luyen-tap').scrollIntoView({ block: 'nearest' });
+      document.getElementById('luyen-tap')?.scrollIntoView?.({ block: 'nearest' });
     } else if (key === 'lesson') {
-      document.getElementById('bai-5').scrollIntoView({ block: 'nearest' });
+      document.getElementById('bai-5')?.scrollIntoView?.({ block: 'nearest' });
+    } else if (key === 'roadmap') {
+      roadmapEl?.scrollIntoView?.({ block: 'nearest' });
     }
 
     if (!turn.audio) return speakLocally(turn, text);
     try {
-      const response = await gateway(turn, 'application/json', JSON.stringify({ reply: key }));
+      await ensureAudioRunning(turn.audio);
+      if (current !== turn) return;
+      const response = await gateway(
+        turn,
+        { 'Content-Type': 'application/json' },
+        JSON.stringify({ reply: key })
+      );
       const buffer = await turn.audio.decodeAudioData(await response.arrayBuffer());
       if (current !== turn) return;
-      if (turn.audio.state !== 'running') throw new Error('playback blocked');
+      if (turn.audio.state !== 'running') throw new Error('playback_blocked');
       const player = turn.audio.createBufferSource();
       player.buffer = buffer;
       player.connect(turn.audio.destination);
@@ -116,22 +370,133 @@
 
   async function finish(turn) {
     if (current !== turn || !turn.pcm) return;
-    const pcm = turn.pcm.subarray(0, turn.length);
+    const rawPcm = turn.pcm.subarray(0, turn.length);
+    const inputRate = turn.inputSampleRate || targetSampleRate;
     stopMic(turn, false);
     status.textContent = 'Đã tắt mic. Thầy đang xử lý…';
+    let pcm16 = null;
     try {
-      if (!pcm.length) throw new Error('no audio');
-      const response = await gateway(turn, 'application/octet-stream', pcm);
-      const { intent } = await response.json();
-      if (current === turn) await answer(turn, intent);
-    } catch {
+      pcm16 = resamplePcm16(rawPcm, inputRate, targetSampleRate);
+      const check = assessPcm(pcm16, targetSampleRate);
+      if (!check.ok) {
+        return cancel(check.message, true);
+      }
+      const response = await gateway(
+        turn,
+        {
+          'Content-Type': 'application/octet-stream',
+          'X-Audio-Sample-Rate': String(targetSampleRate),
+          'X-Audio-Channels': '1',
+          'X-Audio-Encoding': 'pcm16'
+        },
+        pcm16
+      );
+      let payload;
+      try {
+        payload = await response.json();
+      } catch {
+        return cancel('Phản hồi nhận giọng bị lỗi định dạng. Em thử lại hoặc nhập bằng chữ nhé.', true);
+      }
+      if (!payload || typeof payload !== 'object' || !Object.hasOwn(payload, 'intent')) {
+        return cancel('Phản hồi nhận giọng thiếu dữ liệu ý định. Em thử lại hoặc nhập bằng chữ nhé.', true);
+      }
+      if (current === turn) await answer(turn, payload.intent);
+    } catch (err) {
       if (current !== turn) return;
-      if (turn.authRequired) return cancel('Cần đăng nhập ở trang Dịch để dùng mic. Em vẫn có thể nhập bằng chữ.');
-      if (turn.unavailable) return cancel('Nhận dạng giọng nói chưa sẵn sàng. Em nhập bằng chữ nhé.');
-      cancel(micError);
+      if (err && err.name === 'TimeoutError') {
+        return cancel(describeHttpError(504, 'speech_timeout'), true);
+      }
+      if (err && Number.isInteger(err.httpStatus)) {
+        return cancel(describeHttpError(err.httpStatus, err.serverCode), true);
+      }
+      if (err && err.name === 'TypeError') {
+        return cancel('Mạng tạm thời gián đoạn. Em thử lại hoặc nhập bằng chữ nhé.', true);
+      }
+      cancel(micError, true);
     } finally {
-      pcm.fill(0);
+      rawPcm.fill(0);
+      if (pcm16) pcm16.fill(0);
     }
+  }
+
+  async function requestMicStream() {
+    const media = typeof navigator !== 'undefined' ? navigator.mediaDevices : null;
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      throw new Error('insecure_context');
+    }
+    if (!media || typeof media.getUserMedia !== 'function') {
+      throw new Error('no_media_devices');
+    }
+    try {
+      return await media.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true }
+      });
+    } catch (err) {
+      if (err && (err.name === 'OverconstrainedError' || err.name === 'ConstraintNotSatisfiedError')) {
+        return media.getUserMedia({ audio: true });
+      }
+      throw err;
+    }
+  }
+
+  async function setupCaptureNode(turn, inputRate) {
+    const pushChunk = (chunk) => {
+      if (!turn.pcm || !chunk || !chunk.length) return;
+      const room = turn.pcm.length - turn.length;
+      if (room <= 0) return;
+      const slice = chunk.length > room ? chunk.subarray(0, room) : chunk;
+      turn.pcm.set(slice, turn.length);
+      turn.length += slice.length;
+      if (turn.length >= turn.pcm.length) finish(turn);
+    };
+    const failed = () => {
+      if (current === turn && turn.stream) cancel(micError, true);
+    };
+
+    if (turn.audio.audioWorklet && typeof turn.audio.audioWorklet.addModule === 'function' && typeof AudioWorkletNode === 'function') {
+      try {
+        await turn.audio.audioWorklet.addModule('/learning-mic.js');
+        if (current !== turn) return false;
+        turn.node = new AudioWorkletNode(turn.audio, 'learning-mic', { numberOfOutputs: 0 });
+        turn.node.onprocessorerror = failed;
+        turn.node.port.onmessage = ({ data }) => pushChunk(data);
+        turn.source.connect(turn.node);
+        return true;
+      } catch {
+        // Fall through to ScriptProcessorNode fallback if AudioWorklet is unavailable.
+      }
+    }
+
+    if (typeof turn.audio.createScriptProcessor === 'function') {
+      const processor = turn.audio.createScriptProcessor(4096, 1, 1);
+      const gain = typeof turn.audio.createGain === 'function' ? turn.audio.createGain() : null;
+      if (gain && gain.gain) gain.gain.value = 0;
+      processor.onaudioprocess = (event) => {
+        if (!turn.pcm || !event || !event.inputBuffer) return;
+        const floatSamples = event.inputBuffer.getChannelData(0);
+        const pcm = new Int16Array(floatSamples.length);
+        for (let i = 0; i < floatSamples.length; i++) {
+          const val = floatSamples[i];
+          if (!Number.isFinite(val)) pcm[i] = 0;
+          else {
+            const clamped = Math.max(-1, Math.min(1, val));
+            pcm[i] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+          }
+        }
+        pushChunk(pcm);
+        pcm.fill(0);
+      };
+      turn.node = processor;
+      turn.sink = gain;
+      turn.source.connect(processor);
+      if (gain && turn.audio.destination) {
+        processor.connect(gain);
+        gain.connect(turn.audio.destination);
+      }
+      return true;
+    }
+
+    throw new Error('no_capture_backend');
   }
 
   async function listen() {
@@ -140,39 +505,46 @@
     mic.textContent = 'Hủy';
     status.textContent = 'Đang mở mic…';
     try {
-      if (turn.audio.sampleRate !== sampleRate) throw new Error('unsupported sample rate');
-      await turn.audio.audioWorklet.addModule('/learning-mic.js');
-      if (current !== turn) return;
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+      if (!turn.audio) throw new Error('no_capture_backend');
+      const stream = await requestMicStream();
       if (current !== turn) {
-        stream.getTracks().forEach(track => track.stop());
+        stream.getTracks().forEach(track => { try { track.stop(); } catch { /* ignore */ } });
         return;
       }
       turn.stream = stream;
+      const track = stream.getAudioTracks()[0];
+      const trackSettings = track && typeof track.getSettings === 'function' ? track.getSettings() : {};
+      await ensureAudioRunning(turn.audio);
+      if (current !== turn) return;
+
+      const inputRate = Number(turn.audio.sampleRate) || Number(trackSettings.sampleRate) || targetSampleRate;
+      turn.inputSampleRate = inputRate;
+      turn.audioStateHandler = () => {
+        if (current === turn && turn.stream && turn.audio && (turn.audio.state === 'closed' || turn.audio.state === 'interrupted')) {
+          cancel('Luồng âm thanh bị gián đoạn. Em bấm lại mic hoặc nhập bằng chữ nhé.', true);
+        }
+      };
+      turn.audio.addEventListener?.('statechange', turn.audioStateHandler);
+
       const failed = () => {
-        if (current === turn && turn.stream) cancel(micError);
+        if (current === turn && turn.stream) cancel('Micro đã ngắt kết nối. Em kiểm tra mic rồi thử lại nhé.', true);
       };
-      stream.getAudioTracks()[0].onended = failed;
+      if (track) track.onended = failed;
+
       turn.source = turn.audio.createMediaStreamSource(stream);
-      turn.node = new AudioWorkletNode(turn.audio, 'learning-mic', { numberOfOutputs: 0 });
-      turn.node.onprocessorerror = failed;
-      turn.pcm = new Int16Array(sampleRate * maxSeconds);
+      turn.pcm = new Int16Array(Math.ceil(inputRate * maxSeconds));
       turn.length = 0;
-      turn.node.port.onmessage = ({ data }) => {
-        if (!turn.pcm) return;
-        const chunk = data.subarray(0, turn.pcm.length - turn.length);
-        turn.pcm.set(chunk, turn.length);
-        turn.length += chunk.length;
-        if (turn.length === turn.pcm.length) finish(turn);
-      };
-      turn.source.connect(turn.node);
+
+      const ready = await setupCaptureNode(turn, inputRate);
+      if (!ready || current !== turn) return;
+
       turn.timer = setTimeout(() => finish(turn), maxSeconds * 1000);
       turn.opening = false;
       mic.setAttribute('aria-pressed', 'true');
       mic.textContent = 'Dừng mic';
-      status.textContent = 'Đang nghe… Bấm để dừng.';
-    } catch {
-      if (current === turn) cancel(micError);
+      status.textContent = `Đang nghe (${inputRate} Hz → 16 kHz)… Bấm để dừng.`;
+    } catch (err) {
+      if (current === turn) cancel(describeMicError(err), true);
     }
   }
 
@@ -186,11 +558,26 @@
     event.preventDefault();
     const text = input.value.trim();
     input.value = '';
-    if (text) return answer(begin(), voiceIntent.parse(text));
+    if (!text) {
+      ensureReplyText('Em hãy gõ hoặc nói câu hỏi, ví dụ “Toán lớp 3” hoặc “lộ trình học Toán lớp 3” nhé.');
+      status.textContent = idle;
+      return;
+    }
+    return answer(begin(), voiceIntent.parse(text));
   });
 
   window.addEventListener('pagehide', () => cancel());
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) cancel();
   });
+
+  if (typeof window !== 'undefined') {
+    window.mrbitLearningAudio = Object.freeze({
+      targetSampleRate,
+      resamplePcm16,
+      assessPcm,
+      describeMicError,
+      describeHttpError
+    });
+  }
 })();
