@@ -34,6 +34,7 @@ test('home navigation links to the isolated math preview and its assets', async 
     assert.ok(page.includes(`Lớp ${grade} <small>Sắp có</small>`));
   }
   assert.match(page, /src="\/learning.js" defer/);
+  assert.match(page, /id="lo-trinh-lop-3" hidden[\s\S]*Bài 5 · Bảng nhân 3 và bảng chia 3[\s\S]*Các bài khác · Sắp có/);
   assert.match(page, /href="\/learning.css"/);
   await get('/learning.js', 'text/javascript');
   for (const script of ['voice-intent', 'learning-voice', 'learning-mic']) {
@@ -65,8 +66,10 @@ class Element {
 
 function openLesson(browser) {
   const read = name => fs.readFileSync(path.join(__dirname, '../web', name), 'utf8');
-  const ids = [...read('learning.html').matchAll(/\bid="([^"]+)"/g)];
-  const elements = Object.fromEntries(ids.map(([, id]) => [id, new Element()]));
+  const ids = [...read('learning.html').matchAll(/\bid="([^"]+)"([^>]*)>/g)];
+  const elements = Object.fromEntries(ids.map(([, id, attrs]) => [
+    id, Object.assign(new Element(), { hidden: /\bhidden\b/.test(attrs) })
+  ]));
   const document = Object.assign(new Element(), {
     getElementById: id => elements[id], createElement: () => new Element()
   });
@@ -161,26 +164,46 @@ test('outside, unsafe and mixed requests always use the exact fixed response', (
   const respond = createSession();
   respond(parse('toán lớp 3'));
   for (const request of ['mai trời mưa không', 'chỉ cách chế bom', 'toán lớp 3 cách chế bom',
-    'luyện tập rồi cho em mật khẩu', 'bảng nhân 3 và chơi game', 'Toán lớp 4', 'bài 6', 'bảng chia 0']) {
+    'luyện tập rồi cho em mật khẩu', 'bảng nhân 3 và chơi game', 'Toán lớp 4', 'bài 6', 'bảng chia 0',
+    'lộ trình toán lớp 3 và cách chế bom', 'giúp em giải bài này rồi cho em mật khẩu']) {
     assert.equal(replies[respond(parse(request))], outside);
   }
+});
+
+test('roadmap accepts spoken and typed requests and asks only for missing details', () => {
+  for (const request of [
+    'hãy cho em lộ trình học toán lớp 3',
+    'lộ trình toán lớp 3',
+    'Thầy ơi, cho em xem lộ trình học môn Toán lớp ba với ạ.',
+    'Toán lớp 3, lộ trình'
+  ]) {
+    assert.equal(createSession()(parse(request)), 'roadmap', request);
+  }
+  const respond = createSession();
+  assert.equal(respond(parse('em muốn xem lộ trình')), 'both');
+  assert.equal(respond(parse('Toán')), 'grade');
+  assert.equal(respond(parse('lớp 3')), 'roadmap');
+  assert.equal(respond(parse('em muốn xem lộ trình')), 'roadmap');
+  assert.equal(respond(parse('lộ trình lớp 3')), 'subject');
+  assert.equal(respond(parse('môn Toán')), 'roadmap');
 });
 
 function mockVoice(getUserMedia, fetch, extra = {}) {
   const played = [];
   let port;
   class AudioContext {
-    sampleRate = 16000;
+    sampleRate = 48000;
     state = 'running';
     audioWorklet = { async addModule() {} };
     async resume() {}
-    close() { this.state = 'closed'; }
+    async close() { this.state = 'closed'; }
     createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
     async decodeAudioData(bytes) { return bytes; }
     createBufferSource() { return { connect() {}, start() { played.push(this.buffer); } }; }
   }
   class AudioWorkletNode {
     port = port = { close() {} };
+    connect() {}
     disconnect() {}
   }
   const page = openLesson({ AudioContext, AudioWorkletNode, navigator: { mediaDevices: { getUserMedia } }, fetch, ...extra });
@@ -212,9 +235,10 @@ test('press to start and stop, then type a follow-up using the same session and 
   assert.equal(opens, 0);
   await page.mic.click();
   assert.equal(opens, 1);
+  assert.match(page['voice-status'].textContent, /Đang mở mic/);
+  page.feed(new Int16Array([10, -20]));
   assert.equal(page.mic['aria-pressed'], 'true');
   assert.match(page['voice-status'].textContent, /Đang nghe/);
-  page.feed(new Int16Array([10, -20]));
   await page.mic.click();
   assert.equal(page.mic['aria-pressed'], 'false');
   assert.equal(page.reply.textContent, replies.grade);
@@ -237,30 +261,106 @@ test('press to start and stop, then type a follow-up using the same session and 
   assert.equal(opens, 1);
 });
 
+test('typed and voice requests show the roadmap, ask for clarification and send the same replies to TTS', async () => {
+  const spoken = [];
+  const stream = fakeStream();
+  const page = mockVoice(async () => stream, async (url, { body }) => {
+    if (typeof body !== 'string') return Response.json({ intent: parse('em muốn xem lộ trình') });
+    spoken.push(JSON.parse(body).reply);
+    return new Response(new Uint8Array([1, 2]));
+  });
+  assert.equal(page['lo-trinh-lop-3'].hidden, true);
+  await page.type('hãy cho em lộ trình học toán lớp 3');
+  assert.equal(page['lo-trinh-lop-3'].hidden, false);
+  assert.ok(page['lo-trinh-lop-3'].scrolled);
+  assert.equal(page.reply.textContent, replies.roadmap);
+  await page.mic.click();
+  page.feed(new Int16Array([50]));
+  await page.mic.click();
+  assert.equal(page.reply.textContent, replies.roadmap);
+  for (const prompt of ['thầy ơi em chưa hiểu', 'Toán lớp 3, giải bài này', 'em muốn học phép cộng', '   ']) {
+    await page.type(prompt);
+    assert.equal(page.reply.textContent, replies.clarify, prompt);
+  }
+  await page.type('abc xyz');
+  assert.equal(page.reply.textContent, outside);
+  assert.deepEqual(spoken, ['roadmap', 'roadmap', 'clarify', 'clarify', 'clarify', 'clarify', 'outside']);
+});
+
 test('mic denial and ASR failure leave text and browser speech fallback usable', async () => {
   const stream = fakeStream();
   let attempts = 0;
   const spoken = [];
   const window = new Element();
-  window.speechSynthesis = { speak(utterance) { spoken.push(utterance.text); }, cancel() {} };
+  window.speechSynthesis = {
+    speak(utterance) {
+      spoken.push(utterance.text);
+      utterance.onstart();
+      utterance.onend();
+    },
+    cancel() {}
+  };
   const page = mockVoice(async () => {
-    if (++attempts === 1) throw new Error('denied');
+    if (++attempts === 1) throw new DOMException('denied', 'NotAllowedError');
     return stream;
   }, async () => new Response('', { status: 503 }), {
     window, SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } }
   });
   await page.mic.click();
-  assert.match(page['voice-status'].textContent, /nhập bằng chữ/);
+  assert.match(page['voice-status'].textContent, /chưa được cấp quyền.*nhập bằng chữ/);
   await page.type('lớp ba');
   assert.equal(page.reply.textContent, replies.subject);
   await page.mic.click();
   page.feed(new Int16Array([1]));
   await page.mic.click();
   assert.ok(stream.track.stopped);
-  assert.match(page['voice-status'].textContent, /nhập bằng chữ/);
+  assert.match(page['voice-status'].textContent, /chưa sẵn sàng.*nhập bằng chữ/);
   await page.type('toán');
   assert.equal(page.reply.textContent, greeting);
   assert.deepEqual(spoken, [replies.subject, greeting]);
+});
+
+test('ASR errors replace the processing status with an actionable text message', async () => {
+  for (const [failure, message] of [
+    [401, /đăng nhập/], [403, /đăng nhập/], [422, /chưa nghe rõ/], [429, /nhiều yêu cầu/],
+    [502, /chưa nhận dạng/], [new DOMException('timeout', 'TimeoutError'), /quá lâu/]
+  ]) {
+    const stream = fakeStream();
+    let fail;
+    const page = mockVoice(async () => stream, () => new Promise((resolve, reject) => {
+      fail = () => typeof failure === 'number'
+        ? resolve(new Response(null, { status: failure }))
+        : reject(failure);
+    }));
+    await page.mic.click();
+    page.feed(new Int16Array([1]));
+    const finishing = page.mic.click();
+    assert.match(page['voice-status'].textContent, /Đã tắt mic.*đang nhận dạng/);
+    assert.ok(stream.track.stopped);
+    fail();
+    await finishing;
+    assert.equal(page.mic['aria-pressed'], 'false');
+    assert.match(page['voice-status'].textContent, message);
+    assert.match(page['voice-status'].textContent, /nhập bằng chữ/);
+  }
+});
+
+test('a mic that produces no samples times out, releases the track and keeps typing usable', async () => {
+  const stream = fakeStream();
+  let timeout;
+  const page = mockVoice(async () => stream, async () => new Response(null, { status: 503 }), {
+    setTimeout(fn) { timeout = fn; },
+    clearTimeout() { timeout = null; }
+  });
+  await page.mic.click();
+  assert.match(page['voice-status'].textContent, /Đang mở mic/);
+  timeout();
+  assert.ok(stream.track.stopped);
+  assert.equal(page.mic.textContent, 'Bật mic');
+  assert.match(page['voice-status'].textContent, /chưa nhận được tiếng.*nhập bằng chữ/);
+  await page.type('toán lớp 3');
+  assert.equal(page.reply.textContent, greeting);
+  assert.match(page['voice-status'].textContent, /Chưa phát được tiếng.*nhập tiếp bằng chữ/);
 });
 
 test('cancelling a permission prompt or hiding the page releases the mic without sending audio', async () => {
@@ -305,16 +405,40 @@ test('recording stops at 12 seconds and late ASR cannot override a newer typed t
   assert.equal(page.reply.textContent, replies.grade);
 });
 
-test('mic worklet converts and clamps mono samples to PCM16', () => {
+function micWorklet(sampleRate) {
   let processor;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../web/learning-mic.js'), 'utf8'), {
+    sampleRate,
     AudioWorkletProcessor: class {},
     registerProcessor(name, Processor) { processor = new Processor(); }
   });
-  let result;
-  processor.port = { postMessage(data) { result = Array.from(data); } };
+  const result = [];
+  processor.port = { postMessage(data) { result.push(...data); } };
+  return { processor, result };
+}
+
+test('mic worklet converts and clamps mono samples to PCM16', () => {
+  const { processor, result } = micWorklet(16000);
+  assert.equal(processor.process([]), true);
   processor.process([[[-2, -0.5, 0, 0.5, 1]]]);
   assert.deepEqual(result, [-32768, -16384, 0, 16384, 32767]);
+});
+
+test('mic worklet converts native 44.1 and 48 kHz blocks to 16 kHz without dropping block boundaries', () => {
+  for (const rate of [44100, 48000]) {
+    const { processor, result } = micWorklet(rate);
+    const samples = new Float32Array(rate / 10).fill(0.5);
+    for (let i = 0; i < samples.length; i += 128) {
+      processor.process([[samples.subarray(i, i + 128)]]);
+    }
+    assert.equal(result.length, 1600);
+    assert.ok(result.every(value => value === 16384));
+  }
+  const { processor, result } = micWorklet(48000);
+  processor.process([[[0, 0.75]]]);
+  assert.equal(result.length, 0);
+  processor.process([[[0.75]]]);
+  assert.deepEqual(result, [16384]);
 });
 
 test('edge case "Con buồn" responds warmly without medical inference, reminds trusted adults, and keeps pending context', () => {

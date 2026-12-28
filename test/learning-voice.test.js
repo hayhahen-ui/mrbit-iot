@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const { createServer } = require('../server/gateway');
 const { replies } = require('../web/voice-intent');
 
@@ -49,7 +50,7 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
   transcript = 'private example unrelated to the lesson';
   assert.deepEqual(await (await post(pcm)).json(), { intent: null });
   assert.ok(!JSON.stringify(logs).includes(transcript));
-  for (const reply of ['ready', 'outside', 'sad']) {
+  for (const reply of ['ready', 'outside', 'sad', 'roadmap', 'clarify']) {
     const voice = await post({ reply });
     assert.equal(voice.headers.get('content-type'), 'audio/wav');
     assert.equal(voice.headers.get('cache-control'), 'no-store');
@@ -65,11 +66,78 @@ test('gateway limits ASR to slots and TTS to known Vietnamese replies with no jo
     assert.equal(bad.status, 400);
     assert.equal(bad.headers.get('x-mrbit-audio-retained'), 'false');
   }
-  assert.deepEqual(speech, [replies.ready, replies.outside, replies.sad]);
+  assert.deepEqual(speech, [replies.ready, replies.outside, replies.sad, replies.roadmap, replies.clarify]);
   const journal = await fetch(origin + '/journal', { headers: { Authorization: 'Bearer test-journal' } });
   const data = await journal.json();
   assert.equal(data.count, 0);
   assert.equal(data.asrMinutes, 0);
+});
+
+test('Deepgram accepts a complete learning recording with silence after the last word', async t => {
+  const audio = Buffer.alloc(2 * 32000);
+  audio.fill(3, 0, 32000);
+  const transcript = 'hãy cho em lộ trình học toán lớp 3';
+  let streamed = 0;
+  let uploaded = 0;
+  // The old streaming route returned 502 for this provider result: Metadata
+  // confirmed both seconds, but the last timed word ended at one second.
+  class StreamingSocket extends EventEmitter {
+    readyState = 0;
+    constructor() {
+      super();
+      streamed++;
+      queueMicrotask(() => {
+        this.readyState = 1;
+        this.emit('open');
+      });
+    }
+    send(value) {
+      if (typeof value !== 'string' || JSON.parse(value).type !== 'CloseStream') return;
+      this.emit('message', JSON.stringify({
+        type: 'Results', is_final: true, start: 0, duration: 1,
+        channel: { alternatives: [{ transcript }] }
+      }));
+      this.emit('message', JSON.stringify({ type: 'Metadata', duration: 2 }));
+    }
+    terminate() { this.readyState = 3; }
+  }
+  const { post } = await start(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'test-deepgram' },
+    deepgramSocket: StreamingSocket,
+    fetchImpl: async (url, { headers, body }) => {
+      uploaded++;
+      const endpoint = new URL(url);
+      assert.equal(endpoint.origin + endpoint.pathname, 'https://api.deepgram.com/v1/listen');
+      assert.equal(endpoint.searchParams.get('language'), 'vi');
+      assert.equal(headers['Content-Type'], 'audio/wav');
+      assert.equal(body.toString('ascii', 0, 4), 'RIFF');
+      assert.equal(body.readUInt32LE(24), 16000);
+      assert.deepEqual(body.subarray(44), audio);
+      return Response.json({ results: { channels: [{ alternatives: [{ transcript }] }] } });
+    }
+  });
+  const response = await post(audio);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { intent: { topic: 'roadmap', subject: 'math', grade: 3 } });
+  assert.equal(streamed, 0);
+  assert.equal(uploaded, 1);
+});
+
+test('prerecorded Deepgram failure falls back to the existing Groq recognizer', async t => {
+  const providers = [];
+  const { post } = await start(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'test-deepgram', GROQ_API_KEY: 'test-groq' },
+    fetchImpl: async (url) => {
+      const provider = new URL(url).hostname;
+      providers.push(provider);
+      if (provider === 'api.deepgram.com') return new Response(null, { status: 503 });
+      return Response.json({ text: 'bảng chia 3' });
+    }
+  });
+  const response = await post(Buffer.alloc(6400, 5));
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { intent: { topic: 'divide' } });
+  assert.deepEqual(providers, ['api.deepgram.com', 'api.groq.com']);
 });
 
 test('learning uses translate login, cookie CSRF checks and the existing rate limit', async t => {

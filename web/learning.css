@@ -22,6 +22,8 @@ a { display: inline-flex; align-items: center; min-height: 44px; }
 #ask label { grid-column: 1 / -1; margin: 0; }
 #ask input { margin: 0; }
 #ask button { padding-inline: 20px; }
+#lo-trinh-lop-3 { margin-top: 16px; scroll-margin-top: 12px; }
+#lo-trinh-lop-3 ul { margin-bottom: 0; padding-left: 22px; }
 #tables[data-topic="multiply"] :is(th, td):first-child,
 #tables[data-topic="divide"] :is(th, td):last-child { background: #134e4a; color: white; }
 #tables, #luyen-tap { scroll-margin-top: 12px; }
