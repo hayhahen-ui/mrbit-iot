@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node server/gateway.js",
     "test": "node --test",
+    "check:block": "node tools/check-block.js",
     "detect": "node tools/device-provision.js detect",
     "wifi-qr": "node tools/device-provision.js wifi-qr",
     "sim-profile": "node tools/device-provision.js sim-profile",
