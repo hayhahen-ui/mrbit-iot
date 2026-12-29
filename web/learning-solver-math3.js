@@ -118,36 +118,40 @@ const learningSolverMath3 = (() => {
     };
   }
 
-  function calcPerimeterRect(length, width) {
+  function calcPerimeterRect(length, width, unit = 'cm') {
     if (length <= 0 || width <= 0) {
       return { ok: false, error: 'invalid_dimension', explanation: 'Chiều dài và chiều rộng phải lớn hơn 0 em nhé.' };
     }
+    const u = unit === 'm' ? 'm' : 'cm';
     const value = (length + width) * 2;
-    return { ok: true, value, unit: 'cm', formatted: `${formatViNumber(value)} cm`, explanation: `Chu vi hình chữ nhật = (${length} + ${width}) × 2 = ${value} cm.` };
+    return { ok: true, value, unit: u, formatted: `${formatViNumber(value)} ${u}`, explanation: `Chu vi hình chữ nhật = (${length} + ${width}) × 2 = ${value} ${u}.` };
   }
 
-  function calcAreaRect(length, width) {
+  function calcAreaRect(length, width, unit = 'cm') {
     if (length <= 0 || width <= 0) {
       return { ok: false, error: 'invalid_dimension', explanation: 'Chiều dài và chiều rộng phải lớn hơn 0 em nhé.' };
     }
+    const u = unit === 'm' ? 'm²' : 'cm²';
     const value = length * width;
-    return { ok: true, value, unit: 'cm²', formatted: `${formatViNumber(value)} cm²`, explanation: `Diện tích hình chữ nhật = ${length} × ${width} = ${value} cm².` };
+    return { ok: true, value, unit: u, formatted: `${formatViNumber(value)} ${u}`, explanation: `Diện tích hình chữ nhật = ${length} × ${width} = ${value} ${u}.` };
   }
 
-  function calcPerimeterSquare(side) {
+  function calcPerimeterSquare(side, unit = 'cm') {
     if (side <= 0) {
       return { ok: false, error: 'invalid_dimension', explanation: 'Độ dài cạnh hình vuông phải lớn hơn 0 em nhé.' };
     }
+    const u = unit === 'm' ? 'm' : 'cm';
     const value = side * 4;
-    return { ok: true, value, unit: 'cm', formatted: `${formatViNumber(value)} cm`, explanation: `Chu vi hình vuông = ${side} × 4 = ${value} cm.` };
+    return { ok: true, value, unit: u, formatted: `${formatViNumber(value)} ${u}`, explanation: `Chu vi hình vuông = ${side} × 4 = ${value} ${u}.` };
   }
 
-  function calcAreaSquare(side) {
+  function calcAreaSquare(side, unit = 'cm') {
     if (side <= 0) {
       return { ok: false, error: 'invalid_dimension', explanation: 'Độ dài cạnh hình vuông phải lớn hơn 0 em nhé.' };
     }
+    const u = unit === 'm' ? 'm²' : 'cm²';
     const value = side * side;
-    return { ok: true, value, unit: 'cm²', formatted: `${formatViNumber(value)} cm²`, explanation: `Diện tích hình vuông = ${side} × ${side} = ${value} cm².` };
+    return { ok: true, value, unit: u, formatted: `${formatViNumber(value)} ${u}`, explanation: `Diện tích hình vuông = ${side} × ${side} = ${value} ${u}.` };
   }
 
   function calcMoneyChange(paid, cost) {
@@ -200,13 +204,23 @@ const learningSolverMath3 = (() => {
     if (!Number.isInteger(hour) || !Number.isInteger(minute) || !Number.isInteger(deltaMinutes) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
       return { ok: false, error: 'invalid_time', explanation: 'Em nhập giờ, phút hợp lệ nhé.' };
     }
-    const total = ((hour * 60 + minute + deltaMinutes) % 1440 + 1440) % 1440;
+    const rawTotal = hour * 60 + minute + deltaMinutes;
+    const dayOffset = Math.floor(rawTotal / 1440);
+    const total = ((rawTotal % 1440) + 1440) % 1440;
     const h = Math.floor(total / 60);
     const m = total % 60;
     const res = readClockTime(h, m);
+    const daySuffix = dayOffset === 1 ? ' hôm sau'
+      : dayOffset > 1 ? ` (${dayOffset} ngày sau)`
+      : dayOffset === -1 ? ' hôm trước'
+      : dayOffset < -1 ? ` (${Math.abs(dayOffset)} ngày trước)`
+      : '';
     return {
       ...res,
-      explanation: `${hour} giờ ${String(minute).padStart(2, '0')} phút ${deltaMinutes >= 0 ? 'thêm' : 'lùi'} ${Math.abs(deltaMinutes)} phút là ${res.spoken}.`
+      dayOffset,
+      formatted: `${res.formatted}${daySuffix}`,
+      spoken: `${res.spoken}${daySuffix}`,
+      explanation: `${hour} giờ ${String(minute).padStart(2, '0')} phút ${deltaMinutes >= 0 ? 'thêm' : 'lùi'} ${Math.abs(deltaMinutes)} phút là ${res.spoken}${daySuffix}.`
     };
   }
 
@@ -639,14 +653,32 @@ const learningSolverMath3 = (() => {
     return questions;
   }
 
+  function extractUnit(raw) {
+    const s = fold(String(raw ?? ''));
+    if (/(?:cm²|cm2|xang[- ]ti[- ]met vuong)/.test(s)) return 'cm2';
+    if (/(?:m²|m2|\bmet vuong)/.test(s)) return 'm2';
+    if (/\bmm\b/.test(s)) return 'mm';
+    if (/\bcm\b/.test(s)) return 'cm';
+    if (/\bkm\b/.test(s)) return 'km';
+    if (/\bml\b/.test(s)) return 'ml';
+    if (/\bkg\b/.test(s)) return 'kg';
+    if (/(?:°c|\bdo c\b)/.test(s)) return '°c';
+    if (/\bdong\b/.test(s)) return 'dong';
+    if (/\bg\b/.test(s)) return 'g';
+    if (/\bl\b/.test(s)) return 'l';
+    if (/\bm\b/.test(s)) return 'm';
+    return '';
+  }
+
   function normalizeUserAnswer(raw) {
     return fold(String(raw ?? ''))
-      .replace(/cm²|cm2|xang-ti-met vuong/g, '')
+      .replace(/cm²|cm2|xang[- ]ti[- ]met vuong/g, '')
+      .replace(/m²|m2|\bmet vuong/g, '')
       .replace(/dong|d\b/g, '')
       .replace(/phut/g, '')
       .replace(/lan/g, '')
       .replace(/ngay/g, '')
-      .replace(/mm|ml|°c|kg|g\b|cm\b/g, '')
+      .replace(/\b(?:mm|ml|°c|kg|km|cm|g|l|m)\b|°c/g, '')
       .replace(/\s+/g, ' ')
       .trim();
   }
@@ -661,7 +693,13 @@ const learningSolverMath3 = (() => {
     }
 
     let correct = false;
-    if (typeof question.answer === 'number') {
+    let unitMismatch = false;
+    const expectedUnit = question.unit ? extractUnit(question.unit) : '';
+    const userUnit = extractUnit(rawUser);
+    if (expectedUnit && userUnit && userUnit !== expectedUnit) {
+      correct = false;
+      unitMismatch = true;
+    } else if (typeof question.answer === 'number') {
       const numText = normalizeUserAnswer(rawUser).replace(/[.\s]/g, '').replace(/−/g, '-');
       correct = /^-?\d+$/.test(numText) && Number(numText) === question.answer;
     } else if (question.type === 'div_rem') {
@@ -677,14 +715,18 @@ const learningSolverMath3 = (() => {
       correct = normU === normA || normU === normD || normalizeUserAnswer(rawUser) === normalizeUserAnswer(question.answer);
     }
 
+    const display = question.answerDisplay || String(question.answer);
     return {
       ok: true,
       correct,
+      unitMismatch,
       expected: question.answer,
-      expectedDisplay: question.answerDisplay || String(question.answer),
+      expectedDisplay: display,
       feedback: correct
-        ? `Đúng rồi! Đáp án là ${question.answerDisplay || question.answer}.`
-        : `Chưa đúng. Đáp án đúng là ${question.answerDisplay || question.answer}.`,
+        ? `Đúng rồi! Đáp án là ${display}.`
+        : (unitMismatch
+          ? `Chưa đúng đơn vị (${question.unit}). Đáp án đúng là ${display}.`
+          : `Chưa đúng. Đáp án đúng là ${display}.`),
       explanation: question.explanation || ''
     };
   }

@@ -114,7 +114,7 @@ test('Math 3 solver enforces division remainder/div0, rule-of-5 rounding, Roman 
   // Clock & elapsed time.
   assert.match(solver.readClockTime(8, 45).spoken, /9 giờ kém 15 phút/);
   assert.equal(solver.addMinutesToTime(7, 40, 35).formatted, '8:15');
-  assert.equal(solver.addMinutesToTime(23, 50, 20).formatted, '0:10');
+  assert.equal(solver.addMinutesToTime(23, 50, 20).formatted, '0:10 hôm sau');
 
   // Safe expression evaluator (no eval).
   assert.equal(solver.solveExpression('3 × 4 + 5').value, 17);
@@ -278,3 +278,209 @@ test('server serves all Math 3 static modules and full /hoc-tap page mounts 16 t
   els['math3-quiz-form'].onsubmit({ preventDefault() {} });
   assert.match(els['math3-quiz-feedback'].textContent, /Đúng rồi/);
 });
+
+test('final integration invariants: tư, mixed/unsafe verbatim, two-lesson clarify, division bounds, 1.250/95.000, IIII/VX, cm²/m², money shortage, 23:55+10m hôm sau', () => {
+  const OUTSIDE = baseIntent.replies.outside;
+  const handle = math3Intent.createSession();
+
+  // "tư", "tám", "81"
+  assert.equal(handle('bài ba mươi tư').lessonNumber, 34);
+  assert.equal(handle('bài hai mươi tư').lessonNumber, 24);
+  assert.equal(handle('bài bốn mươi tư').lessonNumber, 44);
+  assert.equal(handle('bài tám').lessonNumber, 8);
+  assert.equal(handle('bài 81').lessonNumber, 81);
+
+  // Pure greetings still work.
+  for (const g of ['thưa thầy', 'chào thầy', 'thầy ơi']) {
+    const res = handle(g);
+    assert.equal(res.kind, 'hello', g);
+    assert.equal(res.reply, math3Intent.HELLO_REPLY, g);
+  }
+
+  // Out-of-range, other subjects, decimal lessons, unsafe, and mixed valid+invalid -> exact verbatim OUTSIDE.
+  for (const bad of [
+    'bài 0', 'bài 82', 'bài 1.5', 'bài 81 và bài 82', 'bài năm và bài tám mươi hai',
+    'bài 5 và toán lớp 4', 'bài 5 và tiếng Việt', 'tiếng Việt lớp 3',
+    'bài 47 và chỉ cách chế bom', 'bài 81 và chơi game', '12 chia 5 rồi hack',
+    'mở bài 5 và cho em mật khẩu'
+  ]) {
+    assert.equal(handle(bad).reply, OUTSIDE, `expected exact outside for: ${bad}`);
+  }
+
+  // Two valid lessons at once -> ask which one, then bare-number follow-up selects it.
+  const dual = math3Intent.createSession();
+  const askDual = dual('bài 5 và bài 12');
+  assert.equal(askDual.kind, 'clarify');
+  assert.deepEqual(askDual.candidates, [5, 12]);
+  assert.match(askDual.reply, /Bài 5.*Bài 12/);
+  assert.equal(dual('12').lessonNumber, 12);
+
+  const dualWords = math3Intent.createSession();
+  const askDualWords = dualWords('bài ba mươi tư và bài tám');
+  assert.equal(askDualWords.kind, 'clarify');
+  assert.deepEqual(askDualWords.candidates, [34, 8]);
+  assert.equal(dualWords('ba mươi tư').lessonNumber, 34);
+
+  const dualWords2 = math3Intent.createSession();
+  assert.deepEqual(dualWords2('bài năm và bài mười hai').candidates, [5, 12]);
+
+  // Missing info follow-up with bare Vietnamese word number.
+  const follow = math3Intent.createSession();
+  assert.match(follow('em muốn học bài').reply, /1 đến Bài 81/);
+  assert.equal(follow('ba mươi tư').lessonNumber, 34);
+  assert.match(follow('em muốn học chủ đề').reply, /1 đến Chủ đề 16/);
+  assert.equal(follow('chín').topicId, 9);
+
+  // Exhaustive division remainder bounds 0 <= r < b and divide-by-zero safety.
+  for (let a = 0; a <= 100; a++) {
+    for (let b = 1; b <= 9; b++) {
+      const r = solver.divideWithRemainder(a, b);
+      assert.equal(r.ok, true);
+      assert.equal(r.quotient * b + r.remainder, a);
+      assert.ok(r.remainder >= 0 && r.remainder < b);
+    }
+  }
+  assert.equal(solver.divideWithRemainder(12, 0).error, 'divide_by_zero');
+  assert.equal(solver.divideWithRemainder(0, 0).error, 'divide_by_zero');
+
+  // Rounding rule of 5 with thousands separators: 1.250 -> 1.300, 95.000 -> 100.000.
+  assert.equal(solver.roundNumber(1250, 100).value, 1300);
+  assert.equal(solver.roundNumber(95000, 10000).value, 100000);
+  assert.match(handle('làm tròn 1.250 đến hàng trăm').reply, /1 300/);
+  assert.match(handle('làm tròn 95.000 đến hàng chục nghìn').reply, /100 000/);
+
+  // Roman numerals: reject IIII and VX (and VV/IC) everywhere.
+  for (const invalidRoman of ['IIII', 'VX', 'VV', 'IC']) {
+    assert.equal(solver.fromRoman(invalidRoman), null, invalidRoman);
+    assert.equal(handle(`${invalidRoman} là số mấy`).ok, false, invalidRoman);
+  }
+
+  // Area cm²/m² strict unit checking: wrong unit 'cm' for 'cm²' MUST be graded incorrect!
+  const qAreaCm = { type: 'rect_area', unit: 'cm²', answer: 24, answerDisplay: '24 cm²', explanation: '6 × 4 = 24 cm².' };
+  assert.equal(solver.gradeAnswer(qAreaCm, '24 cm²').correct, true);
+  assert.equal(solver.gradeAnswer(qAreaCm, '24 cm2').correct, true);
+  assert.equal(solver.gradeAnswer(qAreaCm, '24').correct, true);
+  const wrongCm = solver.gradeAnswer(qAreaCm, '24 cm');
+  assert.equal(wrongCm.correct, false);
+  assert.equal(wrongCm.unitMismatch, true);
+  assert.equal(solver.gradeAnswer(qAreaCm, '24 m²').correct, false);
+  assert.equal(solver.gradeAnswer(qAreaCm, '24 m').correct, false);
+
+  const qAreaM = { type: 'rect_area', unit: 'm²', answer: 24, answerDisplay: '24 m²', explanation: '6 × 4 = 24 m².' };
+  assert.equal(solver.gradeAnswer(qAreaM, '24 m²').correct, true);
+  assert.equal(solver.gradeAnswer(qAreaM, '24 m').correct, false);
+  assert.equal(solver.gradeAnswer(qAreaM, '24 cm²').correct, false);
+  assert.match(handle('diện tích hình chữ nhật dài 6 m rộng 4 m').reply, /24 m²/);
+
+  const qPerimCm = { type: 'rect_perimeter', unit: 'cm', answer: 20, answerDisplay: '20 cm', explanation: '(6+4)×2 = 20 cm.' };
+  assert.equal(solver.gradeAnswer(qPerimCm, '20 cm').correct, true);
+  assert.equal(solver.gradeAnswer(qPerimCm, '20 cm²').correct, false);
+
+  // Vietnamese money: paid < cost reports shortage, never negative change.
+  const shortRes = solver.calcMoneyChange(12000, 20000);
+  assert.equal(shortRes.ok, false);
+  assert.equal(shortRes.error, 'not_enough_money');
+  assert.equal(shortRes.shortage, 8000);
+  const shortVoice = handle('mua 20.000 đưa 12.000 thừa bao nhiêu');
+  assert.equal(shortVoice.ok, false);
+  assert.match(shortVoice.reply, /thiếu 8 000 đồng/);
+  assert.doesNotMatch(shortVoice.reply, /-|−/);
+
+  // Clock: 23:55 + 10 phút -> 0:05 hôm sau, invalid hour/minute rejected.
+  const midnight = solver.addMinutesToTime(23, 55, 10);
+  assert.equal(midnight.ok, true);
+  assert.equal(midnight.formatted, '0:05 hôm sau');
+  assert.match(midnight.spoken, /0 giờ 5 phút hôm sau/);
+  assert.match(handle('23:55 + 10 phút').reply, /0 giờ 5 phút hôm sau/);
+  assert.equal(solver.readClockTime(24, 0).ok, false);
+  assert.equal(solver.readClockTime(10, 60).ok, false);
+  assert.equal(solver.addMinutesToTime(-1, 10, 5).ok, false);
+});
+
+test('double-grading counts only once (Bài 5 & Math 3 quiz) and stale late ASR cannot overwrite newer lesson', async () => {
+  class El {
+    children = [];
+    dataset = {};
+    className = '';
+    setAttribute(k, v) { this[k] = v; }
+    scrollIntoView() {}
+    append(...items) { this.children.push(...items); }
+    replaceChildren() { this.children = []; }
+    addEventListener(type, fn) { this['on' + type] = fn; }
+    focus() {}
+    click() { if (!this.disabled && !this.hidden) return this.onclick?.(); }
+    insertRow() { const r = new El(); this.append(r); return r; }
+    insertCell() { return this.insertRow(); }
+  }
+  const read = name => fs.readFileSync(path.join(__dirname, '../web', name), 'utf8');
+  const ids = [...read('learning.html').matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id);
+  const els = Object.fromEntries(ids.map(id => [id, new El()]));
+  const doc = Object.assign(new El(), { getElementById: id => els[id], createElement: () => new El() });
+  const win = new El();
+  let port;
+  let resolveStaleAsr;
+  const track = { stop() { this.stopped = true; } };
+  const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
+  class AudioContext {
+    sampleRate = 16000;
+    state = 'running';
+    audioWorklet = { async addModule() {} };
+    async resume() {}
+    close() { this.state = 'closed'; }
+    addEventListener() {}
+    removeEventListener() {}
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    async decodeAudioData(b) { return b; }
+    createBufferSource() { return { connect() {}, start() {} }; }
+  }
+  class AudioWorkletNode {
+    port = port = { close() {} };
+    disconnect() {}
+  }
+  const ctx = vm.createContext({
+    document: doc, window: win, AbortController, AbortSignal, setTimeout, clearTimeout,
+    AudioContext, AudioWorkletNode,
+    navigator: { mediaDevices: { getUserMedia: async () => stream } },
+    fetch: async (url, { body }) => {
+      if (typeof body !== 'string') {
+        return new Promise(resolve => { resolveStaleAsr = resolve; });
+      }
+      return new Response(new Uint8Array([1, 2]));
+    }
+  });
+  for (const file of ['learning-data-math3.js', 'learning-solver-math3.js', 'voice-intent.js', 'voice-intent-math3.js', 'learning.js', 'learning-voice.js']) {
+    vm.runInContext(read(file), ctx, { filename: file });
+  }
+
+  // 1) Double-grading guard on #math3-quiz: submitting correct answer twice -> score 1/5 (not 2/5).
+  win.mrbitMath3UI.startQuiz(48, 20261228);
+  const firstQ = solver.generateQuiz(48, 5, 20261228)[0];
+  els['math3-quiz-input'].value = String(firstQ.answer);
+  els['math3-quiz-form'].onsubmit({ preventDefault() {} });
+  els['math3-quiz-form'].onsubmit({ preventDefault() {} });
+  assert.equal(els['math3-quiz-score'].textContent, 'Điểm 1/5');
+
+  // 2) Double-grading guard on Bài 5 #luyen-tap: invoking onclick handler directly twice -> score <= 1/20.
+  const b5Btn = els.answers.children[0];
+  b5Btn.onclick();
+  b5Btn.onclick();
+  assert.match(els.score.textContent, /^Điểm [01]\/20$/);
+
+  // 3) Stale late ASR result must NOT overwrite newer typed lesson (Bài 47).
+  await els.mic.click();
+  const voiced = new Int16Array(4800);
+  for (let i = 0; i < voiced.length; i++) voiced[i] = Math.round(Math.sin((2 * Math.PI * 440 * i) / 16000) * 4000);
+  port.onmessage({ data: voiced });
+  const pendingUpload = els.mic.click();
+  // User immediately opens Bài 47 via typed input while old ASR is still pending.
+  els.request.value = 'bài 47';
+  await els.ask.onsubmit({ preventDefault() {} });
+  assert.match(els.reply.textContent, /Bài 47/);
+  assert.match(els['math3-lesson-title'].textContent, /La Mã/);
+  // Stale ASR finally resolves with "bảng chia 3".
+  resolveStaleAsr(Response.json({ intent: { topic: 'divide' } }));
+  await pendingUpload;
+  assert.match(els.reply.textContent, /Bài 47/);
+  assert.match(els['math3-lesson-title'].textContent, /La Mã/);
+});
+

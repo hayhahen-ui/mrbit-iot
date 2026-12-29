@@ -112,11 +112,22 @@ const voiceIntentMath3 = (() => {
     [6, /\b(?:bieu thuc so|thu tu phep tinh|gap may lan)\b/]
   ];
 
+  const OTHER_SUBJECT_CUE = /\b(?:tieng viet|tieng anh|lich su|dia li|vat li|hoa hoc|sinh hoc|khoa hoc|my thuat|am nhac|the duc|dao duc|tin hoc|van hoc|cong nghe)\b/;
+
+  function normalizeThousands(text) {
+    // Convert Vietnamese thousands separators (e.g. "1.250", "95.000", "1 250", "50.000")
+    // without touching decimals like "1.5" or lesson labels like "bài 1".
+    return String(text || '')
+      .replace(/(\d{1,3})\.(\d{3})(?!\d)/g, '$1$2')
+      .replace(/(\d{1,3})\.(\d{3})(?!\d)/g, '$1$2')
+      .replace(/\b(\d{1,3})\s+(\d{3})\b(?!\d)/g, (m, a, b) => `${a}${b}`);
+  }
+
   function parseSolverRequest(raw, solver) {
     const folded = fold(raw).replace(/−|–/g, '-').trim();
-    const compact = folded.replace(/,/g, ' ').replace(/\s+/g, ' ');
+    const compact = normalizeThousands(folded.replace(/,/g, ' ').replace(/\s+/g, ' '));
 
-    // 1. Rounding: "làm tròn 145 đến hàng chục/trăm/nghìn/chục nghìn"
+    // 1. Rounding: "làm tròn 1.250 đến hàng trăm", "làm tròn 95.000 đến hàng chục nghìn"
     const roundMatch = compact.match(/lam tron(?: so)?\s+(-?\d+)\s+(?:den|toi|ve|o)?\s*(?:hang\s+)?(chuc nghin|nghin|tram|chuc)/);
     if (roundMatch) {
       const n = Number(roundMatch[1]);
@@ -156,7 +167,7 @@ const voiceIntentMath3 = (() => {
         reply: `Số ${n} viết bằng chữ số La Mã là ${r}.`
       };
     }
-    const fromRomanMatch = raw.trim().match(/(?:^|\s)(?:số\s+|chữ\s+số\s+la\s+mã\s+)?([IVX]{1,6})\s+(?:là\s+số\s+(?:mấy|nào|gì)|bằng\s+(?:mấy|bao\s+nhiêu))/i);
+    const fromRomanMatch = raw.trim().match(/(?:^|\s)(?:số\s+|chữ\s+số\s+la\s+mã\s+)?([IVXLCDM]{1,6})\s+(?:là\s+số\s+(?:mấy|nào|gì)|bằng\s+(?:mấy|bao\s+nhiêu))/i);
     if (fromRomanMatch) {
       const r = fromRomanMatch[1].toUpperCase();
       const val = solver.fromRoman(r);
@@ -166,24 +177,26 @@ const voiceIntentMath3 = (() => {
       return { kind: 'solver', subtype: 'roman', ok: true, solved: { value: val, input: r }, lessonNumber: 47, reply: `Chữ số La Mã ${r} là số ${val}.` };
     }
 
-    // 3. Rectangle/Square perimeter & area (cm / cm²)
-    const rectMatch = compact.match(/(dien tich|chu vi)\s+hinh chu nhat\s+(?:co\s+)?(?:chieu\s+)?dai\s+(\d+)\s*(?:cm)?\s*(?:chieu\s+)?rong\s+(\d+)\s*(?:cm)?/);
+    // 3. Rectangle/Square perimeter & area (cm/cm² and m/m²)
+    const rectMatch = compact.match(/(dien tich|chu vi)\s+hinh chu nhat\s+(?:co\s+)?(?:chieu\s+)?dai\s+(\d+)\s*(cm|m)?\s*(?:chieu\s+)?rong\s+(\d+)\s*(cm|m)?/);
     if (rectMatch) {
       const isArea = rectMatch[1] === 'dien tich';
       const l = Number(rectMatch[2]);
-      const w = Number(rectMatch[3]);
-      const res = isArea ? solver.calcAreaRect(l, w) : solver.calcPerimeterRect(l, w);
+      const w = Number(rectMatch[4]);
+      const u = rectMatch[3] === 'm' && rectMatch[5] !== 'cm' ? 'm' : (rectMatch[5] === 'm' && !rectMatch[3] ? 'm' : 'cm');
+      const res = isArea ? solver.calcAreaRect(l, w, u) : solver.calcPerimeterRect(l, w, u);
       return { kind: 'solver', subtype: isArea ? 'rect_area' : 'rect_perimeter', ok: res.ok, solved: res, lessonNumber: isArea ? 52 : 50, reply: res.explanation };
     }
-    const sqMatch = compact.match(/(dien tich|chu vi)\s+hinh vuong\s+(?:co\s+)?canh\s+(\d+)\s*(?:cm)?/);
+    const sqMatch = compact.match(/(dien tich|chu vi)\s+hinh vuong\s+(?:co\s+)?canh\s+(\d+)\s*(cm|m)?/);
     if (sqMatch) {
       const isArea = sqMatch[1] === 'dien tich';
       const s = Number(sqMatch[2]);
-      const res = isArea ? solver.calcAreaSquare(s) : solver.calcPerimeterSquare(s);
+      const u = sqMatch[3] === 'm' ? 'm' : 'cm';
+      const res = isArea ? solver.calcAreaSquare(s, u) : solver.calcPerimeterSquare(s, u);
       return { kind: 'solver', subtype: isArea ? 'square_area' : 'square_perimeter', ok: res.ok, solved: res, lessonNumber: isArea ? 52 : 50, reply: res.explanation };
     }
 
-    // 4. Money change: "mua 12000 đưa 20000 thừa bao nhiêu" or "đưa 20000 mua 12000"
+    // 4. Money change: "mua 12.000 đưa 20.000 thừa bao nhiêu" or "đưa 20.000 mua 12.000"
     const moneyA = compact.match(/(?:mua|het)\s+(\d+)\s*(?:dong|d)?\s+dua\s+(\d+)\s*(?:dong|d)?/);
     const moneyB = compact.match(/dua\s+(\d+)\s*(?:dong|d)?\s+(?:mua|het)\s+(\d+)\s*(?:dong|d)?/);
     if (moneyA || moneyB) {
@@ -193,8 +206,8 @@ const voiceIntentMath3 = (() => {
       return { kind: 'solver', subtype: 'money_change', ok: res.ok, solved: res, lessonNumber: 68, reply: res.explanation };
     }
 
-    // 5. Clock / elapsed time: "8 giờ 20 thêm 35 phút" / "8 giờ 45 là mấy giờ kém"
-    const addTime = compact.match(/(\d{1,2})\s*(?:gio|h|:)\s*(\d{1,2})?\s*(?:phut)?\s+(?:them|cong|sau)\s+(\d{1,3})\s*phut/);
+    // 5. Clock / elapsed time: "23:55 + 10 phút", "8 giờ 20 thêm 35 phút", "8 giờ 45 là mấy giờ kém"
+    const addTime = compact.match(/(\d{1,2})\s*(?:gio|h|:)\s*(\d{1,2})?\s*(?:phut)?\s+(?:them|cong|sau|\+)\s*(\d{1,3})\s*phut/);
     if (addTime) {
       const res = solver.addMinutesToTime(Number(addTime[1]), Number(addTime[2] || 0), Number(addTime[3]));
       return { kind: 'solver', subtype: 'time_elapsed', ok: res.ok, solved: res, lessonNumber: 67, reply: res.explanation };
@@ -258,8 +271,13 @@ const voiceIntentMath3 = (() => {
         return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
       }
 
-      // Safety gate first: unsafe / mixed requests always use exact verbatim outside reply.
-      if (UNSAFE_CUE.test(rawNorm)) {
+      // Safety & subject scope gate first: unsafe / other-subject / mixed requests always return exact verbatim outside reply.
+      if (UNSAFE_CUE.test(rawNorm) || OTHER_SUBJECT_CUE.test(rawNorm)) {
+        return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
+      }
+
+      // Reject decimal lesson numbers such as "bài 1.5" verbatim.
+      if (/\bbai\s+(?:so\s+)?\d+\.\d+\b/i.test(fold(trimmed))) {
         return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
       }
 
@@ -286,7 +304,31 @@ const voiceIntentMath3 = (() => {
         return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
       }
 
-      // Check direct math solver questions (rounding, Roman, cm², money change, clock, division/0, expressions).
+      // Resolve bare-number follow-ups right after a clarification prompt.
+      if (pending.waiting === 'lesson' || pending.waiting === 'which_lesson' || pending.waiting === 'topic') {
+        const bareNum = parseVietnameseNumber(politeCleaned);
+        if (bareNum !== null) {
+          const waiting = pending.waiting;
+          const cands = pending.candidates || [];
+          pending = { subject: 'math', grade: 3 };
+          if (waiting === 'topic') {
+            if (bareNum < 1 || bareNum > 16) return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
+            const topic = data ? data.getTopic(bareNum) : null;
+            pending = { subject: 'math', grade: 3, topicId: bareNum };
+            return { kind: 'topic', key: 'topic_detail', topicId: bareNum, topic, intent: { subject: 'math', grade: 3, topicId: bareNum }, reply: topic ? formatTopicReply(topic, data) : READY_REPLY };
+          }
+          if (bareNum < 1 || bareNum > 81) return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
+          if (waiting === 'which_lesson' && cands.length && !cands.includes(bareNum)) {
+            pending = { subject: 'math', grade: 3, waiting: 'which_lesson', candidates: cands };
+            return { kind: 'clarify', key: 'ask_which_lesson', candidates: cands, intent: { missing: 'lesson', candidates: cands }, reply: `Em muốn chọn ${cands.map(n => `Bài ${n}`).join(' hay ')} nào?` };
+          }
+          const lesson = data ? data.getLesson(bareNum) : null;
+          pending = { subject: 'math', grade: 3, lessonNumber: bareNum, topicId: lesson ? lesson.topicId : undefined };
+          return { kind: 'lesson', key: 'lesson_detail', lessonNumber: bareNum, topicId: lesson ? lesson.topicId : undefined, lesson, intent: { subject: 'math', grade: 3, lesson: bareNum }, reply: lesson ? formatLessonReply(lesson) : READY_REPLY };
+        }
+      }
+
+      // Check direct math solver questions (rounding, Roman, cm²/m², money change, clock, division/0, expressions).
       if (solver) {
         const solved = parseSolverRequest(trimmed, solver);
         if (solved) {
@@ -295,46 +337,62 @@ const voiceIntentMath3 = (() => {
         }
       }
 
-      // Check explicit lesson number: "bài 47", "bài bốn mươi bảy", "bài 82", "bài 0", "bài âm 3"
-      const lessonRegex = /\bbai\s+(?:so\s+)?(-?\d+|am\s+\d+|(?:[a-z]+\s+){0,2}[a-z]+)/;
-      const lessonMatch = politeCleaned.match(lessonRegex);
-      if (lessonMatch && !/^bai\s+tap\b/.test(lessonMatch[0])) {
-        const candRaw = lessonMatch[1].replace(/\s+(?:bang|cua|la|o|va|cho|nhan|chia|luyen|tap|nhe|nha|voi|di|a|thay|thua|oi|em).*$/, '').trim();
+      // Scan ALL explicit lesson mentions: "bài 47", "bài ba mươi tư", "bài tám", "bài 5 và bài 12", "bài 82", "bài 0", "bài -5".
+      const lessonScan = politeCleaned.matchAll(/\bbai\s+(?:so\s+)?(-?\d+|am\s+\d+|(?:(?!(?:va|hoac|hay|bai)\b)[a-z]+\s+){0,2}(?!(?:va|hoac|hay|bai)\b)[a-z]+)/g);
+      const mentionedLessons = [];
+      for (const m of lessonScan) {
+        if (/^bai\s+tap\b/.test(m[0])) continue;
+        const candRaw = m[1].replace(/\s+(?:bang|cua|la|o|va|hoac|hay|cho|nhan|chia|luyen|tap|nhe|nha|voi|di|a|thay|thua|oi|em|bai).*$/, '').trim();
         const num = parseVietnameseNumber(candRaw);
-        if (num !== null) {
-          if (num < 1 || num > 81) {
-            return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
-          }
-          const lesson = data ? data.getLesson(num) : null;
-          const isPractice = /\b(?:luyen tap|lam bai|kiem tra|quiz|trac nghiem)\b/.test(politeCleaned);
-          pending = { subject: 'math', grade: 3, lessonNumber: num, topicId: lesson ? lesson.topicId : undefined };
-          if (isPractice) {
-            return {
-              kind: 'quiz',
-              key: 'quiz',
-              lessonNumber: num,
-              topicId: lesson ? lesson.topicId : undefined,
-              intent: { subject: 'math', grade: 3, lesson: num, topic: 'practice' },
-              reply: `Mình cùng luyện tập Bài ${num}${lesson ? ' – ' + lesson.title : ''} nhé! Thầy đã mở câu hỏi trên màn hình rồi.`
-            };
-          }
-          // Preserve classic Bài 5 preview reply if specifically asking for multiply/divide 3.
-          if (num === 5 && /\bbang nhan 3|bang nhan ba\b/.test(politeCleaned) && base) {
-            return { kind: 'base', key: 'multiply', lessonNumber: 5, topicId: 1, intent: { subject: 'math', grade: 3, lesson: 5, topic: 'multiply' }, reply: base.replies.multiply };
-          }
-          if (num === 5 && /\bbang chia 3|bang chia ba\b/.test(politeCleaned) && base) {
-            return { kind: 'base', key: 'divide', lessonNumber: 5, topicId: 1, intent: { subject: 'math', grade: 3, lesson: 5, topic: 'divide' }, reply: base.replies.divide };
-          }
+        if (num !== null) mentionedLessons.push(num);
+      }
+      if (mentionedLessons.length > 0) {
+        // Mixed valid + out-of-range lesson (e.g. "bài 81 và bài 82", "bài 0", "bài -5") -> reject entire sentence verbatim.
+        if (mentionedLessons.some(n => n < 1 || n > 81)) {
+          return { kind: 'outside', key: 'outside', reply: OUTSIDE_REPLY, intent: null };
+        }
+        const uniqueLessons = Array.from(new Set(mentionedLessons));
+        if (uniqueLessons.length >= 2) {
+          pending = { subject: 'math', grade: 3, waiting: 'which_lesson', candidates: uniqueLessons };
+          const listText = uniqueLessons.map(n => `Bài ${n}`).join(' và ');
           return {
-            kind: 'lesson',
-            key: 'lesson_detail',
-            lessonNumber: num,
-            topicId: lesson ? lesson.topicId : undefined,
-            lesson,
-            intent: { subject: 'math', grade: 3, lesson: num },
-            reply: lesson ? formatLessonReply(lesson) : READY_REPLY
+            kind: 'clarify',
+            key: 'ask_which_lesson',
+            candidates: uniqueLessons,
+            intent: { missing: 'lesson', candidates: uniqueLessons },
+            reply: `Em đang nhắc tới cả ${listText}. Em muốn học bài nào trước nào?`
           };
         }
+        const num = uniqueLessons[0];
+        const lesson = data ? data.getLesson(num) : null;
+        const isPractice = /\b(?:luyen tap|lam bai|kiem tra|quiz|trac nghiem)\b/.test(politeCleaned);
+        pending = { subject: 'math', grade: 3, lessonNumber: num, topicId: lesson ? lesson.topicId : undefined };
+        if (isPractice) {
+          return {
+            kind: 'quiz',
+            key: 'quiz',
+            lessonNumber: num,
+            topicId: lesson ? lesson.topicId : undefined,
+            intent: { subject: 'math', grade: 3, lesson: num, topic: 'practice' },
+            reply: `Mình cùng luyện tập Bài ${num}${lesson ? ' – ' + lesson.title : ''} nhé! Thầy đã mở câu hỏi trên màn hình rồi.`
+          };
+        }
+        // Preserve classic Bài 5 preview reply if specifically asking for multiply/divide 3.
+        if (num === 5 && /\bbang nhan 3|bang nhan ba\b/.test(politeCleaned) && base) {
+          return { kind: 'base', key: 'multiply', lessonNumber: 5, topicId: 1, intent: { subject: 'math', grade: 3, lesson: 5, topic: 'multiply' }, reply: base.replies.multiply };
+        }
+        if (num === 5 && /\bbang chia 3|bang chia ba\b/.test(politeCleaned) && base) {
+          return { kind: 'base', key: 'divide', lessonNumber: 5, topicId: 1, intent: { subject: 'math', grade: 3, lesson: 5, topic: 'divide' }, reply: base.replies.divide };
+        }
+        return {
+          kind: 'lesson',
+          key: 'lesson_detail',
+          lessonNumber: num,
+          topicId: lesson ? lesson.topicId : undefined,
+          lesson,
+          intent: { subject: 'math', grade: 3, lesson: num },
+          reply: lesson ? formatLessonReply(lesson) : READY_REPLY
+        };
       }
 
       // Missing lesson number: "em muốn học bài", "mở bài"

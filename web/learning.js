@@ -28,6 +28,7 @@ const restart = document.getElementById('restart');
 progress.max = questions.length;
 let index = 0;
 let points = 0;
+let answered = false;
 
 function shuffle(items) {
   for (let i = items.length - 1; i > 0; i--) {
@@ -38,6 +39,8 @@ function shuffle(items) {
 }
 
 function grade(choice) {
+  if (answered) return;
+  answered = true;
   const { expression, answer } = questions[index];
   const correct = choice === answer;
   if (correct) points++;
@@ -61,6 +64,7 @@ function grade(choice) {
 }
 
 function showQuestion() {
+  answered = false;
   const { expression, answer, step } = questions[index];
   position.textContent = `Câu ${index + 1}/${questions.length}`;
   promptText.textContent = expression + ' = ?';
@@ -84,6 +88,7 @@ function start() {
   shuffle(questions);
   index = 0;
   points = 0;
+  answered = false;
   progress.value = 0;
   score.textContent = `Điểm 0/${questions.length}`;
   showQuestion();
