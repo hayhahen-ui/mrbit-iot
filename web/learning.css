@@ -139,3 +139,176 @@ progress { display: block; margin-top: 6px; height: 12px; }
 .roadmap-stages small { color: #99f6e4; font-weight: 600; }
 .roadmap-stages li.is-upcoming small { color: #b4c1d5; }
 .roadmap-stages span { color: #cbd5e1; font-size: .92rem; }
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+#math3-catalog {
+  margin-top: 28px;
+  border-color: #2a7976;
+}
+.math3-controls {
+  display: grid;
+  gap: 10px;
+  margin: 12px 0;
+}
+.math3-controls input {
+  width: 100%;
+  margin: 0;
+}
+.math3-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.math3-filters button {
+  width: auto;
+  padding-inline: 14px;
+  background: #1e293b;
+  border: 1px solid #475569;
+  color: #e2e8f0;
+}
+.math3-filters button.is-active {
+  background: #134e4a;
+  border-color: #2dd4bf;
+  color: #fff;
+}
+.math3-count {
+  margin: 4px 0 12px;
+  font-size: .9rem;
+  color: #99f6e4;
+}
+.math3-lesson-card {
+  background: #0f172a;
+  border: 1px solid #2dd4bf;
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  display: grid;
+  gap: 8px;
+}
+.math3-lesson-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#math3-lesson-badge {
+  color: #5eead4;
+  font-weight: 700;
+  font-size: .9rem;
+}
+#math3-start-quiz, #math3-quiz-restart {
+  width: auto;
+  padding-inline: 14px;
+  background: #0f766e;
+  color: #fff;
+}
+.math3-example {
+  background: #112a2e;
+  border: 1px solid #2a7976;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 4px;
+}
+.math3-example p, .math3-lesson-card p { margin: 0; }
+.math3-keywords {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.math3-keywords span {
+  background: #1e293b;
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: .8rem;
+}
+.math3-quiz {
+  border-top: 1px solid #334155;
+  padding-top: 12px;
+  margin-top: 6px;
+  display: grid;
+  gap: 10px;
+}
+.math3-quiz h4 { margin: 0; color: #fde68a; }
+#math3-quiz-prompt {
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #fff;
+}
+#math3-quiz-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+#math3-quiz-choices button {
+  background: #1e293b;
+  border: 1px solid #64748b;
+  color: #fff;
+}
+#math3-quiz-choices .correct { background: #134e4a; border-color: #5eead4; }
+#math3-quiz-choices .incorrect { background: #7f1d1d; border-color: #fca5a5; }
+#math3-quiz-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px 10px;
+}
+#math3-quiz-form label { grid-column: 1 / -1; margin: 0; font-size: .9rem; }
+#math3-quiz-form input { margin: 0; }
+#math3-quiz-form button { width: auto; padding-inline: 16px; }
+#math3-quiz-feedback { color: #5eead4; min-height: 1.4em; }
+#math3-quiz-feedback.incorrect { color: #fca5a5; }
+.math3-topics {
+  display: grid;
+  gap: 10px;
+}
+.math3-topic {
+  background: #0f172a;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+.math3-topic summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #f8fafc;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.math3-topic summary small { color: #99f6e4; font-weight: 600; }
+.math3-topic-summary { margin: 6px 0 8px; font-size: .9rem; color: #cbd5e1; }
+.math3-lesson-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+.math3-lesson-btn {
+  text-align: left;
+  background: #1e293b;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  color: #e2e8f0;
+  padding: 8px 10px;
+  min-height: 44px;
+  font-size: .9rem;
+  display: grid;
+  gap: 2px;
+}
+.math3-lesson-btn:hover { background: #334155; }
+.math3-lesson-btn.is-active {
+  background: #134e4a;
+  border-color: #2dd4bf;
+  color: #fff;
+}
+.math3-lesson-btn strong { color: #5eead4; font-size: .82rem; }
+

@@ -7,8 +7,11 @@
   <title>Học tập · Toán lớp 3–12 · MRBIT IoT</title>
   <link rel="stylesheet" href="/device.css">
   <link rel="stylesheet" href="/learning.css">
-  <script src="/learning.js" defer></script>
+  <script src="/learning-data-math3.js" defer></script>
+  <script src="/learning-solver-math3.js" defer></script>
   <script src="/voice-intent.js" defer></script>
+  <script src="/voice-intent-math3.js" defer></script>
+  <script src="/learning.js" defer></script>
   <script src="/learning-voice.js" defer></script>
 </head>
 <body>
@@ -93,6 +96,66 @@
     </div>
     <p class="note">Điểm chỉ hiển thị trong lượt làm bài này. Tải lại trang để xóa tiến độ.</p>
   </article>
+
+  <section id="math3-catalog" aria-labelledby="math3-title" data-rights-status="unverified" data-publishable="false" data-pilot="false">
+    <div class="lesson-heading">
+      <div>
+        <strong>Toán lớp 3 · Nội dung tự biên soạn cách ly</strong>
+        <h2 id="math3-title">16 chủ đề · 81 bài học (Tập 1: 1–44 · Tập 2: 45–81)</h2>
+      </div>
+    </div>
+
+    <div class="math3-controls">
+      <label for="math3-search" class="sr-only">Tìm bài học</label>
+      <input id="math3-search" type="search" maxlength="100" placeholder="Tìm theo số bài, tên bài hoặc từ khóa (vd: La Mã, làm tròn, cm², tiền thừa, 47)…" autocomplete="off" spellcheck="false">
+      <div class="math3-filters" role="group" aria-label="Lọc theo tập sách">
+        <button id="math3-filter-all" type="button" class="is-active" aria-pressed="true">Tất cả (81)</button>
+        <button id="math3-filter-b1" type="button" aria-pressed="false">Tập 1 (1–44)</button>
+        <button id="math3-filter-b2" type="button" aria-pressed="false">Tập 2 (45–81)</button>
+      </div>
+    </div>
+
+    <p id="math3-count" class="math3-count" role="status">Đang hiển thị 81/81 bài học.</p>
+
+    <article id="math3-lesson-card" class="math3-lesson-card" aria-live="polite" hidden>
+      <div class="math3-lesson-meta">
+        <span id="math3-lesson-badge"></span>
+        <button id="math3-start-quiz" type="button">Luyện tập bài này (5 câu)</button>
+      </div>
+      <h3 id="math3-lesson-title"></h3>
+      <p><strong>Mục tiêu:</strong> <span id="math3-lesson-objective"></span></p>
+      <p><strong>Giải thích:</strong> <span id="math3-lesson-explanation"></span></p>
+      <div class="math3-example">
+        <p><strong>Ví dụ:</strong> <span id="math3-lesson-example-prompt"></span></p>
+        <p><strong>Cách làm:</strong> <span id="math3-lesson-example-steps"></span></p>
+        <p><strong>Đáp số:</strong> <b id="math3-lesson-example-answer"></b></p>
+      </div>
+      <div id="math3-lesson-keywords" class="math3-keywords"></div>
+
+      <div id="math3-quiz" class="math3-quiz" hidden>
+        <div class="practice-heading">
+          <h4 id="math3-quiz-title">Luyện tập</h4>
+          <button id="math3-quiz-restart" type="button">Làm lại</button>
+        </div>
+        <div class="stats">
+          <span id="math3-quiz-pos"></span>
+          <strong id="math3-quiz-score"></strong>
+        </div>
+        <progress id="math3-quiz-progress" value="0" max="5"></progress>
+        <p id="math3-quiz-prompt" tabindex="-1"></p>
+        <div id="math3-quiz-choices" role="group" aria-labelledby="math3-quiz-prompt"></div>
+        <form id="math3-quiz-form" autocomplete="off">
+          <label for="math3-quiz-input">Hoặc tự gõ đáp án:</label>
+          <input id="math3-quiz-input" maxlength="60" placeholder="Ví dụ: 14, XIV, 7 dư 1, 24 cm²" spellcheck="false">
+          <button type="submit">Chấm bài</button>
+        </form>
+        <p id="math3-quiz-feedback" role="status"></p>
+        <button id="math3-quiz-next" type="button" hidden>Câu tiếp theo →</button>
+      </div>
+    </article>
+
+    <div id="math3-topics" class="math3-topics"></div>
+  </section>
 </main>
 </body>
 </html>
