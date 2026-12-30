@@ -4,12 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="connect-src 'self'">
-  <title>Học tập · Toán lớp 3–12 · MRBIT IoT</title>
+  <title>Học tập · Toán và Tiếng Việt 3 · MRBIT IoT</title>
   <link rel="stylesheet" href="/device.css">
   <link rel="stylesheet" href="/learning.css">
   <script src="/learning-data-math3.js" defer></script>
   <script src="/learning-solver-math3.js" defer></script>
   <script src="/learning-progress-math3.js" defer></script>
+  <script src="/learning-year.js" defer></script>
+  <script src="/learning-year-math3.js" defer></script>
+  <script src="/learning-texts-vi3.js" defer></script>
+  <script src="/learning-year-vi3.js" defer></script>
+  <script src="/learning-year-ui.js" defer></script>
   <script src="/voice-intent.js" defer></script>
   <script src="/voice-intent-math3.js" defer></script>
   <script src="/learning.js" defer></script>
@@ -29,6 +34,62 @@
   </header>
   <p class="warning"><strong>Bản xem trước cách ly</strong> · Chưa mở pilot cho trẻ em.</p>
 
+  <!-- start year -->
+  <section id="year" aria-labelledby="year-title" data-rights-status="unverified" data-publishable="false" data-pilot="false">
+    <h2 id="year-title">Lớp 3 · Hành trình 35 tuần</h2>
+    <p id="year-note" role="status">Đang chuẩn bị lộ trình. Nếu thiếu dữ liệu, hãy mở lại bản đầy đủ.</p>
+    <div class="year-grid">
+      <label>Môn học<select id="year-course"></select></label>
+      <label>Học kỳ<select id="year-term"><option value="1">Học kỳ 1 · Tuần 1–18</option><option value="2">Học kỳ 2 · Tuần 19–35</option></select></label>
+      <label>Chủ đề<select id="year-topic"></select></label>
+      <label>Bài học<select id="year-lesson"></select></label>
+    </div>
+    <details id="year-map">
+      <summary>Bản đồ năm học và các bài cần học trước</summary>
+      <div id="year-path"></div>
+    </details>
+    <article id="year-card" aria-live="polite"></article>
+    <div class="year-grid">
+      <label>Hoạt động<select id="year-scope">
+        <option value="lesson">Luyện và kiểm tra bài</option>
+        <option value="diagnostic">Khảo sát nền lớp 2</option>
+        <option value="mid">Giữa chủ đề</option>
+        <option value="topic">Cuối chủ đề</option>
+        <option value="term">Cuối học kỳ đang chọn</option>
+        <option value="year">Cả năm</option>
+        <option value="review">Ôn đến hạn</option>
+        <option value="errors">Ôn lỗi sai</option>
+      </select></label>
+      <label>Mức luyện bài<select id="year-mode">
+        <option value="basic">Cơ bản</option><option value="advanced">Nâng cao</option><option value="gifted">Học sinh giỏi</option>
+      </select></label>
+      <button type="button" id="year-start">Bắt đầu</button>
+      <button type="button" id="year-stop" hidden>Kết thúc lượt</button>
+    </div>
+    <p id="year-gate"></p>
+    <div id="year-work" hidden>
+      <p id="year-step"></p>
+      <p id="year-text"></p>
+      <h3 id="year-prompt" tabindex="-1"></h3>
+      <div class="year-grid">
+        <button type="button" id="year-listen">Nghe bằng giọng trên máy</button>
+        <button type="button" id="year-hint">Gợi ý · không tính điểm</button>
+      </div>
+      <p id="year-help" role="status"></p>
+      <div id="year-response"></div>
+      <p id="year-feedback" role="status"></p>
+      <button type="button" id="year-next" hidden>Câu tiếp theo</button>
+    </div>
+    <details id="year-summary">
+      <summary>Tiến độ phiên · Phụ huynh và giáo viên</summary>
+      <div id="year-report"></div>
+      <button type="button" id="year-reset">Xóa tiến độ phiên của môn này</button>
+    </details>
+    <p>Chỉ dùng bộ nhớ tạm. Tải lại sẽ xóa tiến độ. Bài nói và viết do người lớn quan sát trên giấy hoặc nghe trực tiếp. Không nhập tên hoặc thông tin cá nhân.</p>
+  </section>
+  <!-- end year -->
+
+  <p><a href="#math3-catalog">Mở kho Toán 81 bài và công cụ cũ ↓</a> · Điểm luyện riêng bên dưới không cộng vào lộ trình.</p>
   <h2>Lộ trình Toán lớp 3–12</h2>
   <ol class="grades">
     <li><a href="#math3-catalog">Lớp 3 <small>81 bài ↓</small></a></li>

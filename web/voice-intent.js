@@ -10,7 +10,7 @@ const voiceIntent = (() => {
     grade: 'Em học lớp mấy nào?',
     both: 'Em muốn học môn gì, lớp mấy nào?',
     ready: 'Thầy là Mr.Bit, em muốn học gì trong môn Toán lớp 3 nào?',
-    roadmap: 'Lộ trình học Toán lớp 3 cùng thầy Mr.Bit gồm 5 chặng: Chặng 1, khởi đầu và ôn nền (định hướng, sẽ bổ sung sau). Chặng 2, Bài 5 – Bảng nhân 3 từ 3 nhân 1 đến 3 nhân 10 (đã có sẵn). Chặng 3, Bài 5 – Bảng chia 3 từ 3 chia 3 đến 30 chia 3 (đã có sẵn). Chặng 4, luyện tập và kiểm tra ngắn 20 câu nhân chia 3 (đã có sẵn). Chặng 5, các bài tiếp theo của Toán lớp 3 (định hướng, sẽ nâng cấp sau). Em bắt đầu ngay với Bài 5: nói hoặc gõ “bảng nhân 3”, “bảng chia 3” hoặc “luyện tập” nhé!',
+    roadmap: 'Đây là định hướng Toán lớp 3 trong 35 tuần. Học kỳ một gồm bài 1 đến 44, từ ôn nền, Bảng nhân 3, Bảng chia 3 đến hình, đo và tính trong một nghìn. Học kỳ hai gồm bài 45 đến 81, mở rộng đến một trăm nghìn, học diện tích, thời gian, tiền và dữ liệu. Em mở bản đồ năm học để chọn bài và ôn lỗi nhé!',
     lesson: 'Bài 5 gồm bảng nhân 3 và bảng chia 3. Em muốn học bảng nào hay luyện tập?',
     multiply: 'Bảng nhân 3. Mỗi nhóm có 3 chấm, 4 nhóm có 12 chấm. 3 nhân 4 bằng 12. Thêm một nhóm thì kết quả tăng thêm 3.',
     divide: 'Bảng chia 3. Có 12 chấm, chia thành các nhóm mỗi nhóm 3 chấm thì được 4 nhóm. 12 chia 3 bằng 4, vì 3 nhân 4 bằng 12.',
@@ -19,41 +19,11 @@ const voiceIntent = (() => {
 
   const roadmaps = Object.freeze({
     math3: Object.freeze([
-      Object.freeze({
-        stage: 1,
-        title: 'Khởi đầu & ôn nền',
-        goal: 'Nhắc lại phép cộng, trừ và làm quen các nhóm bằng nhau trước khi vào bảng nhân.',
-        status: 'upcoming',
-        badge: 'Định hướng · Sẽ bổ sung sau'
-      }),
-      Object.freeze({
-        stage: 2,
-        title: 'Bài 5: Bảng nhân 3',
-        goal: 'Thuộc và hiểu các phép nhân từ 3 × 1 = 3 đến 3 × 10 = 30.',
-        status: 'ready',
-        badge: 'Có sẵn · Bắt đầu ngay'
-      }),
-      Object.freeze({
-        stage: 3,
-        title: 'Bài 5: Bảng chia 3',
-        goal: 'Hiểu phép chia ngược với phép nhân từ 3 : 3 = 1 đến 30 : 3 = 10.',
-        status: 'ready',
-        badge: 'Có sẵn · Bắt đầu ngay'
-      }),
-      Object.freeze({
-        stage: 4,
-        title: 'Luyện tập & kiểm tra ngắn',
-        goal: 'Làm nhanh 20 câu trộn bảng nhân 3 và bảng chia 3 ngay trên màn hình.',
-        status: 'ready',
-        badge: 'Có sẵn · 20 câu'
-      }),
-      Object.freeze({
-        stage: 5,
-        title: 'Chặng tiếp theo',
-        goal: 'Mở rộng các bài Toán lớp 3 tiếp theo sau khi hoàn thành Bài 5.',
-        status: 'upcoming',
-        badge: 'Định hướng · Nâng cấp sau'
-      })
+      Object.freeze({ stage: 1, title: 'Tuần 1–6 · Bài 1–15', goal: 'Ôn nền và lập bảng nhân chia, tìm một phần của số.', status: 'ready', badge: 'Kỳ 1' }),
+      Object.freeze({ stage: 2, title: 'Tuần 7–13 · Bài 16–35', goal: 'Dựng hình, tính trong 100 và dùng thang đo.', status: 'ready', badge: 'Kỳ 1' }),
+      Object.freeze({ stage: 3, title: 'Tuần 14–18 · Bài 36–44', goal: 'Tính trong 1 000, giải biểu thức và ôn cuối kỳ.', status: 'ready', badge: 'Kỳ 1' }),
+      Object.freeze({ stage: 4, title: 'Tuần 19–28 · Bài 45–65', goal: 'Đo chu vi và diện tích, mở rộng số đến 100 000.', status: 'ready', badge: 'Kỳ 2' }),
+      Object.freeze({ stage: 5, title: 'Tuần 29–35 · Bài 66–81', goal: 'Dùng lịch, tiền, nhân chia số lớn, đọc dữ liệu và ôn năm.', status: 'ready', badge: 'Kỳ 2' })
     ])
   });
 

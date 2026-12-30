@@ -503,6 +503,14 @@ const learningSolverMath3 = (() => {
       const b = randInt(rng, 12, 45);
       const x = randInt(rng, 10, 48);
       const sum = x + b;
+      if (idx % 3 !== 0) {
+        const missingFirst = idx % 3 === 1;
+        const answer = missingFirst ? sum : x;
+        const expr = missingFirst ? `x − ${b} = ${x}` : `${sum} − x = ${b}`;
+        const proof = missingFirst ? `${x} + ${b}` : `${sum} − ${b}`;
+        return { ...base, prompt: `Tìm x biết: ${expr}`, answer, answerDisplay: String(answer),
+          choices: buildNumericChoices(rng, answer, 2, 1), explanation: `x = ${proof} = ${answer}.` };
+      }
       return { ...base, prompt: `Tìm x biết: x + ${b} = ${sum}`, answer: x, answerDisplay: String(x), choices: buildNumericChoices(rng, x, 2, 1), explanation: `x = ${sum} − ${b} = ${x}.` };
     }
     if (type === 'find_unknown_muldiv') {
@@ -536,7 +544,7 @@ const learningSolverMath3 = (() => {
         { p: 'Hình tứ giác có mấy đỉnh?', a: 4, e: 'Hình tứ giác có 4 đỉnh.' },
         { p: 'Hình vuông có mấy cạnh?', a: 4, e: 'Hình vuông có 4 cạnh.' }
       ];
-      const item = pick(rng, items);
+      const item = pick(rng, lessonNumber === 7 ? items.filter(i => !i.p.includes('góc')) : items);
       return { ...base, prompt: item.p, answer: item.a, answerDisplay: String(item.a), choices: ['3', '4', '5'], explanation: item.e };
     }
     if (type === 'solid_count') {
@@ -547,22 +555,21 @@ const learningSolverMath3 = (() => {
         { p: 'Khối hộp chữ nhật có mấy mặt?', a: 6, e: 'Khối hộp chữ nhật có 6 mặt.' },
         { p: 'Khối hộp chữ nhật có mấy cạnh?', a: 12, e: 'Khối hộp chữ nhật có 12 cạnh.' },
         { p: 'Khối lập phương có mấy đỉnh?', a: 8, e: 'Khối lập phương có 8 đỉnh.' },
-        { p: 'Khối hộp chữ nhật có mấy mặt đáy?', a: 2, e: 'Khối hộp chữ nhật có 2 mặt đáy.' },
-        { p: 'Khối lập phương có mấy mặt đáy?', a: 1, e: 'Chọn một mặt làm đáy thì khối lập phương có 1 mặt đáy.' }
+        { p: 'Hai khối lập phương rời nhau có tổng cộng mấy mặt?', a: 12, e: 'Mỗi khối có 6 mặt. Hai khối có 12 mặt.' }
       ];
       const item = pick(rng, items);
-      const choices = item.a === 1 ? ['1', '2', '6'] : item.a === 2 ? ['1', '2', '6'] : ['6', '8', '12'];
+      const choices = ['6', '8', '12'];
       return { ...base, prompt: item.p, answer: item.a, answerDisplay: String(item.a), choices, explanation: item.e };
     }
     if (type === 'mul_2d_1d' || type === 'mul_3d_1d' || type === 'mul_4d_1d' || type === 'mul_5d_1d') {
-      const [min, max] = type === 'mul_2d_1d' ? [12, 39] : type === 'mul_3d_1d' ? [105, 320] : type === 'mul_4d_1d' ? [1020, 2400] : [10200, 24000];
+      const [min, max] = type === 'mul_2d_1d' ? [12, 25] : type === 'mul_3d_1d' ? [105, 250] : type === 'mul_4d_1d' ? [1020, 2400] : [10200, 24000];
       const a = randInt(rng, min, max);
       const b = randInt(rng, 2, 4);
       const ans = a * b;
       return { ...base, prompt: `${formatViNumber(a)} × ${b} = ?`, answer: ans, answerDisplay: formatViNumber(ans), choices: buildNumericChoices(rng, ans, Math.max(2, Math.floor(min / 10)), 1).map(v => formatViNumber(Number(v))), explanation: `${formatViNumber(a)} × ${b} = ${formatViNumber(ans)}.` };
     }
     if (type === 'div_2d_1d' || type === 'div_3d_1d' || type === 'div_4d_1d' || type === 'div_5d_1d') {
-      const [min, max] = type === 'div_2d_1d' ? [12, 30] : type === 'div_3d_1d' ? [102, 240] : type === 'div_4d_1d' ? [1012, 2300] : [10120, 23000];
+      const [min, max] = type === 'div_2d_1d' ? [12, 24] : type === 'div_3d_1d' ? [102, 240] : type === 'div_4d_1d' ? [1012, 2300] : [10120, 23000];
       const b = randInt(rng, 2, 4);
       const q = randInt(rng, min, max);
       const a = q * b;
@@ -570,8 +577,9 @@ const learningSolverMath3 = (() => {
     }
     if (type === 'div_rem') {
       const b = randInt(rng, 3, 9);
-      const q = randInt(rng, 3, 12);
       const r = randInt(rng, 1, b - 1);
+      const digits = lessonNumber === 57 ? 4 : [71, 78].includes(lessonNumber) ? 5 : 2;
+      const q = randInt(rng, Math.ceil((10 ** (digits - 1) - r) / b), Math.floor((10 ** digits - 1 - r) / b));
       const a = q * b + r;
       const ans = `${q} dư ${r}`;
       const wrong1 = `${q} dư ${r + 1 < b ? r + 1 : r - 1 || 1}`;
@@ -607,23 +615,26 @@ const learningSolverMath3 = (() => {
       const ans = a + b;
       return { ...base, prompt: `Ngăn trên có ${a} quyển sách, ngăn dưới ít hơn ${diff} quyển. Cả hai ngăn có mấy quyển?`, answer: ans, answerDisplay: String(ans), choices: buildNumericChoices(rng, ans, 2, 1), explanation: `Ngăn dưới có ${a} − ${diff} = ${b} quyển. Cả hai ngăn có ${a} + ${b} = ${ans} quyển.` };
     }
-    if (type === 'unit_mm' || type === 'unit_length_basic') {
+    if (type === 'unit_length_basic') {
+      const m = randInt(rng, 1, 8);
+      const cm = randInt(rng, 1, 99);
+      const answer = m * 100 + cm;
+      return { ...base, unit: 'cm', prompt: `Đổi ${m} m ${cm} cm = ? cm`, answer, answerDisplay: `${answer} cm`,
+        choices: buildNumericChoices(rng, answer, 5, 1).map(v => `${v} cm`), explanation: `${m} × 100 + ${cm} = ${answer} cm.` };
+    }
+    if (type === 'unit_mm') {
       const cm = randInt(rng, 2, 9);
       const mm = randInt(rng, 1, 8);
       const ans = cm * 10 + mm;
       return { ...base, unit: 'mm', prompt: `Đổi ${cm} cm ${mm} mm = ? mm`, answer: ans, answerDisplay: `${ans} mm`, choices: buildNumericChoices(rng, ans, 5, 1).map(v => `${v} mm`), explanation: `${cm} cm = ${cm * 10} mm; ${cm * 10} + ${mm} = ${ans} mm.` };
     }
-    if (type === 'unit_gram') {
-      const kg = randInt(rng, 1, 4);
-      const g = randInt(rng, 100, 800);
-      const ans = kg * 1000 + g;
-      return { ...base, unit: 'g', prompt: `Đổi ${kg} kg ${g} g = ? g`, answer: ans, answerDisplay: `${formatViNumber(ans)} g`, choices: buildNumericChoices(rng, ans, 100, 100).map(v => `${formatViNumber(Number(v))} g`), explanation: `${kg} kg = ${formatViNumber(kg * 1000)} g; cộng ${g} g được ${formatViNumber(ans)} g.` };
-    }
-    if (type === 'unit_ml') {
-      const l = randInt(rng, 1, 3);
-      const ml = randInt(rng, 100, 750);
-      const ans = l * 1000 + ml;
-      return { ...base, unit: 'ml', prompt: `Đổi ${l} l ${ml} ml = ? ml`, answer: ans, answerDisplay: `${formatViNumber(ans)} ml`, choices: buildNumericChoices(rng, ans, 100, 100).map(v => `${formatViNumber(Number(v))} ml`), explanation: `${l} l = ${formatViNumber(l * 1000)} ml; cộng ${ml} ml được ${formatViNumber(ans)} ml.` };
+    if (type === 'unit_gram' || type === 'unit_ml') {
+      const [big, unit] = type === 'unit_gram' ? ['kg', 'g'] : ['l', 'ml'];
+      const part = randInt(rng, 1, 95) * 10;
+      const answer = 1000 - part;
+      return { ...base, unit, prompt: `1 ${big} bớt ${part} ${unit} còn bao nhiêu ${unit}?`, answer, answerDisplay: `${answer} ${unit}`,
+        choices: shuffleWithRng(rng, [answer, answer + 10, answer - 10]).map(v => `${v} ${unit}`),
+        explanation: `1 ${big} = 1 000 ${unit}. 1 000 − ${part} = ${answer} ${unit}.` };
     }
     if (type === 'unit_temp') {
       const morning = randInt(rng, 18, 28);
@@ -631,10 +642,24 @@ const learningSolverMath3 = (() => {
       const ans = morning + delta;
       return { ...base, unit: '°C', prompt: `Sáng ${morning} °C, trưa tăng thêm ${delta} °C. Trưa bao nhiêu °C?`, answer: ans, answerDisplay: `${ans} °C`, choices: buildNumericChoices(rng, ans, 2, 1).map(v => `${v} °C`), explanation: `${morning} + ${delta} = ${ans} °C.` };
     }
-    if (type === 'expr_basic' || type === 'expr_order') {
+    if (type === 'expr_basic') {
+      const a = randInt(rng, 2, 5);
+      const b = randInt(rng, 2, 10);
+      const c = randInt(rng, 1, 12);
+      const answer = a * b + c;
+      return { ...base, prompt: `Tính ${a} × ${b} rồi cộng thêm ${c}.`, answer, answerDisplay: String(answer),
+        choices: buildNumericChoices(rng, answer), explanation: `${a} × ${b} = ${a * b}. Thêm ${c} được ${answer}.` };
+    }
+    if (type === 'expr_order') {
       const a = randInt(rng, 10, 30);
       const b = randInt(rng, 2, 7);
       const c = randInt(rng, 2, 6);
+      if (idx % 2) {
+        const answer = (a + b) * c;
+        return { ...base, prompt: `Tính giá trị biểu thức: (${a} + ${b}) × ${c} = ?`, answer,
+          answerDisplay: String(answer), choices: buildNumericChoices(rng, answer, 3, 1),
+          explanation: `Tính trong ngoặc trước: ${a} + ${b} = ${a + b}. Nhân với ${c} được ${answer}.` };
+      }
       const ans = a + b * c;
       return { ...base, prompt: `Tính giá trị biểu thức: ${a} + ${b} × ${c} = ?`, answer: ans, answerDisplay: String(ans), choices: buildNumericChoices(rng, ans, 3, 1), explanation: `Nhân trước: ${b} × ${c} = ${b * c}; cộng sau: ${a} + ${b * c} = ${ans}.` };
     }
@@ -696,7 +721,7 @@ const learningSolverMath3 = (() => {
     }
     if (type === 'clock_read') {
       const h = randInt(rng, 1, 11);
-      const m = pick(rng, [35, 40, 45, 50, 55]);
+      const m = randInt(rng, 31, 59);
       const ans = `${h + 1} giờ kém ${60 - m} phút`;
       const wrong1 = `${h} giờ kém ${60 - m} phút`;
       const wrong2 = `${h + 1} giờ ${60 - m} phút`;
@@ -731,16 +756,22 @@ const learningSolverMath3 = (() => {
         { p: 'Hộp chỉ có bi vàng. Rút được bi vàng là sự kiện gì?', a: 'Chắc chắn', e: 'Trong hộp chỉ toàn bi vàng nên chắc chắn rút được bi vàng.' },
         { p: 'Tung 1 đồng xu. Xuất hiện mặt ngửa là sự kiện gì?', a: 'Có thể', e: 'Đồng xu có cả mặt sấp và mặt ngửa nên có thể ra mặt ngửa.' },
         { p: 'Túi có bi đỏ và bi xanh. Rút được bi đỏ là sự kiện gì?', a: 'Có thể', e: 'Túi có bi đỏ nên có thể rút được bi đỏ, nhưng không phải lần nào cũng rút được.' },
-        { p: 'Ngày mai chắc chắn vẫn có mặt trời mọc ở phía đông là sự kiện gì?', a: 'Chắc chắn', e: 'Theo tình huống quen thuộc trong bài học, mặt trời mọc ở phía đông là sự kiện chắc chắn.' },
+        { p: 'Hộp chỉ có thẻ số chẵn. Lấy được thẻ số chẵn là sự kiện gì?', a: 'Chắc chắn', e: 'Mọi thẻ trong hộp đều mang số chẵn.' },
         { p: 'Trong hộp chỉ có 3 viên bi đỏ. Rút được bi đỏ là sự kiện gì?', a: 'Chắc chắn', e: 'Trong hộp chỉ có bi đỏ nên rút một viên sẽ chắc chắn được bi đỏ.' },
         { p: 'Từ hộp chỉ có bút chì, rút được một chiếc bút mực là sự kiện gì?', a: 'Không thể', e: 'Hộp không có bút mực nên không thể rút được bút mực.' },
         { p: 'Tung xúc xắc sáu mặt. Xuất hiện mặt 7 là sự kiện gì?', a: 'Không thể', e: 'Xúc xắc sáu mặt chỉ có các mặt từ 1 đến 6.' }
       ];
       const item = pick(rng, items);
-      return { ...base, prompt: item.p, answer: item.a, answerDisplay: item.a, choices: ['Chắc chắn', 'Có thể', 'Không thể'], explanation: item.e };
+      return { ...base, prompt: item.p, answer: item.a, answerDisplay: item.a, choices: shuffleWithRng(rng, ['Chắc chắn', 'Có thể', 'Không thể']), explanation: item.e };
     }
     if (type === 'right_angle') {
-      return { ...base, prompt: 'Góc ở mỗi đỉnh của hình chữ nhật là góc gì?', answer: 'Góc vuông', answerDisplay: 'Góc vuông', choices: ['Góc vuông', 'Góc nhọn', 'Góc tù'], explanation: 'Bốn góc của hình chữ nhật đều là góc vuông.' };
+      const [object, answer] = pick(rng, [
+        ['Góc ở mỗi đỉnh hình chữ nhật', 'Góc vuông'], ['Góc ở mỗi đỉnh hình vuông', 'Góc vuông'],
+        ['Góc nhỏ giữa hai kim đồng hồ lúc 3 giờ', 'Góc vuông'], ['Góc nhỏ giữa hai kim đồng hồ lúc 9 giờ', 'Góc vuông'],
+        ...[1, 2, 4, 5, 7, 8, 10, 11].map(h => [`Góc nhỏ giữa hai kim đồng hồ lúc ${h} giờ`, h < 3 || h > 9 ? 'Nhỏ hơn góc vuông' : 'Lớn hơn góc vuông'])
+      ]);
+      return { ...base, prompt: `${object} thuộc loại nào?`, answer, answerDisplay: answer,
+        choices: ['Góc vuông', 'Nhỏ hơn góc vuông', 'Lớn hơn góc vuông'], explanation: `Đặt ê ke trùng đỉnh và một cạnh để đối chiếu. ${object}: ${answer}.` };
     }
     if (type === 'compose_4d' || type === 'compose_5d') {
       const five = type === 'compose_5d';
@@ -756,14 +787,22 @@ const learningSolverMath3 = (() => {
       const max = type === 'order_10000' ? 9999 : 99999;
       const min = type === 'order_10000' ? 1000 : 10000;
       const values = [randInt(rng, min, max), randInt(rng, min, max), randInt(rng, min, max)];
-      while (new Set(values).size < 3) values[2] = randInt(rng, min, max);
+      // If the first pair collides, rerolling only the third can never terminate.
+      for (let j = 1; j < 3; j++) {
+        const used = values.slice(0, j);
+        for (let k = 0; k < j && used.includes(values[j]); k++) {
+          values[j] = values[j] === max ? min : values[j] + 1;
+        }
+      }
       const sorted = values.slice().sort((a, b) => a - b);
       const answer = sorted.join(' < ');
       const choices = shuffleWithRng(rng, [answer, `${sorted[1]} < ${sorted[0]} < ${sorted[2]}`, `${sorted[2]} < ${sorted[1]} < ${sorted[0]}`]);
       return { ...base, prompt: `Sắp xếp từ bé đến lớn: ${values.map(formatViNumber).join(', ')}.`, answer, answerDisplay: answer, choices, explanation: `So sánh từng hàng rồi được ${answer}.` };
     }
     if (type === 'polygon_perimeter') {
-      const sides = [randInt(rng, 3, 8), randInt(rng, 3, 8), randInt(rng, 3, 8)];
+      const a = randInt(rng, 3, 8);
+      const b = randInt(rng, 3, 8);
+      const sides = [a, b, randInt(rng, Math.abs(a - b) + 1, a + b - 1)];
       const answer = sides.reduce((sum, side) => sum + side, 0);
       return { ...base, unit: 'cm', prompt: `Một hình tam giác có ba cạnh ${sides.join(', ')} cm. Chu vi là?`, answer, answerDisplay: `${answer} cm`, choices: buildNumericChoices(rng, answer, 1, 1).map(v => `${v} cm`), explanation: `Chu vi = ${sides.join(' + ')} = ${answer} cm.` };
     }
@@ -808,12 +847,12 @@ const learningSolverMath3 = (() => {
       : ['mul_table_3', 'div_table_3'];
     const mode = options && typeof options === 'object' ? normalizeMode(options.mode) : 'basic';
     const questionIndex = Number.isInteger(options?.questionIndex) && options.questionIndex >= 0 ? options.questionIndex : 0;
-    const rng = createRng((Number(seed) || DEFAULT_SEED) + lessonNumber * 97 + questionIndex * 104729 + (mode === 'advanced' ? 1009 : mode === 'gifted' ? 2017 : 0));
+    const rng = createRng((Number.isFinite(Number(seed)) ? Number(seed) : DEFAULT_SEED) + lessonNumber * 97 + questionIndex * 104729 + (mode === 'advanced' ? 1009 : mode === 'gifted' ? 2017 : 0));
     const questions = [];
     const seenPrompts = new Set();
     for (let i = 0; i < count; i++) {
       const index = questionIndex + i;
-      const type = types[(i * (mode === 'advanced' ? 2 : 1)) % types.length];
+      const type = types[index % types.length];
       let raw = mode === 'gifted'
         ? makeGiftedQuestion(lessonNumber, rng, index)
         : makeQuestion(type, lessonNumber, rng, index);
@@ -871,14 +910,22 @@ const learningSolverMath3 = (() => {
 
     let correct = false;
     let unitMismatch = false;
-    const expectedUnit = question.unit ? extractUnit(question.unit) : '';
+    const expectedUnit = extractUnit(question.unit || question.answerDisplay || '');
     const userUnit = extractUnit(rawUser);
     if (expectedUnit && userUnit && userUnit !== expectedUnit) {
       correct = false;
       unitMismatch = true;
     } else if (typeof question.answer === 'number') {
-      const numText = normalizeUserAnswer(rawUser).replace(/[.\s]/g, '').replace(/−/g, '-');
-      correct = /^-?\d+$/.test(numText) && Number(numText) === question.answer;
+      const parts = fold(rawUser).match(/^([−-]?[\d. ]+?)\s*([^\d. ].*)?$/);
+      const suffix = parts?.[2] || '';
+      const aliases = { cm2: ['cm2', 'cm²', 'xang-ti-met vuong', 'xang ti met vuong'],
+        m2: ['m2', 'm²', 'met vuong'], dong: ['dong', 'd'], '°c': ['°c', 'do c'] };
+      const allowed = aliases[expectedUnit] || [expectedUnit];
+      const displaySuffix = fold(question.answerDisplay || '').replace(/^[\d. ]+/, '');
+      unitMismatch = Boolean(suffix && !allowed.includes(suffix) && suffix !== displaySuffix);
+      const value = (parts?.[1] || '').trim().replace(/−/g, '-');
+      const numText = /^-?\d{1,3}([. ])\d{3}(?:\1\d{3})*$/.test(value) ? value.replace(/[. ]/g, '') : value;
+      correct = !unitMismatch && /^-?\d+$/.test(numText) && Number(numText) === question.answer;
     } else if (question.type === 'div_rem') {
       const normU = fold(rawUser).replace(/\s+/g, ' ').trim();
       const normA = fold(question.answer).replace(/\s+/g, ' ').trim();
@@ -911,7 +958,7 @@ const learningSolverMath3 = (() => {
   function gradeWithPolicy(question, userAnswer, attempt = 1, hintsUsed = 0) {
     const raw = gradeAnswer(question, userAnswer);
     if (!raw.ok) {
-      return { ...raw, terminal: false, awarded: 0, firstTryCorrect: false, hintsUsed: Math.max(0, Number(hintsUsed) || 0), revealed: false };
+      return { ok: false, correct: false, feedback: raw.feedback, terminal: false, awarded: 0, firstTryCorrect: false, hintsUsed: Math.max(0, Number(hintsUsed) || 0), revealed: false };
     }
     if (raw.correct) {
       const cleanFirstTry = Number(attempt) === 1 && Math.max(0, Number(hintsUsed) || 0) === 0;
