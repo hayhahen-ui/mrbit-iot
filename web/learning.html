@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/learning.css">
   <script src="/learning-data-math3.js" defer></script>
   <script src="/learning-solver-math3.js" defer></script>
+  <script src="/learning-progress-math3.js" defer></script>
   <script src="/voice-intent.js" defer></script>
   <script src="/voice-intent-math3.js" defer></script>
   <script src="/learning.js" defer></script>
@@ -30,7 +31,7 @@
 
   <h2>Lộ trình Toán lớp 3–12</h2>
   <ol class="grades">
-    <li><a href="#bai-5">Lớp 3 <small>Bài 5 ↓</small></a></li>
+    <li><a href="#math3-catalog">Lớp 3 <small>81 bài ↓</small></a></li>
     <li>Lớp 4 <small>Sắp có</small></li>
     <li>Lớp 5 <small>Sắp có</small></li>
     <li>Lớp 6 <small>Sắp có</small></li>
@@ -119,6 +120,17 @@
         <button id="math3-filter-b1" type="button" aria-pressed="false">Tập 1 (1–44)</button>
         <button id="math3-filter-b2" type="button" aria-pressed="false">Tập 2 (45–81)</button>
       </div>
+      <div class="math3-assessment-controls" role="group" aria-label="Kiểm tra và ôn tập Toán lớp 3">
+        <label for="math3-mode">Mức bài</label>
+        <select id="math3-mode">
+          <option value="basic">Cơ bản</option>
+          <option value="advanced">Nâng cao</option>
+          <option value="gifted">Học sinh giỏi</option>
+        </select>
+        <button id="math3-test-topic" type="button">Kiểm tra chủ đề đang chọn</button>
+        <button id="math3-test-all" type="button">Kiểm tra tổng hợp</button>
+        <button id="math3-review" type="button">Ôn câu đến hạn</button>
+      </div>
     </div>
 
     <p id="math3-count" class="math3-count" role="status">Đang hiển thị 81/81 bài học.</p>
@@ -149,18 +161,31 @@
         </div>
         <progress id="math3-quiz-progress" value="0" max="5"></progress>
         <p id="math3-quiz-prompt" tabindex="-1"></p>
+        <p id="math3-quiz-attempts" class="math3-quiz-attempts" role="status"></p>
         <div id="math3-quiz-choices" role="group" aria-labelledby="math3-quiz-prompt"></div>
         <form id="math3-quiz-form" autocomplete="off">
           <label for="math3-quiz-input">Hoặc tự gõ đáp án:</label>
           <input id="math3-quiz-input" maxlength="60" placeholder="Ví dụ: 14, XIV, 7 dư 1, 24 cm²" spellcheck="false">
           <button type="submit">Chấm bài</button>
         </form>
+        <button id="math3-quiz-hint" type="button">Xin gợi ý từng bước</button>
+        <p id="math3-quiz-hint-text" class="math3-quiz-hint" role="status"></p>
         <p id="math3-quiz-feedback" role="status"></p>
         <button id="math3-quiz-next" type="button" hidden>Câu tiếp theo →</button>
       </div>
     </article>
 
     <div id="math3-topics" class="math3-topics"></div>
+
+    <section id="math3-progress-report" class="math3-progress-report" aria-labelledby="math3-report-title">
+      <h3 id="math3-report-title">Tiến độ phiên học</h3>
+      <p id="math3-progress-summary">Chưa có câu nào được ghi nhận.</p>
+      <button id="math3-build-report" type="button">Tạo báo cáo cho phụ huynh/giáo viên</button>
+      <textarea id="math3-report-output" rows="8" readonly aria-label="Báo cáo tiến độ"></textarea>
+      <label for="math3-progress-import">Nạp JSON tiến độ phiên trước</label>
+      <textarea id="math3-progress-import" rows="3" maxlength="1048576" placeholder="Dán JSON do người lớn đã xuất"></textarea>
+      <button id="math3-import-progress" type="button">Nạp tiến độ</button>
+    </section>
   </section>
 </main>
 </body>

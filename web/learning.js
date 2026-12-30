@@ -135,9 +135,21 @@ start();
   const quizChoices = document.getElementById('math3-quiz-choices');
   const quizForm = document.getElementById('math3-quiz-form');
   const quizInput = document.getElementById('math3-quiz-input');
+  const quizAttempts = document.getElementById('math3-quiz-attempts');
+  const quizHintBtn = document.getElementById('math3-quiz-hint');
+  const quizHintText = document.getElementById('math3-quiz-hint-text');
   const quizFeedback = document.getElementById('math3-quiz-feedback');
   const quizNext = document.getElementById('math3-quiz-next');
   const quizRestart = document.getElementById('math3-quiz-restart');
+  const modeSelect = document.getElementById('math3-mode');
+  const testTopicBtn = document.getElementById('math3-test-topic');
+  const testAllBtn = document.getElementById('math3-test-all');
+  const reviewBtn = document.getElementById('math3-review');
+  const progressSummary = document.getElementById('math3-progress-summary');
+  const buildReportBtn = document.getElementById('math3-build-report');
+  const reportOutput = document.getElementById('math3-report-output');
+  const progressImport = document.getElementById('math3-progress-import');
+  const importProgressBtn = document.getElementById('math3-import-progress');
 
   let activeBook = 0; // 0 = all, 1 = Tập 1, 2 = Tập 2
   let activeLessonNumber = null;
@@ -145,6 +157,13 @@ start();
   let quizIdx = 0;
   let quizPoints = 0;
   let quizAnswered = false;
+  let quizAttempt = 0;
+  let quizHintsUsed = 0;
+  let quizScope = 'lesson';
+  let quizTopicId = null;
+  let quizMode = 'basic';
+  const progressApi = typeof learningProgressMath3 !== 'undefined' ? learningProgressMath3 : null;
+  let progressState = progressApi ? progressApi.emptyState() : null;
 
   function renderFilterButtons() {
     const defs = [[filterAll, 0], [filterB1, 1], [filterB2, 2]];
@@ -226,6 +245,8 @@ start();
   function showQuizQuestion() {
     if (!quizItems.length || !quizBox) return;
     quizAnswered = false;
+    quizAttempt = 0;
+    quizHintsUsed = 0;
     const item = quizItems[quizIdx];
     quizPos.textContent = `Câu ${quizIdx + 1}/${quizItems.length}`;
     quizScore.textContent = `Điểm ${quizPoints}/${quizItems.length}`;
@@ -234,6 +255,9 @@ start();
     quizPrompt.textContent = item.prompt;
     quizFeedback.textContent = '';
     quizFeedback.className = '';
+    if (quizAttempts) quizAttempts.textContent = 'Lần thử 1/2 · Điểm chỉ tính khi đúng ngay lần đầu.';
+    if (quizHintText) quizHintText.textContent = '';
+    if (quizHintBtn) quizHintBtn.disabled = false;
     quizNext.hidden = true;
     if (quizInput) quizInput.value = '';
     quizChoices.replaceChildren();
@@ -251,14 +275,38 @@ start();
   function submitQuizAnswer(value) {
     if (quizAnswered || !quizItems.length || typeof learningSolverMath3 === 'undefined') return;
     const item = quizItems[quizIdx];
-    const result = learningSolverMath3.gradeAnswer(item, value);
+    const nextAttempt = quizAttempt + 1;
+    const result = progressApi
+      ? learningSolverMath3.gradeWithPolicy(item, value, nextAttempt, quizHintsUsed)
+      : learningSolverMath3.gradeAnswer(item, value);
     if (!result.ok) {
       quizFeedback.className = 'incorrect';
       quizFeedback.textContent = result.feedback;
       return;
     }
+    quizAttempt = nextAttempt;
+    if (progressApi && !result.terminal) {
+      quizFeedback.className = 'incorrect';
+      quizFeedback.textContent = `${result.feedback} Lần sau em gõ đáp án để tự tính, không chọn mò.`;
+      if (quizAttempts) quizAttempts.textContent = `Lần thử ${Math.min(quizAttempt + 1, 2)}/2 · Còn một lần thử.`;
+      for (const btn of quizChoices.children) {
+        btn.disabled = true;
+        if (String(btn.value) === String(value)) btn.className = 'incorrect';
+      }
+      quizInput?.focus?.();
+      return;
+    }
     quizAnswered = true;
-    if (result.correct) quizPoints++;
+    if (result.awarded === 1 || (!progressApi && result.correct)) quizPoints++;
+    if (progressApi) {
+      progressState = progressApi.recordAttempt(progressState, item, {
+        correct: result.correct,
+        firstTryCorrect: result.firstTryCorrect,
+        attempt: quizAttempt,
+        hintsUsed: quizHintsUsed
+      });
+      updateProgressSummary();
+    }
     quizProgress.value = quizIdx + 1;
     quizScore.textContent = `Điểm ${quizPoints}/${quizItems.length}`;
     for (const btn of quizChoices.children) {
@@ -268,7 +316,9 @@ start();
       else if (btn.value === String(value)) btn.className = 'incorrect';
     }
     quizFeedback.className = result.correct ? 'correct' : 'incorrect';
-    quizFeedback.textContent = `${result.feedback} ${result.explanation}`;
+    quizFeedback.textContent = result.revealed
+      ? `${result.feedback} ${result.explanation}`
+      : `${result.feedback}${result.explanation ? ` ${result.explanation}` : ''}`;
     if (quizIdx + 1 === quizItems.length) {
       quizPos.textContent = 'Hoàn thành';
       quizFeedback.textContent += ` Hoàn thành ${quizItems.length} câu, đúng ${quizPoints} câu.`;
@@ -284,10 +334,58 @@ start();
     const lesson = learningDataMath3.getLesson(lessonNumber);
     if (!lesson) return false;
     if (activeLessonNumber !== lessonNumber) openLesson(lessonNumber, { scroll: false });
-    quizItems = learningSolverMath3.generateQuiz(lessonNumber, 5, seed ?? learningSolverMath3.DEFAULT_SEED);
+    quizScope = 'lesson';
+    quizTopicId = null;
+    quizMode = modeSelect?.value || 'basic';
+    if (progressApi) {
+      const assessment = progressApi.buildAssessment({
+        data: learningDataMath3,
+        solver: learningSolverMath3,
+        scope: 'lesson',
+        lessonNumber,
+        mode: quizMode,
+        count: 5,
+        seed: seed ?? learningSolverMath3.DEFAULT_SEED,
+        state: progressState
+      });
+      quizItems = assessment.questions;
+    } else {
+      quizItems = learningSolverMath3.generateQuiz(lessonNumber, 5, seed ?? learningSolverMath3.DEFAULT_SEED);
+    }
     quizIdx = 0;
     quizPoints = 0;
-    quizTitle.textContent = `Luyện tập Bài ${lesson.number}: ${lesson.title}`;
+    quizTitle.textContent = `${quizMode === 'gifted' ? 'Học sinh giỏi' : quizMode === 'advanced' ? 'Nâng cao' : 'Cơ bản'} · Bài ${lesson.number}: ${lesson.title}`;
+    quizBox.hidden = false;
+    showQuizQuestion();
+    quizBox.scrollIntoView?.({ block: 'nearest' });
+    return true;
+  }
+
+  function startAssessment(scope, options = {}) {
+    if (!progressApi || typeof learningSolverMath3 === 'undefined' || !quizBox) return false;
+    const mode = modeSelect?.value || 'basic';
+    const topicId = Number(options.topicId || activeLessonNumber && learningDataMath3.getLesson(activeLessonNumber)?.topicId || 1);
+    const assessment = progressApi.buildAssessment({
+      data: learningDataMath3,
+      solver: learningSolverMath3,
+      scope,
+      topicId,
+      lessonNumber: activeLessonNumber || 1,
+      mode,
+      count: scope === 'topic' ? 10 : scope === 'review' ? 10 : 15,
+      seed: options.seed ?? (scope === 'review' ? Date.now() : learningSolverMath3.DEFAULT_SEED),
+      state: progressState
+    });
+    if (!assessment.questions.length) return false;
+    quizItems = assessment.questions;
+    quizScope = scope;
+    quizTopicId = topicId;
+    quizMode = mode;
+    quizIdx = 0;
+    quizPoints = 0;
+    quizTitle.textContent = scope === 'topic'
+      ? `Kiểm tra Chủ đề ${topicId} · ${mode === 'gifted' ? 'Học sinh giỏi' : mode === 'advanced' ? 'Nâng cao' : 'Cơ bản'}`
+      : scope === 'review' ? 'Ôn tập câu đến hạn' : `Kiểm tra tổng hợp · ${mode === 'gifted' ? 'Học sinh giỏi' : mode === 'advanced' ? 'Nâng cao' : 'Cơ bản'}`;
     quizBox.hidden = false;
     showQuizQuestion();
     quizBox.scrollIntoView?.({ block: 'nearest' });
@@ -318,6 +416,13 @@ start();
     return true;
   }
 
+  function updateProgressSummary() {
+    if (!progressApi || !progressSummary) return;
+    const report = progressApi.buildReport(progressState, learningDataMath3);
+    const nextLesson = progressApi.recommendedLesson(progressState, learningDataMath3);
+    progressSummary.textContent = `Đã làm ${report.totals.lessonsTouched}/81 bài · ${report.totals.correct}/${report.totals.questionRecords} câu đúng · ${report.totals.dueReviews} câu đến hạn ôn · Tiếp theo: Bài ${nextLesson}.`;
+  }
+
   function openTopic(topicId) {
     const topic = learningDataMath3.getTopic(Number(topicId));
     if (!topic) return false;
@@ -345,6 +450,16 @@ start();
   filterB1?.addEventListener('click', () => setBookFilter(1));
   filterB2?.addEventListener('click', () => setBookFilter(2));
   startQuizBtn?.addEventListener('click', () => startQuiz(activeLessonNumber || 5));
+  testTopicBtn?.addEventListener('click', () => startAssessment('topic'));
+  testAllBtn?.addEventListener('click', () => startAssessment('all'));
+  reviewBtn?.addEventListener('click', () => startAssessment('review'));
+  quizHintBtn?.addEventListener('click', () => {
+    if (!progressApi || quizAnswered || !quizItems.length || typeof learningSolverMath3 === 'undefined') return;
+    quizHintsUsed = Math.min(3, quizHintsUsed + 1);
+    const item = quizItems[quizIdx];
+    quizHintText.textContent = `Gợi ý ${quizHintsUsed}/3: ${learningSolverMath3.getHint(item, quizHintsUsed)}`;
+    if (quizHintsUsed >= 3) quizHintBtn.disabled = true;
+  });
   quizNext?.addEventListener('click', () => {
     if (quizIdx + 1 < quizItems.length) {
       quizIdx++;
@@ -352,17 +467,37 @@ start();
       quizPrompt.focus?.();
     }
   });
-  quizRestart?.addEventListener('click', () => startQuiz(activeLessonNumber || 5, Date.now()));
+  quizRestart?.addEventListener('click', () => {
+    if (quizScope === 'lesson') startQuiz(activeLessonNumber || 5, Date.now());
+    else startAssessment(quizScope, { topicId: quizTopicId, seed: Date.now() });
+  });
   quizForm?.addEventListener('submit', event => {
     event.preventDefault();
     submitQuizAnswer(quizInput ? quizInput.value : '');
   });
+  buildReportBtn?.addEventListener('click', () => {
+    if (!progressApi) return;
+    const report = progressApi.buildReport(progressState, learningDataMath3);
+    if (reportOutput) reportOutput.value = `${progressApi.formatReport(report)}\n\n${JSON.stringify(report, null, 2)}`;
+  });
+  importProgressBtn?.addEventListener('click', () => {
+    if (!progressApi || !progressImport) return;
+    const imported = progressApi.importState(progressImport.value);
+    if (imported.ok) {
+      progressState = imported.state;
+      updateProgressSummary();
+      if (progressSummary) progressSummary.textContent += ' Đã nạp tiến độ phiên.';
+    } else if (progressSummary) {
+      progressSummary.textContent = 'JSON tiến độ không hợp lệ hoặc sai phiên bản.';
+    }
+  });
 
   renderFilterButtons();
   renderTopics(1);
+  updateProgressSummary();
 
   if (typeof window !== 'undefined') {
-    window.mrbitMath3UI = Object.freeze({ openLesson, openTopic, startQuiz, setBookFilter });
+    window.mrbitMath3UI = Object.freeze({ openLesson, openTopic, startQuiz, startAssessment, setBookFilter });
   }
 })();
 

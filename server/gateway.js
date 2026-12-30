@@ -107,6 +107,7 @@ const STATIC_WEB_FILES = new Map([
   ['/learning.js', ['learning.js', 'text/javascript']],
   ['/learning-data-math3.js', ['learning-data-math3.js', 'text/javascript']],
   ['/learning-solver-math3.js', ['learning-solver-math3.js', 'text/javascript']],
+  ['/learning-progress-math3.js', ['learning-progress-math3.js', 'text/javascript']],
   ['/voice-intent-math3.js', ['voice-intent-math3.js', 'text/javascript']],
   ['/voice-intent.js', ['voice-intent.js', 'text/javascript']],
   ['/learning-voice.js', ['learning-voice.js', 'text/javascript']],

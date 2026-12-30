@@ -340,6 +340,97 @@ const learningSolverMath3 = (() => {
     return shuffleWithRng(rng, Array.from(choices)).map(v => String(v));
   }
 
+  const MODE_NAMES = Object.freeze(['basic', 'advanced', 'gifted']);
+
+  function normalizeMode(mode) {
+    return MODE_NAMES.includes(mode) ? mode : 'basic';
+  }
+
+  function hintsForType(type) {
+    const hints = {
+      div_rem: ['Xác định số bị chia và số chia.', 'Tìm thương gần đúng rồi nhân ngược để kiểm tra.', 'Số dư phải nhỏ hơn số chia.'],
+      div_zero_guard: ['Kiểm tra số chia trước khi tính.', 'Phép chia chỉ thực hiện khi số chia khác 0.', 'Nêu kết luận bằng lời, không tự đặt thương.'],
+      round_10: ['Xác định hàng cần làm tròn.', 'Nhìn chữ số ngay bên phải hàng đó.', 'Chữ số từ 5 trở lên thì làm tròn lên.'],
+      round_100: ['Xác định hàng cần làm tròn.', 'Nhìn chữ số ngay bên phải hàng đó.', 'Chữ số từ 5 trở lên thì làm tròn lên.'],
+      round_1000: ['Xác định hàng cần làm tròn.', 'Nhìn chữ số ngay bên phải hàng đó.', 'Chữ số từ 5 trở lên thì làm tròn lên.'],
+      round_10000: ['Xác định hàng cần làm tròn.', 'Nhìn chữ số ngay bên phải hàng đó.', 'Chữ số từ 5 trở lên thì làm tròn lên.'],
+      rect_perimeter: ['Chu vi là độ dài đường bao quanh hình.', 'Dùng hai cạnh dài và hai cạnh rộng.', 'Kiểm tra đơn vị là đơn vị độ dài.'],
+      rect_area: ['Diện tích là phần mặt phẳng bên trong hình.', 'Dùng số đo dài nhân số đo rộng.', 'Kiểm tra đơn vị diện tích có số mũ hai.'],
+      square_perimeter: ['Hình vuông có bốn cạnh bằng nhau.', 'Cộng bốn cạnh hoặc nhân cạnh với bốn.', 'Kiểm tra đơn vị là đơn vị độ dài.'],
+      square_area: ['Hình vuông có hai cạnh vuông góc làm thành một ô.', 'Nhân cạnh với chính cạnh đó.', 'Kiểm tra đơn vị diện tích có số mũ hai.'],
+      money_change: ['Tính tổng tiền mua trước.', 'So sánh số tiền đưa với giá phải trả.', 'Tiền thừa bằng tiền đưa trừ tiền mua.'],
+      time_elapsed: ['Tách phần giờ và phần phút.', 'Cộng phút trước rồi đổi đủ sáu mươi phút thành một giờ.', 'Viết lại mốc giờ sau khi đổi.'],
+      clock_read: ['Xác định số giờ và số phút trên mặt đồng hồ.', 'Nếu phút lớn hơn ba mươi, có thể nói giờ kém.', 'Số phút còn thiếu đến một giờ là sáu mươi trừ số phút đã có.'],
+      prob_event: ['Đọc kỹ tất cả vật hoặc khả năng trong tình huống.', 'Hỏi sự kiện xảy ra mọi lần, không lần nào hay chỉ một số lần.', 'Đối chiếu tình huống với ba loại sự kiện đã học.']
+    };
+    return Object.freeze((hints[type] || [
+      'Đọc chậm đề bài và gạch chân dữ kiện quan trọng.',
+      'Xác định phép tính hoặc quy tắc cần dùng.',
+      'Tự kiểm tra kết quả bằng phép tính ngược hoặc ước lượng.'
+    ]).slice());
+  }
+
+  function makeGiftedQuestion(lessonNumber, rng, idx) {
+    const base = { id: `q-b${lessonNumber}-g${idx + 1}`, lessonNumber, type: 'gifted_reasoning', unit: '' };
+    const family = idx % 3;
+    if (family === 0) {
+      const start = randInt(rng, 2, 9);
+      const step = randInt(rng, 2, 7);
+      const second = start + step;
+      const third = second + step;
+      const answer = third + step;
+      return {
+        ...base,
+        subtype: 'pattern',
+        prompt: `Dãy số ${start}, ${second}, ${third}, ... Số tiếp theo là?`,
+        answer,
+        answerDisplay: String(answer),
+        choices: buildNumericChoices(rng, answer, step, 0),
+        explanation: `Mỗi số tăng ${step}: ${third} + ${step} = ${answer}.`
+      };
+    }
+    if (family === 1) {
+      const width = randInt(rng, 3, 8);
+      const length = randInt(rng, width + 2, width + 8);
+      const perimeter = (length + width) * 2;
+      const answer = width;
+      return {
+        ...base,
+        subtype: 'reverse_geometry',
+        unit: 'cm',
+        prompt: `Hình chữ nhật có chu vi ${perimeter} cm và chiều dài ${length} cm. Chiều rộng là?`,
+        answer,
+        answerDisplay: `${answer} cm`,
+        choices: buildNumericChoices(rng, answer, 1, 1).map(v => `${v} cm`),
+        explanation: `Nửa chu vi là ${perimeter} : 2. Lấy nửa chu vi trừ chiều dài để tìm chiều rộng, được ${answer} cm.`
+      };
+    }
+    const tens = randInt(rng, 2, 8);
+    const ones = randInt(rng, 1, 9);
+    const answer = tens * 10 + ones;
+    return {
+      ...base,
+      subtype: 'place_reasoning',
+      prompt: `Tìm số có hai chữ số, hàng chục là ${tens}, hàng đơn vị là ${ones}.`,
+      answer,
+      answerDisplay: String(answer),
+      choices: buildNumericChoices(rng, answer, 1, 10),
+      explanation: `Số cần tìm là ${tens} chục và ${ones} đơn vị, tức ${answer}.`
+    };
+  }
+
+  function decorateQuestion(question, mode) {
+    const normalized = normalizeMode(mode);
+    return {
+      ...question,
+      mode: normalized,
+      difficulty: normalized === 'basic' ? 1 : normalized === 'advanced' ? 2 : 3,
+      attemptLimit: 2,
+      requireTypedAfterMiss: true,
+      hints: hintsForType(question.type)
+    };
+  }
+
   function makeQuestion(type, lessonNumber, rng, idx) {
     const id = `q-b${lessonNumber}-${idx + 1}`;
     const base = { id, lessonNumber, type, unit: '' };
@@ -438,7 +529,12 @@ const learningSolverMath3 = (() => {
       const items = [
         { p: 'Hình chữ nhật có mấy góc vuông?', a: 4, e: 'Hình chữ nhật có 4 góc vuông.' },
         { p: 'Hình tam giác có mấy cạnh?', a: 3, e: 'Hình tam giác có 3 cạnh và 3 đỉnh.' },
-        { p: 'Hình tứ giác có mấy cạnh?', a: 4, e: 'Hình tứ giác có 4 cạnh và 4 đỉnh.' }
+        { p: 'Hình tứ giác có mấy cạnh?', a: 4, e: 'Hình tứ giác có 4 cạnh và 4 đỉnh.' },
+        { p: 'Hình vuông có mấy góc vuông?', a: 4, e: 'Hình vuông có 4 góc vuông.' },
+        { p: 'Hình chữ nhật có mấy đỉnh?', a: 4, e: 'Hình chữ nhật có 4 đỉnh.' },
+        { p: 'Hình tam giác có mấy đỉnh?', a: 3, e: 'Hình tam giác có 3 đỉnh.' },
+        { p: 'Hình tứ giác có mấy đỉnh?', a: 4, e: 'Hình tứ giác có 4 đỉnh.' },
+        { p: 'Hình vuông có mấy cạnh?', a: 4, e: 'Hình vuông có 4 cạnh.' }
       ];
       const item = pick(rng, items);
       return { ...base, prompt: item.p, answer: item.a, answerDisplay: String(item.a), choices: ['3', '4', '5'], explanation: item.e };
@@ -447,10 +543,16 @@ const learningSolverMath3 = (() => {
       const items = [
         { p: 'Khối lập phương có mấy mặt?', a: 6, e: 'Khối lập phương có 6 mặt hình vuông bằng nhau.' },
         { p: 'Khối hộp chữ nhật có mấy đỉnh?', a: 8, e: 'Khối hộp chữ nhật có 8 đỉnh.' },
-        { p: 'Khối lập phương có mấy cạnh?', a: 12, e: 'Khối lập phương có 12 cạnh bằng nhau.' }
+        { p: 'Khối lập phương có mấy cạnh?', a: 12, e: 'Khối lập phương có 12 cạnh bằng nhau.' },
+        { p: 'Khối hộp chữ nhật có mấy mặt?', a: 6, e: 'Khối hộp chữ nhật có 6 mặt.' },
+        { p: 'Khối hộp chữ nhật có mấy cạnh?', a: 12, e: 'Khối hộp chữ nhật có 12 cạnh.' },
+        { p: 'Khối lập phương có mấy đỉnh?', a: 8, e: 'Khối lập phương có 8 đỉnh.' },
+        { p: 'Khối hộp chữ nhật có mấy mặt đáy?', a: 2, e: 'Khối hộp chữ nhật có 2 mặt đáy.' },
+        { p: 'Khối lập phương có mấy mặt đáy?', a: 1, e: 'Chọn một mặt làm đáy thì khối lập phương có 1 mặt đáy.' }
       ];
       const item = pick(rng, items);
-      return { ...base, prompt: item.p, answer: item.a, answerDisplay: String(item.a), choices: ['6', '8', '12'], explanation: item.e };
+      const choices = item.a === 1 ? ['1', '2', '6'] : item.a === 2 ? ['1', '2', '6'] : ['6', '8', '12'];
+      return { ...base, prompt: item.p, answer: item.a, answerDisplay: String(item.a), choices, explanation: item.e };
     }
     if (type === 'mul_2d_1d' || type === 'mul_3d_1d' || type === 'mul_4d_1d' || type === 'mul_5d_1d') {
       const [min, max] = type === 'mul_2d_1d' ? [12, 39] : type === 'mul_3d_1d' ? [105, 320] : type === 'mul_4d_1d' ? [1020, 2400] : [10200, 24000];
@@ -627,17 +729,76 @@ const learningSolverMath3 = (() => {
       const items = [
         { p: 'Hộp chỉ có bi xanh. Rút được bi đỏ là sự kiện gì?', a: 'Không thể', e: 'Trong hộp không có bi đỏ nên không thể rút được bi đỏ.' },
         { p: 'Hộp chỉ có bi vàng. Rút được bi vàng là sự kiện gì?', a: 'Chắc chắn', e: 'Trong hộp chỉ toàn bi vàng nên chắc chắn rút được bi vàng.' },
-        { p: 'Tung 1 đồng xu. Xuất hiện mặt ngửa là sự kiện gì?', a: 'Có thể', e: 'Đồng xu có cả mặt sấp và mặt ngửa nên có thể ra mặt ngửa.' }
+        { p: 'Tung 1 đồng xu. Xuất hiện mặt ngửa là sự kiện gì?', a: 'Có thể', e: 'Đồng xu có cả mặt sấp và mặt ngửa nên có thể ra mặt ngửa.' },
+        { p: 'Túi có bi đỏ và bi xanh. Rút được bi đỏ là sự kiện gì?', a: 'Có thể', e: 'Túi có bi đỏ nên có thể rút được bi đỏ, nhưng không phải lần nào cũng rút được.' },
+        { p: 'Ngày mai chắc chắn vẫn có mặt trời mọc ở phía đông là sự kiện gì?', a: 'Chắc chắn', e: 'Theo tình huống quen thuộc trong bài học, mặt trời mọc ở phía đông là sự kiện chắc chắn.' },
+        { p: 'Trong hộp chỉ có 3 viên bi đỏ. Rút được bi đỏ là sự kiện gì?', a: 'Chắc chắn', e: 'Trong hộp chỉ có bi đỏ nên rút một viên sẽ chắc chắn được bi đỏ.' },
+        { p: 'Từ hộp chỉ có bút chì, rút được một chiếc bút mực là sự kiện gì?', a: 'Không thể', e: 'Hộp không có bút mực nên không thể rút được bút mực.' },
+        { p: 'Tung xúc xắc sáu mặt. Xuất hiện mặt 7 là sự kiện gì?', a: 'Không thể', e: 'Xúc xắc sáu mặt chỉ có các mặt từ 1 đến 6.' }
       ];
       const item = pick(rng, items);
       return { ...base, prompt: item.p, answer: item.a, answerDisplay: item.a, choices: ['Chắc chắn', 'Có thể', 'Không thể'], explanation: item.e };
+    }
+    if (type === 'right_angle') {
+      return { ...base, prompt: 'Góc ở mỗi đỉnh của hình chữ nhật là góc gì?', answer: 'Góc vuông', answerDisplay: 'Góc vuông', choices: ['Góc vuông', 'Góc nhọn', 'Góc tù'], explanation: 'Bốn góc của hình chữ nhật đều là góc vuông.' };
+    }
+    if (type === 'compose_4d' || type === 'compose_5d') {
+      const five = type === 'compose_5d';
+      const digits = five
+        ? [randInt(rng, 1, 9), randInt(rng, 0, 9), randInt(rng, 0, 9), randInt(rng, 0, 9), randInt(rng, 0, 9)]
+        : [randInt(rng, 1, 9), randInt(rng, 0, 9), randInt(rng, 0, 9), randInt(rng, 0, 9)];
+      const answer = Number(digits.join(''));
+      const placeLabels = five ? ['chục nghìn', 'nghìn', 'trăm', 'chục', 'đơn vị'] : ['nghìn', 'trăm', 'chục', 'đơn vị'];
+      const parts = digits.map((digit, index) => `${digit} ${placeLabels[index]}`).join(', ');
+      return { ...base, prompt: `Viết số gồm ${parts}.`, answer, answerDisplay: formatViNumber(answer), choices: buildNumericChoices(rng, answer, 10, 0).map(v => formatViNumber(Number(v))), explanation: `${parts} tạo thành số ${formatViNumber(answer)}.` };
+    }
+    if (type === 'order_10000' || type === 'order_100000') {
+      const max = type === 'order_10000' ? 9999 : 99999;
+      const min = type === 'order_10000' ? 1000 : 10000;
+      const values = [randInt(rng, min, max), randInt(rng, min, max), randInt(rng, min, max)];
+      while (new Set(values).size < 3) values[2] = randInt(rng, min, max);
+      const sorted = values.slice().sort((a, b) => a - b);
+      const answer = sorted.join(' < ');
+      const choices = shuffleWithRng(rng, [answer, `${sorted[1]} < ${sorted[0]} < ${sorted[2]}`, `${sorted[2]} < ${sorted[1]} < ${sorted[0]}`]);
+      return { ...base, prompt: `Sắp xếp từ bé đến lớn: ${values.map(formatViNumber).join(', ')}.`, answer, answerDisplay: answer, choices, explanation: `So sánh từng hàng rồi được ${answer}.` };
+    }
+    if (type === 'polygon_perimeter') {
+      const sides = [randInt(rng, 3, 8), randInt(rng, 3, 8), randInt(rng, 3, 8)];
+      const answer = sides.reduce((sum, side) => sum + side, 0);
+      return { ...base, unit: 'cm', prompt: `Một hình tam giác có ba cạnh ${sides.join(', ')} cm. Chu vi là?`, answer, answerDisplay: `${answer} cm`, choices: buildNumericChoices(rng, answer, 1, 1).map(v => `${v} cm`), explanation: `Chu vi = ${sides.join(' + ')} = ${answer} cm.` };
+    }
+    if (type === 'grid_area') {
+      const rows = randInt(rng, 2, 6);
+      const cols = randInt(rng, 2, 8);
+      const answer = rows * cols;
+      return { ...base, unit: 'cm²', prompt: `Một hình chữ nhật phủ bởi ${rows} hàng, mỗi hàng ${cols} ô vuông 1 cm². Diện tích là?`, answer, answerDisplay: `${answer} cm²`, choices: buildNumericChoices(rng, answer, 1, 1).map(v => `${v} cm²`), explanation: `${rows} × ${cols} = ${answer} ô vuông 1 cm².` };
+    }
+    if (type === 'stock_change') {
+      const start = randInt(rng, 20000, 60000);
+      const sold = randInt(rng, 2000, 12000);
+      const added = randInt(rng, 2000, 12000);
+      const answer = start - sold + added;
+      return { ...base, unit: 'kg', prompt: `Kho có ${formatViNumber(start)} kg, bán ${formatViNumber(sold)} kg rồi nhập thêm ${formatViNumber(added)} kg. Kho còn?`, answer, answerDisplay: `${formatViNumber(answer)} kg`, choices: buildNumericChoices(rng, answer, 1000, 0).map(v => `${formatViNumber(Number(v))} kg`), explanation: `${formatViNumber(start)} − ${formatViNumber(sold)} + ${formatViNumber(added)} = ${formatViNumber(answer)} kg.` };
+    }
+    if (type === 'calendar_shift') {
+      const month = pick(rng, [1, 3, 4, 6, 7, 9, 10, 12]);
+      const daysInMonth = [4, 6, 9].includes(month) ? 30 : 31;
+      const day = randInt(rng, 3, daysInMonth - 4);
+      const delta = randInt(rng, 1, 3);
+      const answer = day + delta;
+      return { ...base, unit: 'ngày', prompt: `Ngày ${day} tháng ${month}, sau ${delta} ngày là ngày bao nhiêu của tháng đó?`, answer, answerDisplay: `${answer}`, choices: buildNumericChoices(rng, answer, 1, 1).map(String), explanation: `${day} + ${delta} = ${answer}, vẫn trong tháng ${month}.` };
+    }
+    if (type === 'classify_data') {
+      const values = [randInt(rng, 1, 5), randInt(rng, 1, 5), randInt(rng, 1, 5)];
+      const answer = Math.max(...values);
+      return { ...base, prompt: `Ba nhóm có số lượng lần lượt ${values.join(', ')}. Nhóm có số lượng lớn nhất là bao nhiêu?`, answer, answerDisplay: String(answer), choices: buildNumericChoices(rng, answer, 1, 1), explanation: `So sánh ${values.join(', ')} thì số lớn nhất là ${answer}.` };
     }
     // Safe fallback
     const x = randInt(rng, 1, 10);
     return { ...base, prompt: `3 × ${x} = ?`, answer: 3 * x, answerDisplay: String(3 * x), choices: buildNumericChoices(rng, 3 * x, 3, 3), explanation: `3 × ${x} = ${3 * x}.` };
   }
 
-  function generateQuiz(lessonNumber, count = 5, seed = DEFAULT_SEED) {
+  function generateQuiz(lessonNumber, count = 5, seed = DEFAULT_SEED, options = {}) {
     const data = typeof learningDataMath3 !== 'undefined'
       ? learningDataMath3
       : (typeof require === 'function' ? require('./learning-data-math3') : null);
@@ -645,10 +806,26 @@ const learningSolverMath3 = (() => {
     const types = lesson && lesson.practiceTypes && lesson.practiceTypes.length
       ? lesson.practiceTypes
       : ['mul_table_3', 'div_table_3'];
-    const rng = createRng((Number(seed) || DEFAULT_SEED) + lessonNumber * 97);
+    const mode = options && typeof options === 'object' ? normalizeMode(options.mode) : 'basic';
+    const questionIndex = Number.isInteger(options?.questionIndex) && options.questionIndex >= 0 ? options.questionIndex : 0;
+    const rng = createRng((Number(seed) || DEFAULT_SEED) + lessonNumber * 97 + questionIndex * 104729 + (mode === 'advanced' ? 1009 : mode === 'gifted' ? 2017 : 0));
     const questions = [];
+    const seenPrompts = new Set();
     for (let i = 0; i < count; i++) {
-      questions.push(makeQuestion(types[i % types.length], lessonNumber, rng, i));
+      const index = questionIndex + i;
+      const type = types[(i * (mode === 'advanced' ? 2 : 1)) % types.length];
+      let raw = mode === 'gifted'
+        ? makeGiftedQuestion(lessonNumber, rng, index)
+        : makeQuestion(type, lessonNumber, rng, index);
+      let retries = 0;
+      while (seenPrompts.has(raw.prompt) && retries < 12) {
+        raw = mode === 'gifted'
+          ? makeGiftedQuestion(lessonNumber, rng, index)
+          : makeQuestion(type, lessonNumber, rng, index);
+        retries++;
+      }
+      seenPrompts.add(raw.prompt);
+      questions.push(decorateQuestion(raw, mode));
     }
     return questions;
   }
@@ -731,6 +908,78 @@ const learningSolverMath3 = (() => {
     };
   }
 
+  function gradeWithPolicy(question, userAnswer, attempt = 1, hintsUsed = 0) {
+    const raw = gradeAnswer(question, userAnswer);
+    if (!raw.ok) {
+      return { ...raw, terminal: false, awarded: 0, firstTryCorrect: false, hintsUsed: Math.max(0, Number(hintsUsed) || 0), revealed: false };
+    }
+    if (raw.correct) {
+      const cleanFirstTry = Number(attempt) === 1 && Math.max(0, Number(hintsUsed) || 0) === 0;
+      return {
+        ...raw,
+        terminal: true,
+        firstTryCorrect: cleanFirstTry,
+        awarded: cleanFirstTry ? 1 : 0,
+        hintsUsed: Math.max(0, Number(hintsUsed) || 0),
+        revealed: false
+      };
+    }
+    const limit = Number(question?.attemptLimit) === 2 ? 2 : 2;
+    if (Number(attempt) < limit) {
+      return {
+        ok: true,
+        correct: false,
+        terminal: false,
+        firstTryCorrect: false,
+        awarded: 0,
+        unitMismatch: Boolean(raw.unitMismatch),
+        feedback: raw.unitMismatch ? `Chưa đúng đơn vị (${question.unit}). Em xem gợi ý rồi thử lại.` : 'Chưa đúng. Em xem gợi ý rồi thử lại.',
+        explanation: '',
+        hintsUsed: Math.max(0, Number(hintsUsed) || 0),
+        revealed: false
+      };
+    }
+    return {
+      ...raw,
+      terminal: true,
+      firstTryCorrect: false,
+      awarded: 0,
+      hintsUsed: Math.max(0, Number(hintsUsed) || 0),
+      revealed: true
+    };
+  }
+
+  function getHint(question, level = 1) {
+    const hints = Array.isArray(question?.hints) && question.hints.length ? question.hints : hintsForType(question?.type);
+    const index = Math.max(0, Math.min(hints.length - 1, Number(level) - 1 || 0));
+    return hints[index];
+  }
+
+  function auditGenerators({ seeds = [1, 7, 42, 20261228], perLesson = 3 } = {}) {
+    const errors = [];
+    for (let lessonNumber = 1; lessonNumber <= 81; lessonNumber++) {
+      for (const mode of MODE_NAMES) {
+        for (const seed of seeds) {
+          const questions = generateQuiz(lessonNumber, perLesson, seed, { mode });
+          questions.forEach((q, index) => {
+            if (!q.prompt || !q.explanation || !Array.isArray(q.choices) || q.choices.length < 3) {
+              errors.push(`b${lessonNumber}/${mode}/${seed}/${index}: incomplete`);
+              return;
+            }
+            const normalizedChoices = q.choices.map(choice => fold(choice).replace(/\s+/g, ' ').trim());
+            if (new Set(normalizedChoices).size !== normalizedChoices.length) errors.push(`b${lessonNumber}/${mode}/${seed}/${index}: duplicate_choices`);
+            if (!q.choices.some(choice => gradeAnswer(q, choice).correct)) errors.push(`b${lessonNumber}/${mode}/${seed}/${index}: missing_correct_choice`);
+            for (const hint of q.hints || []) {
+              const answerText = fold(q.answerDisplay || q.answer);
+              if (answerText.length > 1 && fold(hint).includes(answerText)) errors.push(`b${lessonNumber}/${mode}/${seed}/${index}: answer_in_hint`);
+            }
+          });
+        }
+      }
+    }
+    return errors;
+  }
+
   return {
     DEFAULT_SEED,
     createRng,
@@ -748,7 +997,11 @@ const learningSolverMath3 = (() => {
     addMinutesToTime,
     solveExpression,
     generateQuiz,
-    gradeAnswer
+    gradeAnswer,
+    gradeWithPolicy,
+    getHint,
+    auditGenerators,
+    MODE_NAMES
   };
 })();
 
