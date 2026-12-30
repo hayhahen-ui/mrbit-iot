@@ -384,6 +384,7 @@ function createFlashDomHarness({ baseUrl, serialMock }) {
     'prov-wipe-after-send',
     'btn-prov-send',
     'btn-prov-wipe',
+    'session-warning', 'session-countdown', 'session-login',
     'prov-claim-token',
     'btn-prov-claim-fill',
     'prov-status',
@@ -484,7 +485,7 @@ function createFlashDomHarness({ baseUrl, serialMock }) {
   const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
   assert.equal(scripts.length, 1, 'web/flash.html phải có đúng 1 inline script');
   const ctx = vm.createContext(sandbox);
-  vm.runInContext(scripts[0][1], ctx, { filename: 'web-flash-inline.js' });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/session-warning.js'), 'utf8') + '\n' + scripts[0][1], ctx, { filename: 'web-flash-inline.js' });
 
   return {
     elements,

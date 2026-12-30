@@ -1287,6 +1287,7 @@ function createUiHarness() {
   const html = fs.readFileSync(WEB_INDEX, 'utf8');
   const match = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(match, 'web/index.html phải có script inline');
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../web/session-warning.js'), 'utf8'), context);
   vm.runInContext(match[1], context, { filename: 'web-index-inline.js' });
   return { elements, utterances, tts, recordings, fetchCalls };
 }

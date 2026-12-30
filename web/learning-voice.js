@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  const sessionWatcher = window.watchSession?.();
   const mic = document.getElementById('mic');
   const status = document.getElementById('voice-status');
   const input = document.getElementById('request');
@@ -165,6 +166,7 @@
   }
 
   function describeHttpError(statusCode, code) {
+    if (statusCode === 401) sessionWatcher?.refresh();
     if (statusCode === 401 || statusCode === 403) {
       return 'Em nhờ bố mẹ đăng nhập ở trang Dịch để dùng mic nhé. Bây giờ em vẫn gõ chữ học được!';
     }

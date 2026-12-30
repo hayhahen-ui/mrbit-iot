@@ -10,7 +10,7 @@ const { setImmediate: flush } = require('node:timers/promises');
 // Execute the page's actual event handlers. Mock the browser and gateway,
 // including delayed or cancelled events that can arrive after a new turn.
 const html = fs.readFileSync(path.join(__dirname, '..', 'web', 'index.html'), 'utf8');
-const script = new vm.Script(html.match(/<script>([\s\S]+?)<\/script>/)[1], { filename: 'web/index.html' });
+const script = new vm.Script(fs.readFileSync(path.join(__dirname, '../web/session-warning.js'), 'utf8') + '\n' + html.match(/<script>([\s\S]+?)<\/script>/)[1], { filename: 'web/index.html' });
 const locales = { vi: 'vi-VN', en: 'en-US', ko: 'ko-KR', zh: 'zh-CN', ru: 'ru-RU' };
 const words = { vi: 'Xin chào', en: 'Good morning', ko: '안녕하세요', zh: '你好', ru: 'Добрый день' };
 

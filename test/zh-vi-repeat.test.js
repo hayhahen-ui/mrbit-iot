@@ -726,7 +726,7 @@ function createUiTestHarness(fetchImpl) {
     intervals.clear();
   };
   const html = fs.readFileSync(WEB_INDEX, 'utf8');
-  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1];
+  const script = fs.readFileSync(path.join(__dirname, '../web/session-warning.js'), 'utf8') + '\n' + html.match(/<script>([\s\S]*?)<\/script>/)[1];
   vm.runInContext(script, vm.createContext(sandbox), { filename: 'web-index-inline.js' });
   return { elements, utterances, cleanup };
 }

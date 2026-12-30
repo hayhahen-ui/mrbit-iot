@@ -93,7 +93,7 @@ function signPayload(secret, payloadB64) {
     .digest('base64url');
 }
 
-function createSessionToken({ scope, sub = null, env = {}, nowMs = Date.now() }) {
+function createSessionToken({ scope, sub = null, viaTranslate = false, env = {}, nowMs = Date.now() }) {
   const secret = getSessionSecret(env);
   if (!secret) return { ok: false, code: 'session_not_configured' };
   if (!SESSION_SCOPES.has(scope)) return { ok: false, code: 'invalid_scope' };
@@ -104,6 +104,7 @@ function createSessionToken({ scope, sub = null, env = {}, nowMs = Date.now() })
     v: 1,
     sid: crypto.randomBytes(16).toString('base64url'),
     scope,
+    ...(viaTranslate ? { viaTranslate: true } : {}),
     sub: scope === 'device' ? String(sub || '') : null,
     iat,
     exp

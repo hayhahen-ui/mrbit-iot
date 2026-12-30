@@ -7,6 +7,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const WebSocket = require('ws');
 const { once } = require('node:events');
 const { setImmediate: flush } = require('node:timers/promises');
 const { createServer } = require('../server/gateway');
@@ -118,11 +119,11 @@ function cookiePair(setCookieHeader) {
   return raw.split(';')[0];
 }
 
-test('login sets HttpOnly, SameSite=Strict, Path=/, short Max-Age, and Secure in production/HTTPS', async t => {
+test('login sets HttpOnly, SameSite=Strict, Path=/, 24h Max-Age, and Secure in production/HTTPS', async t => {
   const prod = await startGateway(t, {
     NODE_ENV: 'production',
     TRUST_PROXY_HOPS: '1',
-    AUTH_SESSION_TTL_SECONDS: '99999' // clamped to 1800
+    AUTH_SESSION_TTL_SECONDS: '99999' // clamped to 86400
   });
   const loginRes = await prod.req('POST', '/api/auth/login', {
     headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.10' },
@@ -134,17 +135,19 @@ test('login sets HttpOnly, SameSite=Strict, Path=/, short Max-Age, and Secure in
   assert.match(setCookie, /;\s*HttpOnly\b/i);
   assert.match(setCookie, /;\s*SameSite=Strict\b/i);
   assert.match(setCookie, /;\s*Path=\//i);
-  assert.match(setCookie, /;\s*Max-Age=1800\b/i);
+  assert.match(setCookie, /;\s*Max-Age=86400\b/i);
   assert.match(setCookie, /;\s*Secure\b/i);
   assert.equal(loginRes.json.authenticated, true);
   assert.equal(loginRes.json.scope, 'translate');
+  assert.equal(loginRes.json.expiresInSeconds, 86400);
+  assert.doesNotMatch(setCookie, /;\s*(Domain|Expires)=/i);
   assert.ok(loginRes.json.expiresAt);
   assert.equal(loginRes.text.includes(TRANSLATE_TOK), false);
   assert.equal(loginRes.text.includes(TEST_SECRET), false);
   assert.equal(setCookie.includes(TRANSLATE_TOK), false);
   assert.equal(setCookie.includes(TEST_SECRET), false);
 
-  // Default TTL is 1200s (20 min) and HTTPS behind single proxy hop sets Secure even outside NODE_ENV=production.
+  // Default TTL is 86400s (24 h) and HTTPS behind single proxy hop sets Secure even outside NODE_ENV=production.
   const proxy = await startGateway(t, { TRUST_PROXY_HOPS: '1' });
   const r2 = await proxy.req('POST', '/api/auth/login', {
     headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-For': '203.0.113.11' },
@@ -152,7 +155,7 @@ test('login sets HttpOnly, SameSite=Strict, Path=/, short Max-Age, and Secure in
   });
   assert.equal(r2.status, 200);
   const sc2 = String(r2.headers['set-cookie'][0]);
-  assert.match(sc2, /;\s*Max-Age=1200\b/i);
+  assert.match(sc2, /;\s*Max-Age=86400\b/i);
   assert.match(sc2, /;\s*Secure\b/i);
   assert.equal(r2.json.scope, 'provision');
 });
@@ -257,6 +260,11 @@ test('cookie auth works for translate, conversation, provision, and WS upgrade; 
     body: { token: TRANSLATE_TOK }
   });
   const trCookie = cookiePair(trLogin.headers['set-cookie']);
+  gw.advanceMs(23 * 60 * 60 * 1000);
+  const status = await gw.req('GET', '/api/auth/session', { headers: { Cookie: trCookie } });
+  assert.equal(status.json.expiresInSeconds, 3600);
+  assert.equal(status.json.expiresAt, trLogin.json.expiresAt);
+  assert.equal(status.headers['set-cookie'], undefined);
 
   const tr = await gw.req('POST', '/translate', {
     headers: { Cookie: trCookie, Origin: 'https://mrbit.example', 'X-Forwarded-Proto': 'https' },
@@ -340,6 +348,81 @@ test('cookie auth works for translate, conversation, provision, and WS upgrade; 
   });
   assert.equal(devOnTr.status, 403);
   assert.equal(devOnTr.json.code, 'insufficient_scope');
+
+  gw.advanceMs(3600000);
+  for (const route of ['/translate', '/api/provision/claim', '/api/provision/profile']) {
+    const expired = await gw.req('POST', route, {
+      headers: { Cookie: trCookie, 'X-Requested-With': 'mrbit-web' }, body: {}
+    });
+    assert.equal(expired.status, 401, route);
+    assert.equal(expired.json.code, 'session_expired');
+  }
+});
+
+test('flash login via translate credential keeps provision-only scope on refresh', async t => {
+  const gw = await startGateway(t, { PROVISION_ACCESS_TOKEN: '' });
+  const result = await gw.req('POST', '/api/auth/login', {
+    body: { token: TRANSLATE_TOK, scope: 'provision' }
+  });
+  const headers = { Cookie: cookiePair(result.headers['set-cookie']), 'X-Requested-With': 'mrbit-web' };
+  const status = await gw.req('GET', '/api/auth/session', { headers });
+  assert.equal(status.json.scope, 'provision');
+  assert.equal(status.json.expiresInSeconds, 86400);
+  const claim = await gw.req('POST', '/api/provision/claim', { headers, body: { deviceClass: 'iot' } });
+  assert.equal(claim.status, 201);
+  assert.equal((await gw.req('POST', '/translate', { headers, body: {} })).status, 403);
+});
+
+test('device journal and live WS enforce absolute expiry, re-login rotation and logout', { timeout: 5000 }, async t => {
+  const gw = await startGateway(t, { WS_ALLOW_LOOPBACK: '1' });
+  const login = async (headers = {}) => {
+    const result = await gw.req('POST', '/api/auth/login', {
+      headers, body: { token: DEVICE_TOK, scope: 'device', deviceId: DEVICE_ID }
+    });
+    assert.equal(result.status, 200);
+    return { Cookie: cookiePair(result.headers['set-cookie']) };
+  };
+  const connect = async headers => {
+    const ws = new WebSocket('ws://127.0.0.1:' + gw.port + '/ws/audio', { headers });
+    await once(ws, 'open');
+    return ws;
+  };
+  const rejected = async headers => {
+    assert.equal((await gw.req('GET', '/journal', { headers })).status, 401);
+    assert.equal((await gw.wsUpgrade(headers)).status, 401);
+  };
+  const first = await login();
+  gw.advanceMs(86399000);
+  assert.equal((await gw.req('GET', '/journal', { headers: first })).status, 200);
+  const ws = await connect(first);
+  const closed = once(ws, 'close');
+  gw.advanceMs(1000);
+  ws.send('{}');
+  assert.equal((await closed)[0], 4401);
+  await rejected(first);
+
+  const second = await login(first);
+  const rotated = once(await connect(second), 'close');
+  const third = await login(second);
+  assert.equal((await rotated)[0], 4401);
+  await rejected(second);
+  const ended = once(await connect(third), 'close');
+  assert.equal((await gw.req('POST', '/api/auth/logout', { headers: third })).status, 200);
+  assert.equal((await ended)[0], 4401);
+  await rejected(third);
+});
+
+test('an idle cookie WS closes at the original short session deadline', { timeout: 5000 }, async t => {
+  const gw = await startGateway(t, { WS_ALLOW_LOOPBACK: '1' }, { clockStart: 1700000000000 });
+  const old = createSessionToken({
+    scope: 'device', sub: DEVICE_ID, nowMs: gw.getNow() - 1199000,
+    env: { ...gw.env, AUTH_SESSION_TTL_SECONDS: '1200' }
+  });
+  const headers = { Cookie: SESSION_COOKIE_NAME + '=' + old.token };
+  const ws = new WebSocket('ws://127.0.0.1:' + gw.port + '/ws/audio', { headers });
+  await once(ws, 'open');
+  gw.advanceMs(1000);
+  assert.equal((await once(ws, 'close'))[0], 4401);
 });
 
 test('CSRF blocks cross-origin cookie POSTs, missing CSRF proof, cross-site login/logout, and cross-origin cookie journal POST', async t => {
@@ -446,7 +529,7 @@ test('web/index.html login clears token from DOM, works via cookie only, never u
   assert.equal(flashHtml.includes('sessionStorage.'), false);
   assert.equal(flashHtml.includes('document.cookie'), false);
 
-  const script = new vm.Script(html.match(/<script>([\s\S]+?)<\/script>/)[1], { filename: 'web/index.html' });
+  const script = new vm.Script(fs.readFileSync(path.join(__dirname, '../web/session-warning.js'), 'utf8') + '\n' + html.match(/<script>([\s\S]+?)<\/script>/)[1], { filename: 'web/index.html' });
   class Element {
     constructor() { this.value = ''; this.children = []; this.style = {}; this.hidden = false; this.classList = { add() {}, remove() {}, toggle() {} }; }
     set textContent(s) { this.text = s; this.children = []; }
@@ -464,8 +547,12 @@ test('web/index.html login clears token from DOM, works via cookie only, never u
 
   const calls = [];
   const timers = [];
-  const expiresAt = new Date(Date.now() + 5000).toISOString();
+  let unauthorized = false;
+  let elapsed = 0;
+  let expiresInSeconds = 1801;
+  const expiresAt = new Date(0).toISOString(); // Deliberate wall clock skew
   const context = {
+    performance: { now: () => elapsed },
     AbortController,
     document: { getElementById: el, createElement: () => new Element(), addEventListener() {} },
     navigator: { language: 'vi', userAgent: 'test' },
@@ -475,9 +562,12 @@ test('web/index.html login clears token from DOM, works via cookie only, never u
     async fetch(url, options = {}) {
       calls.push({ url, options });
       if (url === '/api/auth/session') return { ok: true, status: 200, json: async () => ({ authenticated: false, sessionConfigured: true }) };
-      if (url === '/api/auth/login') return { ok: true, status: 200, json: async () => ({ authenticated: true, scope: 'translate', expiresAt }) };
+      if (url === '/api/auth/login') return { ok: true, status: 200, json: async () => ({ authenticated: true, scope: 'translate', expiresAt, expiresInSeconds }) };
       if (url === '/api/auth/logout') return { ok: true, status: 200, json: async () => ({ authenticated: false }) };
       if (url === '/api/device/detect') return { ok: true, status: 200, json: async () => ({}) };
+      if (url === '/translate' && unauthorized) {
+        return { ok: false, status: 401, json: async () => ({ code: 'auth_required' }) };
+      }
       if (url === '/translate') return { ok: true, status: 200, json: async () => ({ translatedText: 'hello', source: 'vi', target: 'en', provider: 'dictionary', matched: true }) };
       throw new Error('unexpected ' + url);
     }
@@ -504,10 +594,35 @@ test('web/index.html login clears token from DOM, works via cookie only, never u
   assert.equal(trCall.options.headers.Authorization, undefined);
   assert.equal(trCall.options.headers['X-Requested-With'], 'mrbit-web');
 
-  // Expiry timer prompts re-login
-  const expiryTimer = timers.find(item => item.ms > 0 && item.ms <= 5000);
-  assert.ok(expiryTimer, 'expected expiry timer to be scheduled');
-  expiryTimer.fn();
+  const banner = el('session-warning');
+  assert.equal(banner.hidden, true);
+  elapsed = 1000;
+  timers.find(item => item.ms === 1000).fn();
+  assert.equal(banner.hidden, false);
+  assert.match(el('session-countdown').textContent, /30 phút/);
+  elapsed += 60000;
+  timers.at(-1).fn();
+  assert.match(el('session-countdown').textContent, /29 phút/);
+  elapsed = 1801000;
+  timers.at(-1).fn();
+  await flush();
+  assert.match(el('session-countdown').textContent, /hết hạn/);
   assert.equal(el('btn-auth-logout').hidden, true);
   assert.match(el('auth-session-status').textContent, /hết hạn/);
+  expiresInSeconds = 86400;
+  el('provision-token').value = TRANSLATE_TOK;
+  el('btn-auth-login').click();
+  await flush();
+  assert.equal(banner.hidden, true);
+  assert.equal(el('btn-auth-logout').hidden, false);
+  assert.equal(el('manual-text').value, 'xin chào');
+  assert.equal(el('provision-token').value, '');
+
+  // A browser can drop an expired cookie and receive a generic 401.
+  unauthorized = true;
+  el('btn-manual').click();
+  await flush();
+  assert.equal(banner.hidden, false);
+  assert.match(el('session-countdown').textContent, /hết hạn/);
+  assert.equal(el('manual-text').value, 'xin chào');
 });
