@@ -148,6 +148,7 @@ start();
   const progressSummary = document.getElementById('math3-progress-summary');
   const buildReportBtn = document.getElementById('math3-build-report');
   const reportOutput = document.getElementById('math3-report-output');
+  const exportProgressBtn = document.getElementById('math3-export-progress');
   const progressImport = document.getElementById('math3-progress-import');
   const importProgressBtn = document.getElementById('math3-import-progress');
 
@@ -479,6 +480,15 @@ start();
     if (!progressApi) return;
     const report = progressApi.buildReport(progressState, learningDataMath3);
     if (reportOutput) reportOutput.value = `${progressApi.formatReport(report)}\n\n${JSON.stringify(report, null, 2)}`;
+  });
+  exportProgressBtn?.addEventListener('click', () => {
+    if (!progressApi || !progressImport) return;
+    progressImport.value = progressApi.exportState(progressState);
+    progressImport.focus?.();
+    progressImport.select?.();
+    if (progressSummary) {
+      progressSummary.textContent = 'Đã xuất JSON tiến độ phiên (không chứa tên, âm thanh hay câu trả lời tự do). Sao chép để lưu trước khi tải lại trang.';
+    }
   });
   importProgressBtn?.addEventListener('click', () => {
     if (!progressApi || !progressImport) return;

@@ -172,6 +172,7 @@ progress { display: block; margin-top: 6px; height: 12px; }
 .math3-assessment-controls button,
 #math3-quiz-hint,
 #math3-build-report,
+#math3-export-progress,
 #math3-import-progress { width: auto; padding-inline: 12px; }
 .math3-assessment-controls select { min-height: 44px; background: #0f172a; color: #fff; border: 1px solid #64748b; }
 .math3-filters {

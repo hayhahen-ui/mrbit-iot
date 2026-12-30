@@ -20,11 +20,13 @@ const learningProgressMath3 = (() => {
     if (!raw || typeof raw !== 'object') return null;
     const lessonNumber = safeInt(raw.lessonNumber);
     if (lessonNumber < 1 || lessonNumber > 81) return null;
+    const topicId = safeInt(raw.topicId);
+    if (topicId > 16) return null;
     const mode = ['basic', 'advanced', 'gifted'].includes(raw.mode) ? raw.mode : 'basic';
     const questionId = typeof raw.questionId === 'string' && raw.questionId.length <= 80 ? raw.questionId : 'unknown';
     return {
       lessonNumber,
-      topicId: safeInt(raw.topicId),
+      topicId,
       mode,
       questionId,
       attempts: Math.min(20, safeInt(raw.attempts, 1)),
@@ -70,8 +72,19 @@ const learningProgressMath3 = (() => {
 
   function recordAttempt(state, question, outcome, now = Date.now()) {
     const next = createState(state);
-    const key = attemptKey(question);
+    const lessonNumber = Number.isInteger(question?.lessonNumber) ? question.lessonNumber : 0;
+    if (lessonNumber < 1 || lessonNumber > 81) return next;
+    const rawTopicId = question?.topicId;
+    if (rawTopicId !== undefined && (!Number.isInteger(rawTopicId) || rawTopicId < 0 || rawTopicId > 16)) {
+      return next;
+    }
+    const topicId = rawTopicId === undefined ? 0 : rawTopicId;
+    const mode = ['basic', 'advanced', 'gifted'].includes(question?.mode) ? question.mode : 'basic';
+    const questionId = typeof question?.id === 'string' && question.id.length > 0 ? question.id.slice(0, 80) : 'unknown';
+    const key = attemptKey({ mode, lessonNumber, id: questionId });
     const prior = next.attempts[key];
+    if (!prior && Object.keys(next.attempts).length >= MAX_ATTEMPTS) return next;
+    const ts = Number.isFinite(now) ? Math.max(0, now) : Date.now();
     const correct = Boolean(outcome?.correct);
     const hintsUsed = Math.min(3, safeInt(outcome?.hintsUsed));
     const firstTryCorrect = typeof outcome?.firstTryCorrect === 'boolean'
@@ -80,20 +93,20 @@ const learningProgressMath3 = (() => {
     const streak = correct ? (prior?.streak || 0) + 1 : 0;
     const intervalDays = intervalFor(correct, firstTryCorrect, hintsUsed, streak);
     next.attempts[key] = {
-      lessonNumber: safeInt(question?.lessonNumber),
-      topicId: safeInt(question?.topicId),
-      mode: ['basic', 'advanced', 'gifted'].includes(question?.mode) ? question.mode : 'basic',
-      questionId: typeof question?.id === 'string' ? question.id.slice(0, 80) : 'unknown',
+      lessonNumber,
+      topicId,
+      mode,
+      questionId,
       attempts: Math.min(20, (prior?.attempts || 0) + 1),
       correct,
       firstTryCorrect,
       hintsUsed,
       streak,
       intervalDays,
-      dueAt: now + (correct ? intervalDays * DAY_MS : RETRY_MS),
-      lastSeenAt: now
+      dueAt: ts + (correct ? intervalDays * DAY_MS : RETRY_MS),
+      lastSeenAt: ts
     };
-    next.updatedAt = now;
+    next.updatedAt = ts;
     return next;
   }
 

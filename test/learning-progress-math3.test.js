@@ -194,4 +194,101 @@ test('browser integration mounts assessment controls, records one wrong then one
   assert.ok(els['math3-quiz-choices'].children.every(button => button.disabled));
   els['math3-quiz-hint'].click();
   assert.match(els['math3-quiz-hint-text'].textContent, /Gợi ý 1\/3/);
+
+  // Complete question (wrong on 2nd try) so an attempt is recorded in progressState.
+  const wrongAgain = els['math3-quiz-choices'].children.find(button => !solver.gradeAnswer(expected, button.value).correct);
+  els['math3-quiz-input'].value = String(wrongAgain.value);
+  els['math3-quiz-form'].onsubmit({ preventDefault() {} });
+  assert.match(els['math3-progress-summary'].textContent, /1\/81 bài/);
+
+  // buildReport outputs report schema (not directly importable into importState).
+  els['math3-build-report'].click();
+  const reportJsonPart = els['math3-report-output'].value.split('\n\n')[1];
+  assert.equal(progress.importState(reportJsonPart).error, 'unsupported_progress_version');
+
+  // Dedicated export button writes exact math3-progress-v1 JSON without child PII/audio/free-text.
+  els['math3-export-progress'].click();
+  const exportedRaw = els['math3-progress-import'].value;
+  const exportedParsed = JSON.parse(exportedRaw);
+  assert.equal(exportedParsed.version, progress.VERSION);
+  assert.equal(Object.keys(exportedParsed.attempts).length, 1);
+  const savedAttempt = Object.values(exportedParsed.attempts)[0];
+  assert.equal(savedAttempt.lessonNumber, 9);
+  assert.equal(savedAttempt.correct, false);
+  for (const forbidden of ['childName', 'name', 'audio', 'freeText', 'rawAnswer']) {
+    assert.equal(Object.hasOwn(savedAttempt, forbidden), false);
+    assert.equal(Object.hasOwn(exportedParsed, forbidden), false);
+  }
+  // Round-trip re-import via the UI import button succeeds.
+  els['math3-import-progress'].click();
+  assert.match(els['math3-progress-summary'].textContent, /Đã nạp tiến độ phiên\./);
+  assert.doesNotMatch(els['math3-progress-summary'].textContent, /không hợp lệ|sai phiên bản/);
+  // Confirm pilot isolation attributes remain locked.
+  assert.match(read('learning.html'), /data-rights-status="unverified" data-publishable="false" data-pilot="false"/);
+});
+
+test('recordAttempt and importState reject out-of-range lessonNumber/topicId without mutating state', () => {
+  const base = progress.emptyState();
+  const valid1 = { ...solver.generateQuiz(1, 1, 11, { mode: 'basic' })[0], topicId: 1 };
+  const seeded = progress.recordAttempt(base, valid1, { correct: true, firstTryCorrect: true, attempt: 1, hintsUsed: 0 }, 5000);
+  const valid81 = { ...solver.generateQuiz(81, 1, 12, { mode: 'gifted' })[0], topicId: 16 };
+  const bothValid = progress.recordAttempt(seeded, valid81, { correct: false, attempt: 2, hintsUsed: 1 }, 6000);
+  assert.equal(Object.keys(bothValid.attempts).length, 2);
+  assert.equal(bothValid.updatedAt, 6000);
+
+  for (const badLesson of [0, 82, 99, -1, 1.5, NaN, '5', undefined, null]) {
+    const res = progress.recordAttempt(seeded, { lessonNumber: badLesson, topicId: 1, id: 'bad', mode: 'basic' }, { correct: true }, 9999);
+    assert.equal(Object.keys(res.attempts).length, 1, `lessonNumber=${String(badLesson)} must not enter RAM`);
+    assert.equal(res.updatedAt, 5000, `lessonNumber=${String(badLesson)} must not mutate updatedAt`);
+  }
+  for (const badTopic of [-1, 17, 99, 1.5, NaN, '2', null]) {
+    const res = progress.recordAttempt(seeded, { lessonNumber: 5, topicId: badTopic, id: 'badt', mode: 'basic' }, { correct: true }, 9999);
+    assert.equal(Object.keys(res.attempts).length, 1, `topicId=${String(badTopic)} must not enter RAM`);
+    assert.equal(res.updatedAt, 5000, `topicId=${String(badTopic)} must not mutate updatedAt`);
+  }
+  // Omitted topicId defaults to 0 and is allowed.
+  const noTopic = progress.recordAttempt(base, { lessonNumber: 1, id: 'notopic', mode: 'basic' }, { correct: true }, 7000);
+  assert.equal(Object.values(noTopic.attempts)[0].topicId, 0);
+
+  // Long question id is sliced identically in key and stored field.
+  const longId = 'q'.repeat(120);
+  const longRes = progress.recordAttempt(base, { lessonNumber: 1, topicId: 1, id: longId, mode: 'basic' }, { correct: true }, 8000);
+  const [[savedKey, savedVal]] = Object.entries(longRes.attempts);
+  assert.equal(savedVal.questionId.length, 80);
+  assert.equal(savedKey, `basic:1:${savedVal.questionId}`);
+
+  // importState rejects attempts with out-of-range topicId or lessonNumber.
+  const badImport = progress.importState(JSON.stringify({
+    version: progress.VERSION,
+    updatedAt: 100,
+    attempts: {
+      'basic:5:t17': { lessonNumber: 5, topicId: 17, mode: 'basic', questionId: 't17', attempts: 1, correct: true },
+      'basic:0:l0': { lessonNumber: 0, topicId: 1, mode: 'basic', questionId: 'l0', attempts: 1, correct: true },
+      'basic:82:l82': { lessonNumber: 82, topicId: 1, mode: 'basic', questionId: 'l82', attempts: 1, correct: true },
+      'basic:1:ok': { lessonNumber: 1, topicId: 1, mode: 'basic', questionId: 'ok', attempts: 1, correct: true }
+    }
+  }));
+  assert.equal(badImport.ok, true);
+  assert.deepEqual(Object.keys(badImport.state.attempts), ['basic:1:ok']);
+});
+
+test('assessment distribution covers all 16 topics individually, spans B1+B2 cumulatively, and prioritizes due reviews', () => {
+  for (const topic of data.TOPICS) {
+    const res = progress.buildAssessment({ data, solver, scope: 'topic', topicId: topic.id, mode: 'basic', count: 10, seed: 1 });
+    const avail = data.getLessonsByTopic(topic.id).length;
+    assert.equal(res.questions.length, 10, `topic ${topic.id} count`);
+    assert.equal(new Set(res.questions.map(q => q.id)).size, 10, `topic ${topic.id} unique IDs`);
+    assert.equal(new Set(res.questions.map(q => q.lessonNumber)).size, Math.min(avail, 10), `topic ${topic.id} lesson spread`);
+  }
+  const all = progress.buildAssessment({ data, solver, scope: 'all', mode: 'gifted', count: 15, seed: 20261228 });
+  assert.ok(all.questions.some(q => q.lessonNumber <= 44) && all.questions.some(q => q.lessonNumber >= 45));
+  assert.ok(new Set(all.questions.map(q => q.topicId)).size >= 13);
+
+  const emptyReview = progress.buildAssessment({ data, solver, scope: 'review', mode: 'basic', count: 10, seed: 3, state: progress.emptyState(), now: 1000 });
+  assert.equal(emptyReview.questions.length, 10);
+  let dueState = progress.emptyState();
+  dueState = progress.recordAttempt(dueState, { ...solver.generateQuiz(47, 1, 1)[0], topicId: 8 }, { correct: false, attempt: 1 }, 0);
+  const dueReview = progress.buildAssessment({ data, solver, scope: 'review', mode: 'basic', count: 10, seed: 3, state: dueState, now: 10 * 60 * 1000 });
+  assert.equal(dueReview.questions.length, 10);
+  assert.ok(dueReview.questions.every(q => q.lessonNumber === 47));
 });
