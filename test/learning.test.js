@@ -29,7 +29,7 @@ test('home navigation links to the isolated math preview and its assets', async 
   assert.match(page, /Chưa mở pilot cho trẻ em/);
   assert.match(page, /connect-src 'self'/);
   assert.match(page, /data-rights-status="unverified" data-publishable="false" data-pilot="false"/);
-  assert.match(page, /Lớp 3 <small>Bài 5/);
+  assert.match(page, /Lớp 3 <small>81 bài/);
   for (let grade = 4; grade <= 12; grade++) {
     assert.ok(page.includes(`Lớp ${grade} <small>Sắp có</small>`));
   }

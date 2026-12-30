@@ -160,6 +160,21 @@ progress { display: block; margin-top: 6px; height: 12px; }
   width: 100%;
   margin: 0;
 }
+.math3-assessment-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.math3-assessment-controls label { font-size: .9rem; }
+.math3-assessment-controls select,
+.math3-assessment-controls button,
+#math3-quiz-hint,
+#math3-build-report,
+#math3-export-progress,
+#math3-import-progress { width: auto; padding-inline: 12px; }
+.math3-assessment-controls select { min-height: 44px; background: #0f172a; color: #fff; border: 1px solid #64748b; }
 .math3-filters {
   display: flex;
   flex-wrap: wrap;
@@ -265,6 +280,25 @@ progress { display: block; margin-top: 6px; height: 12px; }
 #math3-quiz-form button { width: auto; padding-inline: 16px; }
 #math3-quiz-feedback { color: #5eead4; min-height: 1.4em; }
 #math3-quiz-feedback.incorrect { color: #fca5a5; }
+.math3-quiz-attempts, .math3-quiz-hint { margin: 0; font-size: .9rem; color: #cbd5e1; }
+.math3-quiz-hint { color: #fde68a; min-height: 1.4em; }
+.math3-progress-report {
+  margin-top: 18px;
+  border-top: 1px solid #334155;
+  display: grid;
+  gap: 8px;
+}
+.math3-progress-report h3 { color: #fde68a; }
+.math3-progress-report textarea {
+  width: 100%;
+  box-sizing: border-box;
+  background: #020617;
+  color: #e2e8f0;
+  border: 1px solid #475569;
+  border-radius: 8px;
+  padding: 8px;
+  font: 0.82rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
 .math3-topics {
   display: grid;
   gap: 10px;
