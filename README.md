@@ -419,6 +419,12 @@ Adapter gọi `POST <base_url>/chat/completions` với `model`, `messages`, `tem
 - `TRUST_PROXY_HOPS`: mặc định `0` (bỏ qua `X-Forwarded-For`). Đặt `1` khi sau đúng một lớp proxy tin cậy (Render/nginx) để lấy IP client từ XFF; không tin XFF khi chạy trực tiếp.
 - `TRANSLATE_RATE_LIMIT_WINDOW_MS` (60000), `TRANSLATE_RATE_LIMIT_MAX` (30/IP/cửa sổ), `TRANSLATE_RATE_LIMIT_GLOBAL_MAX` (300 toàn cục/cửa sổ), `TRANSLATE_RATE_LIMIT_MAX_KEYS` (10000). Limiter là cửa sổ trượt trong bộ nhớ tiến trình, chạy trước xác thực để hạn chế dò token; khi scale nhiều instance cần chuyển sang store dùng chung (Redis).
 
+### Vận hành phiên cookie
+
+- `AUTH_SESSION_TTL_SECONDS` mặc định 86.400 giây (24 giờ), tính từ lúc đăng nhập. Phiên cookie chứa `tfp` là HMAC của credential đã cấp phiên, ràng buộc với ID phiên. Gateway kiểm tra lại khi nhận HTTP hoặc mở WebSocket. Đổi token dịch, token nạp hoặc token thiết bị làm mất hiệu lực các phiên tương ứng khi gateway dùng cấu hình mới. Phiên cũ thiếu `tfp` yêu cầu đăng nhập lại.
+- Đăng xuất hoặc đăng nhập lại thu hồi SID cũ trong RAM của tiến trình nhận yêu cầu và đóng các WS dùng SID đó trên cùng tiến trình. Sau khi khởi động lại, hoặc trên instance khác, bản sao cookie đã thu hồi vẫn có thể dùng đến `exp` nếu chữ ký và credential còn hợp lệ. Với TTL 24 giờ, khoảng thời gian này có thể kéo dài gần một ngày.
+- Để vô hiệu hóa khẩn cấp toàn bộ phiên cookie cũ, xoay `AUTH_SESSION_SECRET` trên **tất cả** instance và khởi động lại hoặc triển khai lại theo quy trình vận hành đã được phê duyệt. Phiên ký bằng khóa cũ sẽ bị từ chối và người dùng phải đăng nhập lại. Nếu triển khai theo từng instance, instance còn dùng khóa cũ vẫn có thể chấp nhận phiên cũ cho đến khi nhận khóa mới.
+
 ## Web UI (`web/index.html`)
 
 - Bộ chọn ngôn ngữ nguồn/đích đủ 5 ngôn ngữ, nút hoán đổi source ↔ target.

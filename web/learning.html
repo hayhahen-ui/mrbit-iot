@@ -13,9 +13,15 @@
   <script src="/voice-intent-math3.js" defer></script>
   <script src="/learning.js" defer></script>
   <script src="/learning-voice.js" defer></script>
+  <link rel="stylesheet" href="/session-warning.css">
+  <script src="/session-warning.js"></script>
 </head>
 <body>
 <main>
+    <div id="session-warning" hidden>
+      <span id="session-countdown" role="timer"></span>
+      <a id="session-login" href="/#provision-token" target="_blank" rel="noopener">Đăng nhập lại</a>
+    </div>
   <header>
     <h1>Học tập</h1>
     <a href="/">← Dịch giọng nói</a>

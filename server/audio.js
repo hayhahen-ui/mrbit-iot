@@ -11,9 +11,7 @@ const { createTradeService } = require('./trade');
 const { stage } = require('./deadline'); // Devin: race-release stage even if adapter ignores signal
 const {
   constantTimeTokenMatch,
-  getSessionSecret,
   hasSessionCookie,
-  verifySessionRequest,
   checkCsrf
 } = require('./auth-session');
 const {
@@ -155,7 +153,7 @@ function createDeviceGateway(options) {
   function authenticate(req, allowJournal = false, { isMutation = false } = {}) {
     const id = req.headers['device-id'] ?? req.headers['x-device-id'];
     if (req.headers.authorization === undefined && hasSessionCookie(req)) {
-      const check = verifySessionRequest(req, env, now());
+      const check = options.checkSession(req);
       if (!check.ok) {
         return { status: 401, code: check.reason === 'expired' ? 'session_expired' : 'unauthorized' };
       }
@@ -170,7 +168,7 @@ function createDeviceGateway(options) {
       if ((id !== undefined && id !== sub) || !validId(sub) || !tokens.has(sub)) {
         return { status: 401, code: 'unauthorized' };
       }
-      return { id: sub, sessionId: check.payload.sid };
+      return { id: sub, sessionId: check.payload.sid, expiresAtMs: check.payload.exp * 1000 };
     }
     if (allowJournal && journalKey && authorize(req, [journalKey])) return { admin: true };
     if (!tokens.size && !(allowJournal && journalKey)) return { status: 503, code: 'auth_not_configured' };
@@ -221,7 +219,8 @@ function createDeviceGateway(options) {
     }
   }
 
-  function session(deviceId, ip) {
+  function session(deviceId, ip, auth) {
+    let expiryTimer;
     let session_id = newSessionId();
     let ready = false, frames = null, job = null, turns = 0;
     let stream = null;
@@ -597,6 +596,7 @@ function createDeviceGateway(options) {
     }
 
     function receive(ws, payload) {
+      if (auth.expiresAtMs && now() >= auth.expiresAtMs) return ws.close(4401);
       wsHandle = ws;
       try {
         if (Buffer.isBuffer(payload) && frames) {
@@ -917,6 +917,7 @@ function createDeviceGateway(options) {
     }
 
     const ctrl = {
+      sessionId: auth.sessionId,
       receive,
       onPong(payload) {
         if (replay.confirm(awaitingReceipt, payload)) awaitingReceipt = null;
@@ -925,6 +926,10 @@ function createDeviceGateway(options) {
       heartbeatMs,
       setWs(ws) {
         wsHandle = ws;
+        if (auth.expiresAtMs && sessions.has(ctrl)) {
+          expiryTimer = setTimeout(() => ws.close(4401), auth.expiresAtMs - now());
+          expiryTimer.unref();
+        }
       },
       isBusy() {
         return Boolean(frames || job);
@@ -945,6 +950,7 @@ function createDeviceGateway(options) {
         abort(false);
       },
       onClose() {
+        clearTimeout(expiryTimer);
         replay.disconnect(awaitingReceipt);
         sessions.delete(ctrl);
         seenClientTurns.clear();
@@ -985,7 +991,7 @@ function createDeviceGateway(options) {
       }
       const auth = authenticate(req);
       if (auth.status) return reject(socket, auth.status, auth.code);
-      const sess = session(auth.id, ip);
+      const sess = session(auth.id, ip, auth);
       const ws = upgrade(req, socket, head, sess);
       if (ws) {
         sess.setWs(ws);
@@ -1080,10 +1086,15 @@ function createDeviceGateway(options) {
   return {
     attach,
     journalHttp,
+    closeSessionSockets(sid) {
+      for (const session of sessions) {
+        if (session.sessionId === sid) session.gracefulClose(4401);
+      }
+    },
     speech,
     authorizeApi: (req, candidates) => authorize(req, candidates.filter(value => !conflicts.has(value))),
     hasAnyDevice: () => tokens.size > 0,
-    hasDevice: id => typeof id === 'string' && validId(id) && tokens.has(id),
+    getDeviceCredential: id => tokens.get(id),
     verifyDeviceToken: (id, provided) => {
       if (typeof id !== 'string' || !validId(id)) return false;
       const expected = tokens.get(id);

@@ -10,6 +10,7 @@ const {
 
 const SESSION_COOKIE_NAME = 'mrbit_session';
 const SESSION_SIGNATURE_PREFIX = 'mrbit-session-v1.';
+const TOKEN_FINGERPRINT_PREFIX = 'mrbit-session-token-v1.';
 const SESSION_SCOPES = new Set(['translate', 'provision', 'device']);
 const MAX_CLOCK_SKEW_SECONDS = 30;
 const MAX_COOKIE_HEADER_BYTES = 4096;
@@ -93,18 +94,28 @@ function signPayload(secret, payloadB64) {
     .digest('base64url');
 }
 
-function createSessionToken({ scope, sub = null, env = {}, nowMs = Date.now() }) {
+function tokenFingerprint(secret, sid, credential) {
+  return crypto.createHmac('sha256', secret)
+    .update(TOKEN_FINGERPRINT_PREFIX + sid + '.' + credential, 'utf8')
+    .digest('base64url');
+}
+
+function createSessionToken({ scope, sub = null, viaTranslate = false, credential, env = {}, nowMs = Date.now() }) {
   const secret = getSessionSecret(env);
   if (!secret) return { ok: false, code: 'session_not_configured' };
   if (!SESSION_SCOPES.has(scope)) return { ok: false, code: 'invalid_scope' };
+  if (!credential) return { ok: false, code: 'missing_credential' };
   const ttlSeconds = getSessionTtlSeconds(env);
   const iat = Math.floor(nowMs / 1000);
   const exp = iat + ttlSeconds;
+  const sid = crypto.randomBytes(16).toString('base64url');
   const payload = {
     v: 1,
-    sid: crypto.randomBytes(16).toString('base64url'),
+    sid,
     scope,
+    ...(viaTranslate ? { viaTranslate: true } : {}),
     sub: scope === 'device' ? String(sub || '') : null,
+    tfp: tokenFingerprint(secret, sid, credential),
     iat,
     exp
   };
@@ -119,7 +130,7 @@ function createSessionToken({ scope, sub = null, env = {}, nowMs = Date.now() })
   };
 }
 
-function verifySessionToken(rawToken, env = {}, nowMs = Date.now()) {
+function verifySessionToken(rawToken, env, nowMs, resolveCredential) {
   if (typeof rawToken !== 'string' || !rawToken) return { ok: false, reason: 'missing' };
   const secret = getSessionSecret(env);
   if (!secret) return { ok: false, reason: 'not_configured' };
@@ -150,6 +161,13 @@ function verifySessionToken(rawToken, env = {}, nowMs = Date.now()) {
   if (typeof payload.sid !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(payload.sid)) {
     return { ok: false, reason: 'invalid_payload' };
   }
+  if (payload.viaTranslate !== undefined && (payload.scope !== 'provision' || payload.viaTranslate !== true)) {
+    return { ok: false, reason: 'invalid_payload' };
+  }
+  // Unbound v1 cookies cannot prove which credential originally issued them.
+  if (typeof payload.tfp !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(payload.tfp)) {
+    return { ok: false, reason: 'invalid_fingerprint' };
+  }
   if (!Number.isSafeInteger(payload.iat) || !Number.isSafeInteger(payload.exp) || payload.exp <= payload.iat) {
     return { ok: false, reason: 'invalid_payload' };
   }
@@ -164,6 +182,13 @@ function verifySessionToken(rawToken, env = {}, nowMs = Date.now()) {
   const nowSec = Math.floor(nowMs / 1000);
   if (payload.iat > nowSec + MAX_CLOCK_SKEW_SECONDS) return { ok: false, reason: 'not_yet_valid' };
   if (payload.exp <= nowSec) return { ok: false, reason: 'expired' };
+  const credential = resolveCredential(payload);
+  if (!credential || !crypto.timingSafeEqual(
+    Buffer.from(payload.tfp),
+    Buffer.from(tokenFingerprint(secret, payload.sid, credential))
+  )) {
+    return { ok: false, reason: 'credential_changed' };
+  }
   return {
     ok: true,
     payload,
@@ -172,10 +197,10 @@ function verifySessionToken(rawToken, env = {}, nowMs = Date.now()) {
   };
 }
 
-function verifySessionRequest(req, env = {}, nowMs = Date.now()) {
+function verifySessionRequest(req, env, nowMs, resolveCredential) {
   const raw = getSessionCookieValue(req);
   if (!raw) return { ok: false, reason: 'missing' };
-  return verifySessionToken(raw, env, nowMs);
+  return verifySessionToken(raw, env, nowMs, resolveCredential);
 }
 
 function buildSessionCookieHeader(token, { ttlSeconds, secure }) {

@@ -100,6 +100,8 @@ try {
   // Fallback to workspace node_modules path
 }
 const STATIC_WEB_FILES = new Map([
+  ['/session-warning.css', ['session-warning.css', 'text/css']],
+  ['/session-warning.js', ['session-warning.js', 'text/javascript']],
   ['/hoc-tap', ['learning.html', 'text/html; charset=utf-8']],
   ['/learning.css', ['learning.css', 'text/css']],
   ['/learning.js', ['learning.js', 'text/javascript']],
@@ -2098,13 +2100,7 @@ function getAccessTokens(env) {
   return Array.from(new Set(values));
 }
 
-function scopeHasConfiguredToken(scope, env) {
-  if (scope === 'translate') return Boolean(getValidToken(env.TRANSLATE_ACCESS_TOKEN));
-  if (scope === 'provision') return Boolean(getValidToken(env.PROVISION_ACCESS_TOKEN));
-  return false;
-}
-
-function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, allowOpen = false, nowMs = Date.now() }) {
+function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, allowOpen = false, checkSession }) {
   const translateTok = getValidToken(env.TRANSLATE_ACCESS_TOKEN);
   const provisionTok = getValidToken(env.PROVISION_ACCESS_TOKEN);
   const wantsTranslate = scopes.includes('translate');
@@ -2126,7 +2122,7 @@ function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, 
   }
 
   if (hasSessionCookie(req)) {
-    const check = verifySessionRequest(req, env, nowMs);
+    const check = checkSession(req);
     if (!check.ok) {
       const expired = check.reason === 'expired';
       return {
@@ -2142,14 +2138,6 @@ function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, 
         status: 403,
         code: 'insufficient_scope',
         message: 'Phiên đăng nhập không có quyền truy cập chức năng này.'
-      };
-    }
-    if (!scopeHasConfiguredToken(check.payload.scope, env)) {
-      return {
-        ok: false,
-        status: 401,
-        code: 'auth_required',
-        message: 'Phiên đăng nhập không còn hiệu lực, vui lòng đăng nhập lại.'
       };
     }
     if (isMutation && !checkCsrf(req, env, { requireProof: true }).ok) {
@@ -2539,7 +2527,32 @@ function createServer({
   const modelRegistry = createModelRegistry({ env, fetchImpl, now });
   const freeModelLimiter = createFreeModelLimiter({ env, now });
 
+  // Only retain revoked IDs until their signed deadline, local to this gateway.
+  const revoked = new Set();
+  function resolveSessionCredential({ scope, viaTranslate, sub }) {
+    if (scope === 'device') return devices.getDeviceCredential(sub);
+    return getValidToken(scope === 'translate' || viaTranslate
+      ? env.TRANSLATE_ACCESS_TOKEN
+      : env.PROVISION_ACCESS_TOKEN);
+  }
+
+  function checkSession(req) {
+    const check = verifySessionRequest(req, env, now(), resolveSessionCredential);
+    if (check.ok && revoked.has(check.payload.sid)) return { ok: false, reason: 'revoked' };
+    return check;
+  }
+
+  function revokeSession(req) {
+    const check = checkSession(req);
+    if (!check.ok) return;
+    const { sid, exp } = check.payload;
+    revoked.add(sid);
+    setTimeout(() => revoked.delete(sid), exp * 1000 - now()).unref();
+    devices.closeSessionSockets(sid);
+  }
+
   const devices = createDeviceGateway({
+    checkSession,
     env, fetchImpl, asr, tts, deepgramSocket, deepgramOptions, edgeRender, edgeOptions, logger, nnShadow, llm, deviceTokens, newSessionId, now,
     authorize: isAuthorizedWithTokens,
     clientKey: req => getClientKey(req, trustProxyHops),
@@ -2631,7 +2644,7 @@ function createServer({
       const sessionConfigured = Boolean(getSessionSecret(env));
       const translateRequired = Boolean(getValidToken(env.TRANSLATE_ACCESS_TOKEN)) || String(env.TRANSLATE_ACCESS_TOKEN || '').trim() === 'CHANGE_ME';
       const provisionRequired = getAccessTokens(env).length > 0;
-      const check = verifySessionRequest(req, env, now());
+      const check = checkSession(req);
       if (!check.ok) {
         return sendJson(
           res,
@@ -2651,27 +2664,6 @@ function createServer({
         );
       }
       const scope = check.payload.scope;
-      const validBacking = scope === 'device'
-        ? devices.hasDevice(check.payload.sub)
-        : scopeHasConfiguredToken(scope, env);
-      if (!validBacking) {
-        return sendJson(
-          res,
-          200,
-          {
-            ok: true,
-            authenticated: false,
-            scope: null,
-            expiresAt: null,
-            expired: false,
-            sessionConfigured,
-            authRequired: translateRequired || provisionRequired,
-            translateAuthRequired: translateRequired,
-            provisionAuthRequired: provisionRequired
-          },
-          { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
-        );
-      }
       return sendJson(
         res,
         200,
@@ -2704,6 +2696,7 @@ function createServer({
           { 'Cache-Control': 'no-store' }
         );
       }
+      revokeSession(req);
       return sendJson(
         res,
         200,
@@ -2789,6 +2782,7 @@ function createServer({
       const webTokensConfigured = Boolean(translateTok || provisionTok);
       let grantedScope = null;
       let grantedSub = null;
+      let viaTranslate = false;
 
       if (requestedScope === 'device') {
         const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
@@ -2818,7 +2812,10 @@ function createServer({
             if (translateTok && constantTimeTokenMatch(token, [translateTok])) grantedScope = 'translate';
           } else if (requestedScope === 'provision') {
             if (provisionTok && constantTimeTokenMatch(token, [provisionTok])) grantedScope = 'provision';
-            else if (translateTok && constantTimeTokenMatch(token, [translateTok])) grantedScope = 'provision';
+            else if (translateTok && constantTimeTokenMatch(token, [translateTok])) {
+              grantedScope = 'provision';
+              viaTranslate = true;
+            }
           } else {
             if (translateTok && constantTimeTokenMatch(token, [translateTok])) grantedScope = 'translate';
             else if (provisionTok && constantTimeTokenMatch(token, [provisionTok])) grantedScope = 'provision';
@@ -2835,7 +2832,7 @@ function createServer({
         );
       }
 
-      const issued = createSessionToken({ scope: grantedScope, sub: grantedSub, env, nowMs: now() });
+      const issued = createSessionToken({ scope: grantedScope, sub: grantedSub, viaTranslate, credential: token, env, nowMs: now() });
       if (!issued.ok) {
         return sendJson(
           res,
@@ -2844,6 +2841,7 @@ function createServer({
           { ...rateHeaders, 'Cache-Control': 'no-store' }
         );
       }
+      revokeSession(req);
       return sendJson(
         res,
         200,
@@ -3074,7 +3072,7 @@ function createServer({
         scopes: ['provision'],
         isMutation: true,
         allowOpen: true,
-        nowMs: now()
+        checkSession
       });
       if (!auth.ok) {
         return sendRequestAuthError(res, rateHeaders, auth);
@@ -3146,7 +3144,7 @@ function createServer({
         scopes: ['provision'],
         isMutation: true,
         allowOpen: false,
-        nowMs: now()
+        checkSession
       });
       if (!auth.ok) {
         const msg = auth.code === 'auth_not_configured'
@@ -3223,7 +3221,7 @@ function createServer({
         scopes: ['provision'],
         isMutation: method === 'POST',
         allowOpen: false,
-        nowMs: now()
+        checkSession
       });
       if (!auth.ok) {
         const msg = auth.code === 'auth_not_configured'
@@ -3321,7 +3319,7 @@ function createServer({
         scopes: ['translate'],
         isMutation: isRefresh,
         allowOpen: isLocalOpenAllowed(req, env),
-        nowMs: now()
+        checkSession
       });
       if (!auth.ok) {
         return sendRequestAuthError(res, rateHeaders, auth);
@@ -3395,7 +3393,7 @@ function createServer({
         scopes: ['translate'],
         isMutation: true,
         allowOpen: isLocalOpenAllowed(req, env),
-        nowMs: now()
+        checkSession
       });
       if (!auth.ok) {
         return sendRequestAuthError(res, rateHeaders, auth);
@@ -3564,7 +3562,7 @@ function createServer({
         scopes: ['translate'],
         isMutation: true,
         allowOpen: isLocalOpenAllowed(req, env),
-        nowMs: now()
+        checkSession
       });
       if (!auth.ok) {
         if (auth.status === 403) {

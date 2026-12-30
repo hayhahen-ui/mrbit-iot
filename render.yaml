@@ -62,7 +62,7 @@ services:
       - key: AUTH_SESSION_SECRET
         generateValue: true
       - key: AUTH_SESSION_TTL_SECONDS
-        value: "1200"
+        value: "86400"
       - key: AUTH_LOGIN_RATE_LIMIT_WINDOW_MS
         value: "300000"
       - key: AUTH_LOGIN_RATE_LIMIT_MAX

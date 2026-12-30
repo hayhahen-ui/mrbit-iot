@@ -1,0 +1,19 @@
+#session-warning {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  z-index: 10;
+  padding: 10px 14px;
+  background: #fff1c6;
+  color: #52350d;
+  border: 1px solid #d9a84f;
+  border-radius: 12px;
+  text-align: center;
+  font: 500 15px/1.5 system-ui, sans-serif;
+}
+#session-login {
+  color: #583605;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: underline;
+  margin-left: 6px;
+}

@@ -381,9 +381,15 @@
       .conv-controls button { flex: 1 1 100%; }
     }
   </style>
+  <link rel="stylesheet" href="/session-warning.css">
+  <script src="/session-warning.js"></script>
 </head>
 <body>
   <main class="app">
+    <div id="session-warning" hidden>
+      <span id="session-countdown" role="timer"></span>
+      <a id="session-login" href="#provision-token">Đăng nhập lại</a>
+    </div>
     <header>
       <h1>MRBIT IoT — Dịch giọng nói 5 ngôn ngữ</h1>
       <p>Chọn ngôn ngữ nguồn/đích, nhấn giữ nút để nói, nhả nút để dịch và phát âm thanh</p>
@@ -505,7 +511,7 @@
         </div>
       </div>
       <div id="device-caps" class="meta"></div>
-      <div class="label" style="margin-top: 14px;">Phiên xác thực (dịch, hội thoại, nạp — cookie HttpOnly ngắn hạn)</div>
+      <div class="label" style="margin-top: 14px;">Phiên xác thực (dịch, hội thoại, nạp — cookie HttpOnly)</div>
       <div class="fallback-row">
         <input id="provision-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="PROVISION_ACCESS_TOKEN / TRANSLATE_ACCESS_TOKEN">
         <button id="btn-auth-login" class="btn-secondary" type="button">Đăng nhập</button>
@@ -513,7 +519,7 @@
         <button id="btn-detect" class="btn-secondary" type="button">Nhận diện lại</button>
       </div>
       <div id="auth-session-status" class="status-bar" style="margin-top: 8px;" role="status" aria-live="polite">Chưa đăng nhập phiên.</div>
-      <div class="hint">Sau khi bấm "Đăng nhập", server cấp cookie HttpOnly ngắn hạn (mặc định 20 phút) và xóa trắng token khỏi ô nhập ngay lập tức; không lưu localStorage/sessionStorage/cookie đọc được bằng JS. Bí mật WiFi/APN/eSIM chỉ trả sau khi xác thực và claim hợp lệ.</div>
+      <div class="hint">Sau khi bấm "Đăng nhập", server cấp cookie HttpOnly (mặc định 24 giờ) và xóa trắng token khỏi ô nhập ngay lập tức; không lưu localStorage/sessionStorage/cookie đọc được bằng JS. Bí mật WiFi/APN/eSIM chỉ trả sau khi xác thực và claim hợp lệ.</div>
       <button id="btn-claim" class="btn-secondary" type="button" style="margin-top: 10px; width: 100%;">Nhận mã claim &amp; tải gói nạp</button>
       <div id="provision-status" class="status-bar" style="margin-top: 10px;">Chưa tải trạng thái nạp.</div>
       <div id="provision-output"></div>
@@ -676,7 +682,7 @@
           const data = await readJsonSafe(res);
           if (requestId !== quickRequestId) return;
           if (res.status === 401) {
-            if (data && data.code === 'session_expired') handleSessionExpired();
+            sessionWatcher.refresh();
             setStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dịch. Nhập token rồi bấm "Đăng nhập" ở mục "Phiên xác thực" bên dưới.'), 'warn');
             return;
           }
@@ -848,15 +854,6 @@
       const provisionOutputEl = document.getElementById('provision-output');
 
       let authSession = { authenticated: false, scope: null, expiresAt: null, expired: false, sessionConfigured: true };
-      let sessionExpiryTimer = null;
-
-      function clearSessionExpiryTimer() {
-        if (sessionExpiryTimer) {
-          clearTimeout(sessionExpiryTimer);
-          sessionExpiryTimer = null;
-        }
-      }
-
       function setAuthSessionStatus(message, level) {
         if (!authSessionStatusEl) return;
         authSessionStatusEl.textContent = message;
@@ -873,19 +870,12 @@
         }
       }
 
-      function handleSessionExpired() {
-        clearSessionExpiryTimer();
-        authSession = Object.assign({}, authSession, { authenticated: false, scope: null, expiresAt: null, expired: true });
-        if (btnAuthLogout) btnAuthLogout.hidden = true;
-        setAuthSessionStatus('Phiên đăng nhập đã hết hạn. Vui lòng nhập token và bấm "Đăng nhập" lại.', 'warn');
-        invalidateProvision();
-        resetQuick();
-        stopConversation(false);
-      }
-
       function applySessionState(info) {
-        clearSessionExpiryTimer();
         const authenticated = Boolean(info && info.authenticated);
+        if (authSession.authenticated && !authenticated) {
+          invalidateProvision();
+          stopConversation(false);
+        }
         authSession = {
           authenticated: authenticated,
           scope: authenticated ? info.scope : null,
@@ -897,12 +887,6 @@
         if (authenticated && authSession.expiresAt) {
           const label = authSession.scope === 'translate' ? 'dịch + nạp' : (authSession.scope || 'phiên');
           setAuthSessionStatus('Đã đăng nhập phiên (' + label + ') — hết hạn lúc ' + formatExpiryTime(authSession.expiresAt) + '.', 'ok');
-          const remainMs = Date.parse(authSession.expiresAt) - Date.now();
-          if (Number.isFinite(remainMs) && remainMs > 0) {
-            sessionExpiryTimer = setTimeout(handleSessionExpired, Math.min(remainMs, 2147483000));
-          } else if (Number.isFinite(remainMs)) {
-            handleSessionExpired();
-          }
           return;
         }
         if (authSession.expired) {
@@ -950,24 +934,6 @@
         return headers;
       }
 
-      let authSessionVersion = 0;
-
-      async function refreshAuthSession() {
-        const version = (authSessionVersion += 1);
-        try {
-          const res = await fetch('/api/auth/session', {
-            method: 'GET',
-            credentials: 'same-origin'
-          });
-          if (!res || !res.ok || version !== authSessionVersion) return;
-          const data = await readJsonSafe(res);
-          if (version !== authSessionVersion) return;
-          if (data && typeof data === 'object') applySessionState(data);
-        } catch (_) {
-          // Ignore status refresh failure on offline load or minimal harnesses.
-        }
-      }
-
       async function handleAuthLogin() {
         const parsed = readAccessToken();
         if (!parsed.valid) {
@@ -1003,15 +969,8 @@
             setAuthSessionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'đăng nhập phiên.'), 'err');
             return;
           }
-          authSessionVersion += 1;
           if (provisionTokenEl) provisionTokenEl.value = '';
-          applySessionState({
-            authenticated: true,
-            scope: data.scope,
-            expiresAt: data.expiresAt,
-            expired: false,
-            sessionConfigured: true
-          });
+          sessionWatcher.changed(data);
           handleDetect();
         } catch (err) {
           setAuthSessionStatus('Không thể kết nối đăng nhập phiên: ' + err.message, 'err');
@@ -1021,23 +980,22 @@
       }
 
       async function handleAuthLogout() {
-        authSessionVersion += 1;
         if (btnAuthLogout) btnAuthLogout.disabled = true;
         try {
-          await fetch('/api/auth/logout', {
+          const response = await fetch('/api/auth/logout', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'X-Requested-With': 'mrbit-web' }
           });
+          if (!response.ok) throw new Error();
         } catch (_) {
-          // Still clear local UI state on network error.
+          setAuthSessionStatus('Chưa thể đăng xuất. Vui lòng thử lại.', 'warn');
+          sessionWatcher.refresh();
+          return;
         } finally {
           if (btnAuthLogout) btnAuthLogout.disabled = false;
         }
-        authSessionVersion += 1;
-        clearSessionExpiryTimer();
-        authSession = Object.assign({}, authSession, { authenticated: false, scope: null, expiresAt: null, expired: false });
-        if (btnAuthLogout) btnAuthLogout.hidden = true;
+        sessionWatcher.changed({ authenticated: false });
         if (provisionTokenEl) provisionTokenEl.value = '';
         invalidateProvision();
         resetQuick();
@@ -1320,7 +1278,7 @@
           const data = await readJsonSafe(res);
           if (requestId !== provisionRequestId) return;
           if (res.status === 401) {
-            if (data && data.code === 'session_expired') handleSessionExpired();
+            sessionWatcher.refresh();
             setProvisionStatus(formatAuthError(data, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'nhận diện. Đăng nhập phiên rồi bấm "Nhận diện lại".'), 'warn');
             return;
           }
@@ -1361,7 +1319,7 @@
           const claimData = await readJsonSafe(claimRes);
           if (requestId !== provisionRequestId) return;
           if (claimRes.status === 401) {
-            if (claimData && claimData.code === 'session_expired') handleSessionExpired();
+            sessionWatcher.refresh();
             setProvisionStatus(formatAuthError(claimData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'cấp claim. Kiểm tra token hoặc đăng nhập lại. Không có bí mật nào được trả.'), 'warn');
             return;
           }
@@ -1386,7 +1344,7 @@
           const profileData = await readJsonSafe(profileRes);
           if (requestId !== provisionRequestId) return;
           if (profileRes.status === 401) {
-            if (profileData && profileData.code === 'session_expired') handleSessionExpired();
+            sessionWatcher.refresh();
             setProvisionStatus(formatAuthError(profileData, 'PROVISION_ACCESS_TOKEN/TRANSLATE_ACCESS_TOKEN', 'tải gói nạp. Kiểm tra token hoặc đăng nhập lại.'), 'warn');
             return;
           }
@@ -2158,7 +2116,7 @@
           }
           if (res.status === 401) {
             stopConversation(false);
-            if (data && data.code === 'session_expired') handleSessionExpired();
+            sessionWatcher.refresh();
             setConvStatus(formatAuthError(data, 'TRANSLATE_ACCESS_TOKEN', 'dùng hội thoại. Đăng nhập ở mục "Phiên xác thực" bên dưới rồi thử lại.'), 'warn');
             return;
           }
@@ -2281,6 +2239,7 @@
         setConvStatus('Đối phương: ' + langLabel(partnerEl.value) + '.', 'ok');
         if (resume) startConversation();
       });
+      const sessionWatcher = window.watchSession(applySessionState, provisionTokenEl);
       document.addEventListener('visibilitychange', function () {
         if (document.hidden) {
           resetQuick();
@@ -2304,11 +2263,9 @@
       if (typeof window.addEventListener === 'function') {
         window.addEventListener('pagehide', function () {
           if (provisionTokenEl) provisionTokenEl.value = '';
-          clearSessionExpiryTimer();
           invalidateProvision();
         });
       }
-      refreshAuthSession();
       handleDetect();
     })();
   </script>

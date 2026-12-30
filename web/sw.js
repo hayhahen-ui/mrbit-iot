@@ -2,9 +2,11 @@
 
 const CACHE_PREFIX = 'mrbit-translate-shell-';
 // Bump this version when the offline shell or its static assets change.
-const CACHE_NAME = CACHE_PREFIX + 'v6';
+const CACHE_NAME = CACHE_PREFIX + 'v8';
 const SHELL_FILES = [
   '/',
+  '/session-warning.js',
+  '/session-warning.css',
   '/manifest.webmanifest',
   '/icons/apple-touch-icon.png',
   '/icons/translate-192.png',
