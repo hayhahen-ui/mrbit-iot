@@ -77,6 +77,19 @@ test('batch fallback owns the full recording if input arrives before reconnect',
   assert.equal(sockets.length, 1);
 });
 
+test('capacity reclaims an expired different key even before its timer runs', () => {
+  let now = 0;
+  const cache = createTurnReplay({ now: () => now, ttl: 5000, capacity: 2 });
+  const old = cache.reserve('a', 'boot', '1');
+  const active = cache.reserve('b', 'boot', '1');
+  cache.finish(old);
+  assert.equal(cache.reserve('c', 'boot', '1'), null);
+  now = 5001;
+  assert.equal(cache.reserve('c', 'boot', '1')?.owner, true);
+  assert.equal(cache.reserve('b', 'boot', '1').entry, active.entry);
+  cache.finish(active);
+});
+
 test('replay reservations isolate devices, protect pending entries, and expire', () => {
   let t = 0;
   const cache = createTurnReplay({ now: () => t, ttl: 5000, capacity: 2 });

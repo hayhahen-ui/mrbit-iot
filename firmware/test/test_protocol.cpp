@@ -155,6 +155,14 @@ int main() {
     CHECK(proto::jsonGetString("{\"a\":{\"b\":\"nested\"},\"b\":\"outer\"}", "b", &v) && v == "outer");
     CHECK(proto::jsonGetBool("{\"ok\":false,\"n\":42}", "ok", &b) && !b);
     CHECK(proto::jsonGetUint("{\"ok\":false,\"n\":42}", "n", &u) && u == 42);
+    CHECK(!proto::parseMessage("{\"type\":\"error\"}trailing", &r) && r.error == "invalid_json");
+    CHECK(!proto::parseMessage("{\"type\":\"error\",\"type\":\"pong\"}", &r) && r.error == "invalid_json");
+    CHECK(!proto::parseMessage("{\"type\":\"error\",}", &r) && r.error == "invalid_json");
+    CHECK(!proto::parseMessage("{,\"type\":\"error\"}", &r) && r.error == "invalid_json");
+    CHECK(!proto::parseMessage("{\"a\":[{]},\"type\":\"error\"}", &r) && r.error == "invalid_json");
+    CHECK(!proto::parseMessage("{\"type\":\"stt\",\"text\":\"a\\u0000b\"}", &r) && r.error == "invalid_json");
+    CHECK(proto::jsonHasKey("{\"gwUrl\":123}", "gwUrl") && !proto::jsonGetString("{\"gwUrl\":123}", "gwUrl", &v));
+    CHECK(!proto::jsonHasKey("{\"op\":\"provision\"}", "gwUrl"));
   }
 
   {
@@ -164,6 +172,23 @@ int main() {
     const std::string valid = R"({"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})";
     const std::string invalid = R"({"format":"pcm16","sample_rate":24000,"channels":1,"frame_duration":20}})";
     turn.hello("ko");
+    const std::string good = ack + valid;
+    proto::ServerMsg msg;
+    for (const auto& broken : {good + "junk", good.substr(0, good.size() - 1) + ",}",
+                               good.substr(0, good.size() - 1) + R"(,"\u0074ype":"pong"})",
+                               ack + R"({"format":"pcm16","format":"bad","sample_rate":16000,"channels":1,"frame_duration":20}})",
+                               good.substr(0, good.size() - 1) + R"(,"extra":[1,]})",
+                               good.substr(0, good.size() - 1) + R"(,"extra":01})"}) {
+      CHECK(!proto::parseServerMessage(broken, &msg));
+      CHECK(turn.receive(broken) != Event::Hello && turn.maxFrames == 0);
+    }
+    CHECK(proto::parseServerMessage(R"({"type":"pong","extra":[-1.5e+2,true,null,{"a":"b"}]})", &msg));
+    CHECK(!proto::parseServerMessage(R"({"type":"stt","text":"\ud800"})", &msg));
+    CHECK(proto::parseServerMessage(R"({"type":"stt","text":"\ud83d\ude00"})", &msg));
+    CHECK(msg.transcript == "\xf0\x9f\x98\x80");
+    auto nested = good;
+    nested.insert(nested.find("\"audio_params\""), "\"meta\":{");
+    CHECK(turn.receive(nested + "}") == Event::Error);
     CHECK(turn.receive(ack + invalid) == Event::Error);
     CHECK(turn.maxFrames == 0);
     CHECK(turn.receive(ack + valid) == Event::Hello);
@@ -181,6 +206,13 @@ int main() {
     CHECK(!turn.start(true, "ko").empty());
     CHECK(turn.receive(R"({"type":"error","turn_id":"2","code":"turn_timeout"})") == Event::Error);
     CHECK(turn.error == "turn_timeout");
+    CHECK(!turn.start(false, "ko").empty());
+    CHECK(!turn.stop(10).empty());
+    CHECK(turn.receive(R"({"type":"stt","turn_id":"3","source":"vi","text":"xin chào"})") == Event::Stt);
+    CHECK(turn.receive(R"({"type":"translation","turn_id":"3","source":"vi","target":"ko","text":"안녕하세요"})") == Event::Translation);
+    CHECK(turn.receive(R"({"type":"tts","state":"start","turn_id":"3","target":"ko","audio_params":{"format":"pcm16","sample_rate":16000,"channels":1,"frame_duration":20}})") == Event::Play);
+    CHECK(turn.receive(R"({"type":"tts","state":"stop","turn_id":"3","aborted":true})") == Event::Error);
+    CHECK(turn.error == "tts_aborted");
 
     // The gateway's capture window and post-stop deadline are independent.
     auto limits = [&](const char* frames, const char* deadline) {

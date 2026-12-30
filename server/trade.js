@@ -721,19 +721,19 @@ function createTradeService({
     Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_JOURNAL_MAX;
   const file = String(env.JOURNAL_FILE || '').trim() || 'data/journal.jsonl';
   const store = journalStore(file, maxEntries);
-  const usage = journalStore(file + '.asr.jsonl', maxEntries);
 
   const globalQuotaMin = parseQuotaMinutes(env.ASR_MAX_MINUTES ?? env.ASR_QUOTA_MINUTES);
   const deviceQuotaMin = parseQuotaMinutes(env.ASR_DEVICE_MAX_MINUTES);
   const rawWindowMs = Number(env.ASR_QUOTA_WINDOW_MS);
   const quotaWindowMs = Number.isFinite(rawWindowMs) && rawWindowMs > 0 ? Math.floor(rawWindowMs) : 0;
 
-  let quotaHydrated = false;
-  let cachedTotalMs = 0;
-  const cachedDeviceMs = new Map();
+  const usage = journalStore(file + '.asr.jsonl', maxEntries, windowSince);
+  const quotaEnabled = globalQuotaMin > 0 || deviceQuotaMin > 0;
+  let pendingUsage = 0;
+  let journalEpoch = 0;
 
   function windowSince() {
-    return quotaWindowMs > 0 ? Math.max(1, now() - quotaWindowMs) : 0;
+    return quotaEnabled && quotaWindowMs > 0 ? Math.max(1, now() - quotaWindowMs) : 0;
   }
 
   function evaluateQuota(totalDurationMs, deviceDurationMs) {
@@ -767,38 +767,31 @@ function createTradeService({
   }
 
   async function checkAsrQuota(deviceId) {
-    if (globalQuotaMin <= 0 && deviceQuotaMin <= 0) {
-      return { allowed: true, scope: null, asrMinutes: cachedTotalMs / 60000, deviceAsrMinutes: 0, quotaMinutes: 0 };
-    }
+    if (!quotaEnabled) return checkAsrQuotaCached(deviceId);
     const { totalDurationMs, deviceDurationMs } = await usage.sumDuration(deviceId, windowSince());
-    cachedTotalMs = totalDurationMs;
-    if (deviceId) cachedDeviceMs.set(deviceId, deviceDurationMs);
-    quotaHydrated = true;
-    return evaluateQuota(totalDurationMs, deviceDurationMs);
+    return evaluateQuota(totalDurationMs, deviceId ? deviceDurationMs : 0);
   }
 
   function checkAsrQuotaCached(deviceId) {
-    if (globalQuotaMin <= 0 && deviceQuotaMin <= 0) {
-      return { ready: true, allowed: true, scope: null, asrMinutes: cachedTotalMs / 60000, quotaMinutes: 0 };
-    }
-    if (!quotaHydrated || quotaWindowMs > 0) {
-      return { ready: false, allowed: true };
-    }
-    return { ready: true, ...evaluateQuota(cachedTotalMs, cachedDeviceMs.get(deviceId) || 0) };
+    // Consult the same per-device index as the serialized read, including archives.
+    const snapshot = usage.cachedDuration(deviceId, windowSince());
+    if (quotaEnabled && (!snapshot || pendingUsage)) return { ready: false };
+    return { ready: true, ...evaluateQuota(snapshot?.totalDurationMs || 0, snapshot?.deviceDurationMs || 0) };
   }
 
   let asrJournalFailures = 0;
   function recordAsr(deviceId, durationMs, turnId) {
     const safeMs = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
-    cachedTotalMs += safeMs;
-    if (deviceId) cachedDeviceMs.set(deviceId, (cachedDeviceMs.get(deviceId) || 0) + safeMs);
+    pendingUsage++;
     return usage.append({
       id: crypto.randomUUID(), deviceId, ...(turnId ? { turnId } : {}), timestamp: now(), durationMs: safeMs,
       asrMinutes: safeMs / 60000, executed: false, shadow: { executed: false }
-    }).catch((err) => { asrJournalFailures += 1; throw err; });
+    }).catch((err) => { asrJournalFailures += 1; throw err; })
+      .finally(() => { pendingUsage--; });
   }
 
   async function recordJournal({ text, deviceId = 'http-client', asrMinutes }) {
+    const epoch = journalEpoch;
     const baseEntry = parseTradeJournal(text, { deviceId, env, now });
     // Đảm bảo bất biến shadow-only
     baseEntry.mode = 'shadow';
@@ -825,6 +818,16 @@ function createTradeService({
       llm: llmResult
     };
 
+    if (epoch !== journalEpoch) {
+      return {
+        entry,
+        shadow,
+        llm: llmResult,
+        record: storedRecord,
+        discarded: true
+      };
+    }
+
     // A failed rotation or write must never be acknowledged as a saved trade.
     await store.append(storedRecord);
 
@@ -840,15 +843,14 @@ function createTradeService({
     const safeLimit = Math.max(1, Math.min(maxEntries, Math.floor(Number(limit) || 50)));
     const journal = await store.list(safeLimit, deviceId);
     const { totalDurationMs, deviceDurationMs } = await usage.sumDuration(deviceId, 0);
-    cachedTotalMs = totalDurationMs;
-    if (deviceId) cachedDeviceMs.set(deviceId, deviceDurationMs);
-    quotaHydrated = true;
     const scopedMs = deviceId ? deviceDurationMs : totalDurationMs;
-    const quota = evaluateQuota(totalDurationMs, deviceDurationMs);
+    const quota = quotaEnabled && quotaWindowMs > 0
+      ? await checkAsrQuota(deviceId)
+      : evaluateQuota(totalDurationMs, deviceId ? deviceDurationMs : 0);
     return {
       ...journal,
       asrMinutes: scopedMs / 60000,
-      ...(globalQuotaMin > 0 || deviceQuotaMin > 0
+      ...(globalQuotaMin > 0 || (deviceId && deviceQuotaMin > 0)
         ? { asrQuotaMinutes: quota.quotaMinutes, asrQuotaExceeded: !quota.allowed }
         : {})
     };
@@ -858,13 +860,13 @@ function createTradeService({
     await Promise.all([store.flush(), usage.flush()]);
   }
 
-  // Eagerly hydrate quota counters in background when a quota threshold is configured
-  if (globalQuotaMin > 0 || deviceQuotaMin > 0) {
-    usage.sumDuration(undefined, windowSince()).then(({ totalDurationMs }) => {
-      cachedTotalMs = totalDurationMs;
-      quotaHydrated = true;
-    }).catch(() => {});
+  async function clearJournal() {
+    journalEpoch += 1;
+    await Promise.all([store.clear(), usage.clear()]);
   }
+
+  // Eagerly hydrate quota counters in background when a quota threshold is configured
+  if (quotaEnabled) usage.sumDuration(undefined, 0).catch(() => {});
 
   return {
     recordJournal,
@@ -872,6 +874,7 @@ function createTradeService({
     checkAsrQuota,
     checkAsrQuotaCached,
     listJournal,
+    clearJournal,
     flush,
     parseJournal: (text, deviceId) => parseTradeJournal(text, { deviceId, env, now }),
     hasTradeIntent: (text) => hasTradeIntent(text, env),
@@ -882,7 +885,7 @@ function createTradeService({
       ...(globalQuotaMin > 0 || deviceQuotaMin > 0
         ? {
             asrQuotaMinutes: globalQuotaMin || deviceQuotaMin,
-            asrQuotaExceeded: quotaHydrated ? !evaluateQuota(cachedTotalMs, 0).allowed : false
+            asrQuotaExceeded: !evaluateQuota(usage.cachedDuration(undefined, windowSince())?.totalDurationMs || 0, 0).allowed
           }
         : {})
     })

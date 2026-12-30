@@ -11,6 +11,7 @@ namespace proto {
 
 std::string jsonEscape(const std::string& in);
 // Trich gia tri cua key o cap ngoai cung: {"key":"value"}, {"key":true}, {"key":123}.
+bool jsonHasKey(const std::string& json, const char* key);
 bool jsonGetString(const std::string& json, const char* key, std::string* out);
 bool jsonGetBool(const std::string& json, const char* key, bool* out);
 bool jsonGetUint(const std::string& json, const char* key, unsigned long* out);

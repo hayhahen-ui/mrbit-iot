@@ -4,17 +4,22 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
+const UUID_TMP_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/i;
+
 // Single writer per volume. The active JSONL segment and every closed segment
 // are durable records. Only the in-memory read window can evict entries,
 // while cumulative duration counters span every archived and active segment.
-function journalStore(file, capacity) {
+function journalStore(file, capacity, windowSince) {
   const active = path.resolve(file);
   const archive = active + '.archive';
   const parent = path.dirname(active);
+  const prefix = path.basename(active) + '.';
   let recent = [], segment = [], generation = 0;
   let totalDurationMs = 0;
   let durationByDevice = new Map();
   let durationLog = [];
+  let durationLogTruncated = false;
+  let nextPrune = 10000;
   let initialized = false, failed = false, tail = Promise.resolve();
 
   async function optional(readFn, otherwise) {
@@ -42,15 +47,36 @@ function journalStore(file, capacity) {
     }
     totalDurationMs += row.durationMs;
     durationByDevice.set(row.deviceId, (durationByDevice.get(row.deviceId) || 0) + row.durationMs);
-    const ts = typeof row.timestamp === 'number' && Number.isFinite(row.timestamp) ? row.timestamp : 0;
-    durationLog.push({ deviceId: row.deviceId, ts, ms: row.durationMs });
-    if (durationLog.length > 50000) {
-      durationLog = durationLog.slice(-40000);
+    const since = windowSince?.();
+    if (since === 0) {
+      durationLogTruncated = true;
+      return;
     }
+    const ts = typeof row.timestamp === 'number' && Number.isFinite(row.timestamp) ? row.timestamp : 0;
+    if (since && ts < since) {
+      durationLogTruncated = true;
+      return;
+    }
+    durationLog.push({ deviceId: row.deviceId, ts, ms: row.durationMs });
+    if (since && durationLog.length >= nextPrune) {
+      const before = durationLog.length;
+      durationLog = durationLog.filter(item => item.ts >= since);
+      if (durationLog.length < before) durationLogTruncated = true;
+      nextPrune = durationLog.length + 10000;
+    }
+  }
+
+  async function cleanupStaleTempFiles(allTmp = false) {
+    const leftovers = await optional(() => fs.readdir(parent), []);
+    await Promise.all(leftovers
+      .filter(name => name.startsWith(prefix) && (allTmp ? name.endsWith('.tmp') : UUID_TMP_RE.test(name.slice(prefix.length))))
+      .map(name => fs.rm(path.join(parent, name), { force: true })));
   }
 
   async function load() {
     if (initialized) return;
+    // Remove crash-left UUID temp files created by commit() under the single-writer contract.
+    await cleanupStaleTempFiles(false);
     const files = (await optional(() => fs.readdir(archive), []))
       .filter(name => /^\d{12}\.jsonl$/.test(name)).sort();
     generation = Number(files.at(-1)?.slice(0, 12) || 0);
@@ -58,21 +84,20 @@ function journalStore(file, capacity) {
     totalDurationMs = 0;
     durationByDevice = new Map();
     durationLog = [];
+    durationLogTruncated = false;
 
-    const archivedSegments = [];
-    for (let i = 0; i < files.length; i++) {
-      const rows = await read(path.join(archive, files[i]));
+    nextPrune = 10000;
+    recent = [];
+    for (const name of files) {
+      const rows = await read(path.join(archive, name));
       for (const row of rows) indexDurationRow(row);
-      archivedSegments.push(rows);
+      recent = recent.concat(rows).slice(-capacity);
     }
 
     segment = await optional(() => read(active), []);
     for (const row of segment) indexDurationRow(row);
 
-    recent = segment.slice(-capacity);
-    for (let i = archivedSegments.length - 1; i >= 0 && recent.length < capacity; i--) {
-      recent = archivedSegments[i].concat(recent).slice(-capacity);
-    }
+    recent = recent.concat(segment).slice(-capacity);
     initialized = true;
   }
 
@@ -143,6 +168,34 @@ function journalStore(file, capacity) {
     return totalDurationMs;
   }
 
+  async function scanDurationFiles(deviceId, sinceMs) {
+    let total = 0;
+    let scoped = 0;
+    const files = (await optional(() => fs.readdir(archive), []))
+      .filter(name => /^\d{12}\.jsonl$/.test(name)).sort();
+    const targets = files.map(name => path.join(archive, name));
+    targets.push(active);
+    for (const target of targets) {
+      const rows = await optional(() => read(target), []);
+      for (const row of rows) {
+        if (typeof row.durationMs !== 'number' || !Number.isFinite(row.durationMs) || row.durationMs < 0) continue;
+        const ts = typeof row.timestamp === 'number' && Number.isFinite(row.timestamp) ? row.timestamp : 0;
+        if (sinceMs && ts < sinceMs) continue;
+        total += row.durationMs;
+        if (!deviceId || row.deviceId === deviceId) scoped += row.durationMs;
+      }
+    }
+    return { totalDurationMs: total, deviceDurationMs: scoped };
+  }
+
+  function durations(deviceId, sinceMs) {
+    const total = computeDuration(undefined, sinceMs);
+    return {
+      totalDurationMs: total,
+      deviceDurationMs: deviceId ? computeDuration(deviceId, sinceMs) : total
+    };
+  }
+
   return {
     append: row => serialize(() => commit(row)),
     list: (limit, deviceId) => serialize(() => {
@@ -150,10 +203,34 @@ function journalStore(file, capacity) {
       const entries = scoped.slice(-limit).reverse();
       return { total: scoped.length, count: entries.length, entries };
     }),
-    sumDuration: (deviceId, sinceMs) => serialize(() => ({
-      totalDurationMs: computeDuration(undefined, sinceMs),
-      deviceDurationMs: deviceId ? computeDuration(deviceId, sinceMs) : computeDuration(undefined, sinceMs)
-    })),
+    sumDuration: (deviceId, sinceMs) => serialize(async () => {
+      const windowed = typeof sinceMs === 'number' && Number.isFinite(sinceMs) && sinceMs > 0;
+      const floor = windowSince?.();
+      if (windowed && durationLogTruncated && (floor === 0 || (floor && sinceMs < floor))) {
+        return scanDurationFiles(deviceId, sinceMs);
+      }
+      return durations(deviceId, sinceMs);
+    }),
+    cachedDuration: (deviceId, sinceMs) => initialized ? durations(deviceId, sinceMs) : null,
+    clear: () => serialize(async () => {
+      // Explicit operator deletion removes the active segment, every archived
+      // segment, and any crash-left temporary files. Serialized with appends
+      // so a completed DELETE cannot be followed by a late write from the queue.
+      await fs.rm(active, { force: true });
+      await fs.rm(archive, { recursive: true, force: true });
+      await cleanupStaleTempFiles(true);
+      recent = [];
+      segment = [];
+      generation = 0;
+      totalDurationMs = 0;
+      durationByDevice = new Map();
+      durationLog = [];
+      durationLogTruncated = false;
+      nextPrune = 10000;
+      initialized = true;
+      failed = false;
+      return { deleted: true };
+    }),
     flush: () => tail,
     status: () => ({ journalStorage: 'jsonl', journalStorageError: failed, journalMax: capacity })
   };

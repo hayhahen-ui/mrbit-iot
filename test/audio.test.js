@@ -718,6 +718,101 @@ test('Groq timeout closes the HTTP socket during a partial response, then accept
   assert.equal((await (await s.request('/journal')).json()).asrMinutes, 40 / 60000);
 });
 
+test('admin journal compares combined minutes only against the global quota', async t => {
+  const admin = token();
+  const s = await service(t, {
+    env: { JOURNAL_ACCESS_TOKEN: admin, ASR_MAX_MINUTES: '2', ASR_DEVICE_MAX_MINUTES: '1' }
+  });
+  const rows = ['board', 'other'].map(deviceId => JSON.stringify({
+    id: deviceId, deviceId, timestamp: Date.now(), durationMs: 35000, executed: false, shadow: { executed: false }
+  }));
+  await fs.writeFile(s.file + '.asr.jsonl', rows.join('\n') + '\n');
+  await s.restart();
+  const data = await (await s.request('/journal', undefined, { Authorization: 'Bearer ' + admin })).json();
+  assert.equal(data.asrMinutes, 70000 / 60000);
+  assert.equal(data.asrQuotaMinutes, 2);
+  assert.equal(data.asrQuotaExceeded, false);
+});
+
+test('device quota survives restart without a warming GET and blocks upstream', async t => {
+  let calls = 0;
+  const s = await service(t, {
+    env: { ASR_DEVICE_MAX_MINUTES: '0.001', JOURNAL_MAX: '1' },
+    asr: () => { calls++; return ''; }
+  });
+  const first = await open(s);
+  first.send(start, loud, loud, loud, stop);
+  assert.equal((await first.next()).type, 'stt');
+  assert.equal((await first.next()).state, 'skipped');
+  await s.restart();
+  const second = await open(s);
+  second.send(start, loud, stop);
+  assert.equal((await second.next()).code, 'asr_quota_exceeded');
+  assert.equal(calls, 1);
+});
+
+test('window quota blocks Deepgram before PCM leaves the gateway', async t => {
+  let attempts = 0;
+  const s = await service(t, {
+    env: { ...deepgramEnv, ASR_MAX_MINUTES: '0.001', ASR_QUOTA_WINDOW_MS: '60000' },
+    deepgramSocket: class { constructor() { attempts++; throw new Error('unexpected upstream'); } }
+  });
+  await s.request('/journal');
+  const ws = await open(s);
+  ws.send(start, loud, loud, loud, { type: 'abort' });
+  assert.equal((await ws.next()).state, 'stop');
+  assert.equal(attempts, 1);
+  await s.request('/journal');
+  ws.send(start, loud, stop);
+  assert.equal((await ws.next()).code, 'asr_quota_exceeded');
+  assert.equal(attempts, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 80 / 60000);
+});
+
+test('a turn during a pending usage write waits for quota before sending the complete WAV', async t => {
+  let calls = 0;
+  const s = await service(t, {
+    env: { ASR_PROVIDER: 'deepgram', DEEPGRAM_API_KEY: 'fixture', ASR_MAX_MINUTES: '1' },
+    deepgramSocket: class extends require('node:events').EventEmitter {
+      constructor() { super(); this.readyState = WebSocket.CONNECTING; }
+      terminate() {}
+    },
+    fetchImpl: async (url, init) => {
+      calls++;
+      assert.equal(new URL(url).origin, 'https://api.deepgram.com');
+      assert.deepEqual(init.body.subarray(44), Buffer.concat([loud, loud]));
+      return Response.json({ results: { channels: [{ alternatives: [{ transcript: 'xin chào' }] }] } });
+    }
+  });
+  await s.request('/journal');
+  const ws = await open(s);
+  ws.send(start, loud, { type: 'abort' }, start, loud, loud, stop);
+  assert.equal((await ws.next()).state, 'stop');
+  assert.equal((await ws.next()).text, 'xin chào');
+  assert.equal(calls, 1);
+  assert.equal((await (await s.request('/journal')).json()).asrMinutes, 60 / 60000);
+});
+
+test('window quota includes every recent archive row and expires independently of lifetime usage', async t => {
+  let now = 100000;
+  const s = await service(t, {
+    env: { ASR_MAX_MINUTES: '16', ASR_QUOTA_WINDOW_MS: '1000', JOURNAL_MAX: '1' },
+    now: () => now
+  });
+  const archive = s.file + '.asr.jsonl.archive';
+  await fs.mkdir(archive);
+  const row = { deviceId: 'board', timestamp: now, durationMs: 20, executed: false, shadow: { executed: false } };
+  const lines = Array.from({ length: 50001 }, (_, id) => JSON.stringify({ ...row, id: String(id) }));
+  await fs.writeFile(path.join(archive, '000000000001.jsonl'), lines.join('\n') + '\n');
+  await s.restart();
+  const list = async () => (await s.request('/journal')).json();
+  assert.equal((await list()).asrQuotaExceeded, true);
+  now += 1001;
+  const after = await list();
+  assert.equal(after.asrMinutes, 50001 * 20 / 60000);
+  assert.equal(after.asrQuotaExceeded, false);
+});
+
 test('Streaming quota rejection records the received frame once before disconnect', async t => {
   let attempts = 0;
   const s = await service(t, {
