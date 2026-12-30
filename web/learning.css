@@ -346,3 +346,29 @@ progress { display: block; margin-top: 6px; height: 12px; }
 }
 .math3-lesson-btn strong { color: #5eead4; font-size: .82rem; }
 
+
+#year { border-color: #2a7976; }
+#year h2, #year h3, #year strong { color: #99f6e4; }
+#year h3 { font-size: 1.15rem; }
+#year details, #year-card, #year-work { margin: 12px 0; padding: 14px; background: #101c30; border-radius: 10px; }
+#year summary { min-height: 44px; cursor: pointer; padding-block: 10px; font-weight: 650; }
+#year button, #year select { min-height: 46px; }
+#year button { white-space: normal; overflow-wrap: anywhere; }
+#year button:enabled { background: #0f766e; }
+#year button:hover:enabled { background: #115e59; }
+#year label { margin: 0; min-width: 0; font-size: 1rem; }
+#year select { white-space: nowrap; text-overflow: ellipsis; display: block; width: 100%; padding: 8px; background: #0f172a; color: white; border-radius: 8px; border: 1px solid #718096; font: inherit; }
+#year [hidden] { display: none; }
+#year .year-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 245px),1fr)); gap: 10px; align-items: end; }
+@media (min-width: 700px) {
+  #year > .year-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+#year form, #year fieldset { display: grid; gap: 10px; margin-top: 12px; }
+#year input[type="checkbox"] { flex: 0 0 22px; height: 22px; }
+#year .check { min-height: 44px; align-items: center; }
+#year-text, #year-prompt, #year-card blockquote { font-size: 1.1rem; line-height: 1.7; margin: 14px 0; }
+#year-card blockquote { border-left: 3px solid #5eead4; padding-left: 14px; }
+#year-help, #year-feedback, #year-gate { color: #fde68a; }
+#year li { margin: 6px 0; }
+#year ul, #year ol { padding-left: 22px; }
+#year-reset { margin-top: 12px; }
