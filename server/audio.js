@@ -11,7 +11,6 @@ const { createTradeService } = require('./trade');
 const { stage } = require('./deadline'); // Devin: race-release stage even if adapter ignores signal
 const {
   constantTimeTokenMatch,
-  getSessionSecret,
   hasSessionCookie,
   checkCsrf
 } = require('./auth-session');
@@ -1095,7 +1094,7 @@ function createDeviceGateway(options) {
     speech,
     authorizeApi: (req, candidates) => authorize(req, candidates.filter(value => !conflicts.has(value))),
     hasAnyDevice: () => tokens.size > 0,
-    hasDevice: id => typeof id === 'string' && validId(id) && tokens.has(id),
+    getDeviceCredential: id => tokens.get(id),
     verifyDeviceToken: (id, provided) => {
       if (typeof id !== 'string' || !validId(id)) return false;
       const expected = tokens.get(id);

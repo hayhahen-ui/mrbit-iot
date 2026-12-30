@@ -2,7 +2,7 @@
 
 const CACHE_PREFIX = 'mrbit-translate-shell-';
 // Bump this version when the offline shell or its static assets change.
-const CACHE_NAME = CACHE_PREFIX + 'v7';
+const CACHE_NAME = CACHE_PREFIX + 'v8';
 const SHELL_FILES = [
   '/',
   '/session-warning.js',

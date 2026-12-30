@@ -4,8 +4,8 @@ window.watchSession = function (onChange = () => {}, input) {
   const warningMs = 30 * 60 * 1000;
   const banner = document.getElementById('session-warning');
   const message = document.getElementById('session-countdown');
-  const channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('mrbit-auth') : null;
   const clock = () => window.performance?.now() ?? Date.now();
+  let channel;
   let generation = 0;
   let timer;
   let deadline = null;
@@ -76,7 +76,24 @@ window.watchSession = function (onChange = () => {}, input) {
     }
   }
 
-  if (channel) channel.onmessage = event => refresh(event.data);
+  function disableChannel() {
+    try {
+      channel?.close();
+    } catch {
+      // Cross-tab messaging is optional.
+    }
+    channel = null;
+  }
+
+  try {
+    if (typeof BroadcastChannel === 'function') {
+      channel = new BroadcastChannel('mrbit-auth');
+      channel.onmessage = event => refresh(event.data);
+    }
+  } catch {
+    disableChannel();
+  }
+
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) refresh();
   });
@@ -90,7 +107,11 @@ window.watchSession = function (onChange = () => {}, input) {
     refresh,
     changed(info) {
       apply(info);
-      channel?.postMessage(info.authenticated ? 'login' : 'logout');
+      try {
+        channel?.postMessage(info.authenticated ? 'login' : 'logout');
+      } catch {
+        disableChannel();
+      }
     }
   };
 };

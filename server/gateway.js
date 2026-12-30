@@ -2100,13 +2100,6 @@ function getAccessTokens(env) {
   return Array.from(new Set(values));
 }
 
-function scopeHasConfiguredToken({ scope, viaTranslate }, env) {
-  // A translate credential can issue a restricted provision cookie on /flash.
-  if (scope === 'translate' || viaTranslate) return Boolean(getValidToken(env.TRANSLATE_ACCESS_TOKEN));
-  if (scope === 'provision') return Boolean(getValidToken(env.PROVISION_ACCESS_TOKEN));
-  return false;
-}
-
 function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, allowOpen = false, checkSession }) {
   const translateTok = getValidToken(env.TRANSLATE_ACCESS_TOKEN);
   const provisionTok = getValidToken(env.PROVISION_ACCESS_TOKEN);
@@ -2145,14 +2138,6 @@ function authorizeRequest(req, env, authorizeApi, { scopes, isMutation = false, 
         status: 403,
         code: 'insufficient_scope',
         message: 'Phiên đăng nhập không có quyền truy cập chức năng này.'
-      };
-    }
-    if (!scopeHasConfiguredToken(check.payload, env)) {
-      return {
-        ok: false,
-        status: 401,
-        code: 'auth_required',
-        message: 'Phiên đăng nhập không còn hiệu lực, vui lòng đăng nhập lại.'
       };
     }
     if (isMutation && !checkCsrf(req, env, { requireProof: true }).ok) {
@@ -2544,8 +2529,15 @@ function createServer({
 
   // Only retain revoked IDs until their signed deadline, local to this gateway.
   const revoked = new Set();
+  function resolveSessionCredential({ scope, viaTranslate, sub }) {
+    if (scope === 'device') return devices.getDeviceCredential(sub);
+    return getValidToken(scope === 'translate' || viaTranslate
+      ? env.TRANSLATE_ACCESS_TOKEN
+      : env.PROVISION_ACCESS_TOKEN);
+  }
+
   function checkSession(req) {
-    const check = verifySessionRequest(req, env, now());
+    const check = verifySessionRequest(req, env, now(), resolveSessionCredential);
     if (check.ok && revoked.has(check.payload.sid)) return { ok: false, reason: 'revoked' };
     return check;
   }
@@ -2672,27 +2664,6 @@ function createServer({
         );
       }
       const scope = check.payload.scope;
-      const validBacking = scope === 'device'
-        ? devices.hasDevice(check.payload.sub)
-        : scopeHasConfiguredToken(check.payload, env);
-      if (!validBacking) {
-        return sendJson(
-          res,
-          200,
-          {
-            ok: true,
-            authenticated: false,
-            scope: null,
-            expiresAt: null,
-            expired: false,
-            sessionConfigured,
-            authRequired: translateRequired || provisionRequired,
-            translateAuthRequired: translateRequired,
-            provisionAuthRequired: provisionRequired
-          },
-          { ...rateHeaders, 'Cache-Control': 'no-store', Pragma: 'no-cache' }
-        );
-      }
       return sendJson(
         res,
         200,
@@ -2861,7 +2832,7 @@ function createServer({
         );
       }
 
-      const issued = createSessionToken({ scope: grantedScope, sub: grantedSub, viaTranslate, env, nowMs: now() });
+      const issued = createSessionToken({ scope: grantedScope, sub: grantedSub, viaTranslate, credential: token, env, nowMs: now() });
       if (!issued.ok) {
         return sendJson(
           res,
