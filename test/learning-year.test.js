@@ -342,3 +342,90 @@ test('legacy voice orientation preserves its five steps and covers the whole new
   }
   assert.equal(next, 82);
 });
+
+test('year UI mounts both courses, hides vi3 dictation/spelling passage, and preserves isolation/export/session assets', () => {
+  const vm = require('node:vm');
+  class El {
+    constructor(tag = 'div') {
+      this.tagName = tag.toUpperCase();
+      this.children = [];
+      this.dataset = {};
+      this.hidden = false;
+      this.open = false;
+      this.value = '';
+      this.textContent = '';
+      this.disabled = false;
+      this.checked = false;
+      this.className = '';
+      this.selectedIndex = 0;
+      this.options = [];
+    }
+    setAttribute(k, v) { this[k] = v; }
+    append(...items) {
+      for (const it of items) this.children.push(typeof it === 'string' ? { textContent: it } : it);
+      if (this.tagName === 'SELECT') this.options = this.children;
+    }
+    replaceChildren(...items) {
+      this.children = [];
+      if (this.tagName === 'SELECT') {
+        this.options = items;
+        this.children = items;
+        this.selectedIndex = 0;
+        this.value = items[0]?.value ?? '';
+      } else this.append(...items);
+    }
+    addEventListener(type, fn) { this['on' + type] = fn; }
+    querySelector(sel) {
+      for (const ch of this.children) {
+        if (ch.tagName?.toLowerCase() === sel) return ch;
+        if (ch.querySelector) { const found = ch.querySelector(sel); if (found) return found; }
+      }
+      return null;
+    }
+    focus() {}
+    scrollIntoView() {}
+  }
+  class Option {
+    constructor(text, value) { this.textContent = text; this.value = String(value); this.disabled = false; }
+  }
+  const read = name => fs.readFileSync(path.join(__dirname, '../web', name), 'utf8');
+  const html = read('learning.html');
+  assert.match(html, /id="year" aria-labelledby="year-title" data-rights-status="unverified" data-publishable="false" data-pilot="false"/);
+  assert.match(html, /id="math3-catalog" aria-labelledby="math3-title" data-rights-status="unverified" data-publishable="false" data-pilot="false"/);
+  assert.match(html, /id="math3-export-progress"/);
+  assert.match(html, /\/session-warning\.js/);
+  assert.match(html, /\/session-warning\.css/);
+
+  const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => id);
+  const selectIds = new Set(['year-course', 'year-term', 'year-topic', 'year-lesson', 'year-scope', 'year-mode']);
+  const els = Object.fromEntries(ids.map(id => [id, new El(selectIds.has(id) ? 'select' : 'div')]));
+  els['year-term'].replaceChildren(new Option('HK1', '1'), new Option('HK2', '2'));
+  els['year-scope'].replaceChildren(
+    new Option('Luyện bài', 'lesson'), new Option('Khảo sát', 'diagnostic'),
+    new Option('Giữa CĐ', 'mid'), new Option('Cuối CĐ', 'topic'),
+    new Option('Cuối kỳ', 'term'), new Option('Cả năm', 'year'),
+    new Option('Ôn đến hạn', 'review'), new Option('Ôn lỗi', 'errors')
+  );
+  els['year-mode'].replaceChildren(new Option('Cơ bản', 'basic'), new Option('Nâng cao', 'advanced'), new Option('HSG', 'gifted'));
+
+  const doc = Object.assign(new El('document'), { getElementById: id => els[id], createElement: tag => new El(tag), hidden: false });
+  const win = new El('window');
+  const ctx = vm.createContext({ document: doc, window: win, Option, Date, Math, setTimeout, clearTimeout });
+  for (const file of ['learning-data-math3.js', 'learning-solver-math3.js', 'learning-year.js', 'learning-year-math3.js', 'learning-texts-vi3.js', 'learning-year-vi3.js', 'learning-year-ui.js']) {
+    vm.runInContext(read(file), ctx, { filename: file });
+  }
+  assert.deepEqual(els['year-course'].options.map(o => o.value), ['math3', 'vi3']);
+  assert.equal(els['year-topic'].options.length, 7);
+  els['year-start'].onclick();
+  assert.equal(els['year-work'].hidden, false);
+  assert.ok(els['year-prompt'].textContent.length > 0);
+
+  els['year-course'].selectedIndex = 1;
+  els['year-course'].onchange();
+  assert.equal(els['year-topic'].options.length, 8);
+  els['year-lesson'].value = '3';
+  els['year-lesson'].onchange();
+  els['year-start'].onclick();
+  assert.equal(els['year-text'].textContent, '');
+  assert.match(els['year-prompt'].textContent, /chính tả/i);
+});
