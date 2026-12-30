@@ -74,12 +74,54 @@ bool isAllowedProvKey(const String& key) {
          key == "device_id" || key == "device_token";
 }
 
+bool isValidDeviceIdStr(const char* s, size_t len) {
+  if (!s || len < 1 || len > 96) return false;
+  if (len == 9 && std::memcmp(s, "CHANGE_ME", 9) == 0) return false;
+  for (size_t i = 0; i < len; ++i) {
+    const char c = s[i];
+    const bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+bool isValidTokenStr(const char* s, size_t len) {
+  if (!s || len < 8 || len > 256) return false;
+  if (len == 9 && std::memcmp(s, "CHANGE_ME", 9) == 0) return false;
+  for (size_t i = 0; i < len; ++i) {
+    const uint8_t c = static_cast<uint8_t>(s[i]);
+    if (c < 0x21 || c > 0x7E || c == ',') return false;
+  }
+  return true;
+}
+
+bool hasNoControlChars(const char* s, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    const uint8_t c = static_cast<uint8_t>(s[i]);
+    if (c < 0x20 || c == 0x7F) return false;
+  }
+  return true;
+}
+
+bool isValidGwUrlStr(const char* s, size_t len) {
+  if (!s || len == 0 || len > 192 || !hasNoControlChars(s, len)) return false;
+  wsproto::WsUrl parsed;
+  return wsproto::parseWssUrl(s, parsed);
+}
+
 bool isValidProvValue(const String& key, const String& val) {
-  if (key == "wifi_ssid") return val.length() >= 1 && val.length() <= 32;
-  if (key == "wifi_pass") return val.length() == 0 || (val.length() >= 8 && val.length() <= 63);
-  if (key == "device_id") return val.length() >= 1 && val.length() <= 96;
-  if (key == "device_token") return val.length() >= 8 && val.length() <= 256;
-  if (key == "gw_url") return val.startsWith("wss://") && val.length() <= 192;
+  if (key == "wifi_ssid") {
+    return val.length() >= 1 && val.length() <= 32 && val != "CHANGE_ME" &&
+           hasNoControlChars(val.c_str(), val.length());
+  }
+  if (key == "wifi_pass") {
+    return (val.length() == 0 || (val.length() >= 8 && val.length() <= 63)) &&
+           val != "CHANGE_ME" && hasNoControlChars(val.c_str(), val.length());
+  }
+  if (key == "device_id") return isValidDeviceIdStr(val.c_str(), val.length());
+  if (key == "device_token") return isValidTokenStr(val.c_str(), val.length());
+  if (key == "gw_url") return isValidGwUrlStr(val.c_str(), val.length());
   return false;
 }
 
@@ -106,15 +148,17 @@ void pollSerialProvisioning() {
       } else if (line.startsWith("{")) {
         const std::string raw(line.c_str(), line.length());
         std::string op, dev, ssid, pass, tok, gwUrl;
-        const bool hasGwUrl = proto::jsonGetString(raw, "gwUrl", &gwUrl);
-        const bool gwUrlOk = !hasGwUrl || gwUrl.empty() ||
-                             (gwUrl.rfind("wss://", 0) == 0 && gwUrl.size() <= 192);
+        const bool gwKeyPresent = proto::jsonHasKey(raw, "gwUrl");
+        const bool gwUrlStr = gwKeyPresent && proto::jsonGetString(raw, "gwUrl", &gwUrl);
+        const bool gwUrlOk = !gwKeyPresent || (gwUrlStr && (gwUrl.empty() || isValidGwUrlStr(gwUrl.c_str(), gwUrl.size())));
         if (proto::jsonGetString(raw, "op", &op) && op == "provision" &&
-            proto::jsonGetString(raw, "deviceId", &dev) && !dev.empty() && dev.size() <= 96 &&
+            proto::jsonGetString(raw, "deviceId", &dev) && isValidDeviceIdStr(dev.c_str(), dev.size()) &&
             proto::jsonGetString(raw, "ssid", &ssid) && !ssid.empty() && ssid.size() <= 32 &&
+            ssid != "CHANGE_ME" && hasNoControlChars(ssid.c_str(), ssid.size()) &&
             proto::jsonGetString(raw, "password", &pass) &&
             (pass.empty() || (pass.size() >= 8 && pass.size() <= 63)) &&
-            proto::jsonGetString(raw, "token", &tok) && tok.size() >= 8 && tok.size() <= 256 &&
+            pass != "CHANGE_ME" && hasNoControlChars(pass.c_str(), pass.size()) &&
+            proto::jsonGetString(raw, "token", &tok) && isValidTokenStr(tok.c_str(), tok.size()) &&
             gwUrlOk) {
           Preferences prefs;
           if (prefs.begin("mrbit", false)) {
@@ -122,7 +166,7 @@ void pollSerialProvisioning() {
             prefs.putString("wifi_ssid", ssid.c_str());
             prefs.putString("wifi_pass", pass.c_str());
             prefs.putString("device_token", tok.c_str());
-            if (hasGwUrl && !gwUrl.empty()) {
+            if (gwKeyPresent && !gwUrl.empty()) {
               prefs.putString("gw_url", gwUrl.c_str());
             }
             const bool saved = prefs.getString("device_id") == dev.c_str() &&
@@ -503,13 +547,17 @@ void pumpControlMessages(uint32_t now) {
     if (event == proto::Event::Skip || event == proto::Event::Stop) wss.endStream();
     else wss.validReply(now, event == proto::Event::Play);
     if (m.kind == proto::MsgKind::Stt) {
-      Serial.printf("[stt] %s\n", m.transcript.c_str());
+      // Do not write child speech or ASR text to the serial console. The
+      // transcript is transient protocol data and is not needed for control.
+      Serial.printf("[stt] received turn=%s\n", m.turnId.c_str());
       continue;
     }
 
     if (m.kind == proto::MsgKind::Translation) {
-      Serial.printf("[translation] %s -> %s matched=%d\n", m.sourceLang.c_str(),
-                    m.destLang.c_str(), m.matched ? 1 : 0);
+      // Keep diagnostics to language/status metadata. Never log translated
+      // child speech or trade text on a physical serial connection.
+      Serial.printf("[translation] %s->%s matched=%d turn=%s\n", m.sourceLang.c_str(),
+                    m.destLang.c_str(), m.matched ? 1 : 0, m.turnId.c_str());
       if (m.matched && !m.translated.empty()) {
         gLastTranslated = m.translated.c_str();
       }

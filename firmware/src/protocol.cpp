@@ -4,6 +4,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstring>
+#include <set>
 
 namespace proto {
 namespace {
@@ -18,6 +19,20 @@ size_t skipSpace(const std::string& s, size_t p) {
   return p;
 }
 
+bool readHexUnit(const std::string& s, size_t& p, unsigned& value) {
+  if (p + 4 > s.size()) return false;
+  value = 0;
+  for (int i = 0; i < 4; ++i) {
+    const char h = s[p++];
+    value <<= 4;
+    if (h >= '0' && h <= '9') value |= h - '0';
+    else if (h >= 'a' && h <= 'f') value |= h - 'a' + 10;
+    else if (h >= 'A' && h <= 'F') value |= h - 'A' + 10;
+    else return false;
+  }
+  return true;
+}
+
 // Doc chuoi JSON bat dau tu vi tri `p` dang tro vao dau '"'.
 bool readString(const std::string& s, size_t p, std::string* out, size_t* end) {
   if (p >= s.size() || s[p] != '"') return false;
@@ -26,7 +41,7 @@ bool readString(const std::string& s, size_t p, std::string* out, size_t* end) {
   while (p < s.size()) {
     const char c = s[p++];
     if (c == '"') {
-      *out = r;
+      out->swap(r);
       if (end) *end = p;
       return true;
     }
@@ -43,23 +58,30 @@ bool readString(const std::string& s, size_t p, std::string* out, size_t* end) {
         case 'r': r.push_back('\r'); break;
         case 't': r.push_back('\t'); break;
         case 'u': {
-          if (p + 4 > s.size()) return false;
           unsigned cp = 0;
-          for (int i = 0; i < 4; ++i) {
-            const char h = s[p++];
-            cp <<= 4;
-            if (h >= '0' && h <= '9') cp |= static_cast<unsigned>(h - '0');
-            else if (h >= 'a' && h <= 'f') cp |= static_cast<unsigned>(h - 'a' + 10);
-            else if (h >= 'A' && h <= 'F') cp |= static_cast<unsigned>(h - 'A' + 10);
-            else return false;
+          if (!readHexUnit(s, p, cp)) return false;
+          if (cp >= 0xd800 && cp <= 0xdbff) {
+            if (s.compare(p, 2, "\\u") != 0) return false;
+            p += 2;
+            unsigned low = 0;
+            if (!readHexUnit(s, p, low) || low < 0xdc00 || low > 0xdfff) return false;
+            cp = 0x10000 + ((cp - 0xd800) << 10) + low - 0xdc00;
+          } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+            return false;
           }
+          if (cp == 0) return false;
           if (cp < 0x80) {
             r.push_back(static_cast<char>(cp));
           } else if (cp < 0x800) {
             r.push_back(static_cast<char>(0xC0 | (cp >> 6)));
             r.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-          } else {
+          } else if (cp < 0x10000) {
             r.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            r.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            r.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+          } else {
+            r.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            r.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
             r.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
             r.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
           }
@@ -69,6 +91,19 @@ bool readString(const std::string& s, size_t p, std::string* out, size_t* end) {
       }
     } else if (static_cast<unsigned char>(c) < 0x20) {
       return false;
+    } else if (static_cast<unsigned char>(c) >= 0x80) {
+      const unsigned lead = static_cast<unsigned char>(c);
+      if (lead < 0xc2 || lead > 0xf4) return false;
+      const size_t count = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+      if (p + count > s.size()) return false;
+      const unsigned second = static_cast<unsigned char>(s[p]);
+      if ((lead == 0xe0 && second < 0xa0) || (lead == 0xed && second > 0x9f) ||
+          (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second > 0x8f)) return false;
+      r.push_back(c);
+      for (size_t i = 0; i < count; ++i) {
+        if ((static_cast<unsigned char>(s[p]) & 0xc0) != 0x80) return false;
+        r.push_back(s[p++]);
+      }
     } else {
       r.push_back(c);
     }
@@ -76,64 +111,100 @@ bool readString(const std::string& s, size_t p, std::string* out, size_t* end) {
   return false;
 }
 
-// Tim vi tri bat dau value cua `key` o cap ngoai cung cua JSON object.
-bool findTopLevelValue(const std::string& json, const char* key, size_t* valuePos) {
-  if (!key || !valuePos) return false;
-  size_t p = skipSpace(json, 0);
-  if (p >= json.size() || json[p] != '{') return false;
-  ++p;
-  for (;;) {
-    p = skipSpace(json, p);
-    if (p >= json.size() || json[p] == '}') return false;
-    if (json[p] == ',') {
-      ++p;
-      continue;
-    }
-    std::string k;
-    size_t end = 0;
-    if (!readString(json, p, &k, &end)) return false;
-    p = skipSpace(json, end);
-    if (p >= json.size() || json[p] != ':') return false;
-    p = skipSpace(json, p + 1);
-    if (p >= json.size()) return false;
-    if (k == key) {
-      *valuePos = p;
-      return true;
-    }
-    if (json[p] == '"') {
-      std::string skip;
-      if (!readString(json, p, &skip, &end)) return false;
-      p = end;
-    } else if (json[p] == '{' || json[p] == '[') {
-      int depth = 0;
-      bool inStr = false;
-      while (p < json.size()) {
-        const char c = json[p++];
-        if (inStr) {
-          if (c == '\\') {
-            if (p < json.size()) ++p;
-          } else if (c == '"') {
-            inStr = false;
-          }
-        } else if (c == '"') {
-          inStr = true;
-        } else if (c == '{' || c == '[') {
-          ++depth;
-        } else if (c == '}' || c == ']') {
-          if (--depth == 0) break;
-        }
+bool readNumber(const std::string& s, size_t& p) {
+  auto digits = [&]() {
+    const size_t first = p;
+    while (p < s.size() && s[p] >= '0' && s[p] <= '9') ++p;
+    return p > first;
+  };
+  if (s[p] == '-') ++p;
+  if (p < s.size() && s[p] == '0') ++p;
+  else if (!digits()) return false;
+  if (p < s.size() && s[p] == '.') {
+    ++p;
+    if (!digits()) return false;
+  }
+  if (p < s.size() && (s[p] == 'e' || s[p] == 'E')) {
+    ++p;
+    if (p < s.size() && (s[p] == '+' || s[p] == '-')) ++p;
+    if (!digits()) return false;
+  }
+  return true;
+}
+
+// Keep nesting and duplicate-key storage bounded on the device. Only capture
+// offsets for a direct member of the root object, after decoding key escapes.
+struct Field {
+  const char* key;
+  size_t begin = std::string::npos;
+  size_t end = 0;
+};
+
+bool readValue(const std::string& s, size_t& p, unsigned depth, Field& field) {
+  if (p >= s.size() || depth > 10) return false;
+  const char first = s[p];
+  if (first == '"') {
+    std::string value;
+    return readString(s, p, &value, &p);
+  }
+  if (first != '{' && first != '[') {
+    if (first == '-' || (first >= '0' && first <= '9')) return readNumber(s, p);
+    for (const char* literal : {"true", "false", "null"}) {
+      const size_t length = std::strlen(literal);
+      if (s.compare(p, length, literal) == 0) {
+        p += length;
+        return true;
       }
-      if (depth != 0) return false;
-    } else {
-      while (p < json.size() && json[p] != ',' && json[p] != '}' && !isSpace(json[p])) ++p;
-    }
-    p = skipSpace(json, p);
-    if (p < json.size() && json[p] == ',') {
-      ++p;
-      continue;
     }
     return false;
   }
+
+  const bool object = first == '{';
+  const char close = object ? '}' : ']';
+  p = skipSpace(s, p + 1);
+  if (p < s.size() && s[p] == close) {
+    ++p;
+    return true;
+  }
+  std::set<std::string> keys;
+  while (p < s.size()) {
+    bool capture = false;
+    if (object) {
+      std::string key;
+      if (!readString(s, p, &key, &p) || keys.size() >= 128 || !keys.insert(key).second) return false;
+      capture = depth == 0 && key == field.key;
+      p = skipSpace(s, p);
+      if (p == s.size() || s[p] != ':') return false;
+      p = skipSpace(s, p + 1);
+    }
+    const size_t start = p;
+    if (!readValue(s, p, depth + 1, field)) return false;
+    if (capture) {
+      field.begin = start;
+      field.end = p;
+    }
+    p = skipSpace(s, p);
+    if (p == s.size()) return false;
+    if (s[p] == close) {
+      ++p;
+      return true;
+    }
+    if (s[p] != ',') return false;
+    p = skipSpace(s, p + 1);
+  }
+  return false;
+}
+
+bool findTopLevelValue(const std::string& json, const char* key, size_t* valuePos,
+                       size_t* valueEnd = nullptr) {
+  size_t p = skipSpace(json, 0);
+  if (p == json.size() || json[p] != '{') return false;
+  Field field{key};
+  if (!readValue(json, p, 0, field) || skipSpace(json, p) != json.size() ||
+      field.begin == std::string::npos) return false;
+  *valuePos = field.begin;
+  if (valueEnd) *valueEnd = field.end;
+  return true;
 }
 
 }  // namespace
@@ -154,6 +225,12 @@ std::string jsonEscape(const std::string& in) {
     }
   }
   return out;
+}
+
+bool jsonHasKey(const std::string& json, const char* key) {
+  if (!key) return false;
+  size_t pos = 0;
+  return findTopLevelValue(json, key, &pos);
 }
 
 bool jsonGetString(const std::string& json, const char* key, std::string* out) {
@@ -261,7 +338,16 @@ bool parseServerMessage(const std::string& json, ServerMsg* out) {
 
   std::string type;
   if (!jsonGetString(json, "type", &type)) {
-    out->error = "missing_type";
+    const size_t first = skipSpace(json, 0);
+    if (first < json.size() && json[first] == '{') {
+      size_t p = first;
+      Field dummy{""};
+      out->error = (!readValue(json, p, 0, dummy) || skipSpace(json, p) != json.size())
+          ? "invalid_json"
+          : "missing_type";
+    } else {
+      out->error = "missing_type";
+    }
     return false;
   }
 
@@ -389,13 +475,9 @@ bool parseMessage(const std::string& json, Result* out) {
 namespace proto {
 namespace {
 bool compatibleAudio(const std::string& json) {
-  // Anti jsonGet* is top-level only: isolate nested audio_params object first.
-  const size_t at = json.find("\"audio_params\"");
-  if (at == std::string::npos) return false;
-  const size_t open = json.find('{', at);
-  const size_t close = open == std::string::npos ? open : json.find('}', open);
-  if (open == std::string::npos || close == std::string::npos) return false;
-  const std::string params = json.substr(open, close - open + 1);
+  size_t begin = 0, end = 0;
+  if (!findTopLevelValue(json, "audio_params", &begin, &end) || json[begin] != '{') return false;
+  const std::string params = json.substr(begin, end - begin);
   std::string format;
   unsigned long rate = 0, channels = 0, frameMs = 0;
   return jsonGetString(params, "format", &format) && format == "pcm16" &&
@@ -472,7 +554,16 @@ Event VoiceTurn::receive(const std::string& json) {
         jsonGetString(json, "target", &lang) && lang == target) {
       phase = Phase::Playing; return Event::Play;
     }
-    if (state == "stop" && phase == Phase::Playing) { phase = Phase::Ready; return Event::Stop; }
+    if (state == "stop" && phase == Phase::Playing) {
+      bool aborted = false;
+      if (jsonGetBool(json, "aborted", &aborted) && aborted) {
+        error = "tts_aborted";
+        phase = Phase::Ready;
+        return Event::Error;
+      }
+      phase = Phase::Ready;
+      return Event::Stop;
+    }
     if (state == "skipped" && phase == Phase::Tts && jsonGetString(json, "reason", &error)) {
       phase = Phase::Ready; return Event::Skip;
     }

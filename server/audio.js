@@ -185,7 +185,7 @@ function createDeviceGateway(options) {
   async function journalHttp(req, url, send, read) {
     const rate = journal.take(clientKey(req), now());
     if (!rate.allowed) return send(429, { code: 'rate_limited' }, { 'Retry-After': rate.retryAfterSeconds });
-    const auth = authenticate(req, true, { isMutation: req.method === 'POST' });
+    const auth = authenticate(req, true, { isMutation: req.method === 'POST' || req.method === 'DELETE' });
     if (auth.status) return send(auth.status, { code: auth.code });
     if (auth.sessionId) {
       const sessRate = journal.take(`sess:${auth.sessionId}`, now());
@@ -197,14 +197,21 @@ function createDeviceGateway(options) {
         if (!/^[1-9]\d{0,3}$/.test(count) || Number(count) > 500) return send(400, { code: 'invalid_limit' });
         return send(200, { ok: true, ...await trade.listJournal(Number(count), auth.id), executed: false });
       }
-      if (req.method !== 'POST') return send(405, { code: 'method_not_allowed' }, { Allow: 'GET, POST' });
+      if (req.method === 'DELETE') {
+        if (!auth.admin) return send(403, { code: 'journal_admin_required' });
+        if (draining) return send(503, { code: 'server_draining', executed: false }, { 'Retry-After': 5 });
+        await trackWrite(trade.clearJournal());
+        return send(200, { ok: true, deleted: true, executed: false });
+      }
+      if (req.method !== 'POST') return send(405, { code: 'method_not_allowed' }, { Allow: 'GET, POST, DELETE' });
       if (draining) return send(503, { code: 'server_draining', executed: false }, { 'Retry-After': 5 });
       const body = await read();
       const deviceId = body.deviceId ?? auth.id ?? 'http-client';
       if (!validId(deviceId) || (!auth.admin && deviceId !== auth.id) || !textOK(body.text)) {
         return send(400, { code: 'invalid_journal' });
       }
-      const { record, shadow, llm } = await trackWrite(trade.recordJournal({ text: body.text, deviceId }));
+      const { record, shadow, llm, discarded } = await trackWrite(trade.recordJournal({ text: body.text, deviceId }));
+      if (discarded) return send(409, { code: 'journal_cleared', executed: false });
       return send(200, { ok: true, entry: record, shadow, llm, executed: false });
     } catch (err) {
       if ([400, 413, 415].includes(err.statusCode)) {
@@ -248,45 +255,6 @@ function createDeviceGateway(options) {
 
     const send = (ws, message) => ws.json({ session_id, ...message });
     const error = (ws, code, extra) => send(ws, { type: 'error', code, ...extra });
-
-    function isDuplicateTurnId(id) {
-      if (seenClientTurns.has(id) || nonNumericTurns.has(id)) return true;
-      if (highWaterNumericTurn !== null && CANONICAL_UINT_RE.test(id)) {
-        return BigInt(id) <= highWaterNumericTurn;
-      }
-      return false;
-    }
-
-    function renewSession() {
-      let nextHighWater = highWaterNumericTurn;
-      const retainedNonNumeric = new Set(nonNumericTurns);
-      for (const id of seenClientTurns) {
-        if (CANONICAL_UINT_RE.test(id)) {
-          const value = BigInt(id);
-          if (nextHighWater === null || value > nextHighWater) nextHighWater = value;
-        } else {
-          retainedNonNumeric.add(id);
-        }
-      }
-      // Non-numeric IDs lack monotonic order and cannot be pruned safely.
-      if (retainedNonNumeric.size >= maxTurns * 2) {
-        return { ok: false, code: 'session_turn_limit', status: 429 };
-      }
-      let nextSessionId;
-      try {
-        nextSessionId = newSessionId();
-        if (typeof nextSessionId !== 'string' || !nextSessionId) throw new Error('invalid_session_id');
-      } catch (_) {
-        return { ok: false, code: 'session_renew_failed', status: 503 };
-      }
-      session_id = nextSessionId;
-      highWaterNumericTurn = nextHighWater;
-      nonNumericTurns.clear();
-      for (const id of retainedNonNumeric) nonNumericTurns.add(id);
-      seenClientTurns.clear();
-      turns = 0;
-      return { ok: true };
-    }
 
     function notifyIfIdle() {
       if (frames || job || !idleWaiters.size) return;
@@ -347,8 +315,8 @@ function createDeviceGateway(options) {
           ...(turnId ? { turn_id: turnId } : {})
         });
       }
-      const { entry, shadow } = await trackWrite(trade.recordJournal({ text, deviceId, asrMinutes }));
-      if (signal.aborted) return;
+      const { entry, shadow, discarded } = await trackWrite(trade.recordJournal({ text, deviceId, asrMinutes }));
+      if (signal.aborted || discarded) return;
       const meta = turnId ? { turn_id: turnId } : {};
       send(ws, { type: 'journal', entry, auto, executed: false, ...meta });
       send(ws, { type: 'shadow', entryId: entry.id, ...shadow, shadow: true, executed: false, ...meta });
@@ -357,6 +325,7 @@ function createDeviceGateway(options) {
     async function processTurn(ws, pcm, signal, live, turnId, epoch, deadlineAt, onTtsState) {
       const isCurrent = () => !signal.aborted && turnEpoch === epoch && activeTurnId === turnId;
       const turnMeta = turnId ? { turn_id: turnId } : {};
+      const frameCount = pcm.length / FRAME_BYTES;
 
       if (!speech.status.asrConfigured) {
         try { live?.cancel(); } catch (_) { /* ignore */ }
@@ -365,13 +334,28 @@ function createDeviceGateway(options) {
       }
 
       const syncQuota = trade.checkAsrQuotaCached(deviceId);
-      const quotaCheck = syncQuota.ready ? syncQuota : await trade.checkAsrQuota(deviceId);
+      // Queue the read and the usage write together, before another stop can
+      // observe the same pre-turn balance or shutdown can flush the journal.
+      const quotaRead = syncQuota.ready ? null : trade.checkAsrQuota(deviceId);
+      const usage = countAudio(frameCount, turnId);
+      let quotaCheck = syncQuota;
+      if (quotaRead) {
+        try {
+          quotaCheck = await quotaRead;
+        } catch {
+          await usage.catch(() => {});
+          if (isCurrent()) error(ws, 'journal_unavailable', turnMeta);
+          return;
+        }
+      }
       if (!isCurrent()) {
         try { live?.cancel(); } catch (_) { /* ignore */ }
-        return;
+        return usage;
       }
       if (!quotaCheck.allowed) {
         try { live?.cancel(); } catch (_) { /* ignore */ }
+        await usage;
+        if (!isCurrent()) return;
         error(ws, 'asr_quota_exceeded', {
           status: 429,
           scope: quotaCheck.scope,
@@ -382,20 +366,23 @@ function createDeviceGateway(options) {
         return;
       }
 
-      const frameCount = pcm.length / FRAME_BYTES;
       const asrMinutes = (frameCount * AUDIO.frame_duration) / 60000;
-      const usage = countAudio(frameCount, turnId);
       let text;
       try {
         const asrDeadlineAt = asrStageMs > 0 ? Math.min(deadlineAt, performance.now() + asrStageMs) : deadlineAt;
+        // If the usage index was still loading, submit the buffered turn only after approval.
+        const options = {
+          deadlineAt, asrDeadlineAt,
+          prerecorded: speech.streaming && !live && !speech.breakerState().open
+        };
         const recognizePromise = asrStageMs > 0
           ? stage(signal, asrStageMs, speech.status.asrProvider === 'groq' ? 'groq' : 'asr',
-              (child) => speech.recognize(pcm, source, child, live, { deadlineAt, asrDeadlineAt }))
+              (child) => speech.recognize(pcm, source, child, live, options))
               .catch((err) => {
                 if (err?.message === 'groq_timeout' || err?.message === 'asr_timeout') err.stageCode = err.message;
                 throw err;
               })
-          : speech.recognize(pcm, source, signal, live, { deadlineAt });
+          : speech.recognize(pcm, source, signal, live, options);
         recognizePromise.catch(() => {});
         text = await Promise.race([recognizePromise, usage.then(() => new Promise(() => {}))]);
         await usage;
@@ -627,7 +614,7 @@ function createDeviceGateway(options) {
           // Reserve the turn before the first upstream byte, including for aborted streams.
           if (!frames.length) {
             const fastQuota = trade.checkAsrQuotaCached(deviceId);
-            if (!fastQuota.allowed) {
+            if (fastQuota.ready && !fastQuota.allowed) {
               const qTurn = activeTurnId;
               countAudio(1, qTurn).catch(() => {});
               abort(true);
@@ -639,7 +626,7 @@ function createDeviceGateway(options) {
                 ...(qTurn ? { turn_id: qTurn } : {})
               });
             }
-            if (speech.streaming) {
+            if (speech.streaming && fastQuota.ready) {
               if (!turnReserved && !reserveTurn(ws)) {
                 countAudio(1, activeTurnId).catch(() => {});
                 abort(true);

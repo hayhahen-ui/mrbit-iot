@@ -45,7 +45,9 @@ class Device {
     // Never validate the reservation through the writer's handle.
     Preferences reader;
     if (!reader.begin("mrbit_ota", true)) return 0;
-    return reader.getUInt("floor", 0);
+    const uint32_t floor = reader.getUInt("floor", 0);
+    reader.end();
+    return floor;
   }
   bool reserve(uint32_t value) { return store.putUInt("floor", value) == sizeof(value); }
   bool activate() { return esp_ota_set_boot_partition(slot_) == ESP_OK; }
@@ -69,10 +71,16 @@ class Device {
     const int statusCode = http.GET();
     if (!validResponse(statusCode, http.getSize(), size,
                        http.header("Transfer-Encoding").c_str(),
-                       http.header("Content-Encoding").c_str())) return false;
+                       http.header("Content-Encoding").c_str())) {
+      http.end();
+      return false;
+    }
     esp_ota_handle_t handle;
     esp_task_wdt_reset();
-    if (esp_ota_begin(slot_, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) return false;
+    if (esp_ota_begin(slot_, OTA_WITH_SEQUENTIAL_WRITES, &handle) != ESP_OK) {
+      http.end();
+      return false;
+    }
     uint8_t block[1024];
     auto& stream = http.getStream();
     const uint32_t start = millis();
@@ -82,6 +90,7 @@ class Device {
       if (millis() - start > 120000 || stream.readBytes(block, n) != n ||
           esp_ota_write(handle, block, n) != ESP_OK) {
         esp_ota_abort(handle);
+        http.end();
         return false;
       }
       offset += n;

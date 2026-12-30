@@ -46,5 +46,21 @@ int main(void) {
   json_escape("0123456789", out, 4);
   CHECK_STR(out, "012");
 
+  /* Anti strict JSON counterexamples */
+  CHECK(json_get_bool("{\"ok\":trueish}", "ok", &b) == 0);
+  CHECK(json_get_int("{\"n\":123abc}", "n", &n) == 0);
+  CHECK(json_get_int("{\"n\":012}", "n", &n) == 0);
+  CHECK(json_get_int("{\"n\":0}", "n", &n) == 1 && n == 0);
+  CHECK(json_get_string("{\"type\":\"hello\" GARBAGE", "type", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"type\":\"hello\",\"type\":\"error\"}", "type", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"type\":\"hello\",\"\\u0074ype\":\"error\"}", "type", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{,\"type\":\"hello\"}", "type", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"type\":\"hello\",}", "type", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"a\":[{]},\"type\":\"hello\"}", "type", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"text\":\"a\\u0000b\"}", "text", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"text\":\"\\ud800\"}", "text", s, sizeof(s)) == 0);
+  CHECK(json_get_string("{\"text\":\"\\ud83d\\ude00\"}", "text", s, sizeof(s)) == 1);
+  CHECK(strcmp(s, "\xF0\x9F\x98\x80") == 0);
+
   return harness_summary("test_json_lite");
 }
