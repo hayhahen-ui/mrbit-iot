@@ -1,0 +1,4 @@
+body{font-family:system-ui,sans-serif;margin:0;background:#0f172a;color:#e2e8f0}main{max-width:760px;margin:auto;padding:20px}
+button,select,input{font-size:16px;padding:10px;border-radius:10px;margin:6px 4px}button{background:#f59e0b;border:0;font-weight:700}
+#card{background:#1e293b;border-radius:16px;padding:18px;margin-top:14px}#question{font-size:20px;font-weight:600}
+#context{white-space:pre-wrap;color:#cbd5e1}pre{white-space:pre-wrap}a{color:#fbbf24}

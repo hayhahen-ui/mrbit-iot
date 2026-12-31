@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { createDeviceGateway, WS_PATH } = require('./audio');
+const dataset = require('./dataset');
 const { AUDIO, pcm16ToWav } = require('./speech');
 const voiceIntent = require('../web/voice-intent');
 const { LANGUAGE_CODES, LANGUAGES } = require('./languages');
@@ -103,6 +104,9 @@ const STATIC_WEB_FILES = new Map([
   ['/session-warning.css', ['session-warning.css', 'text/css']],
   ['/session-warning.js', ['session-warning.js', 'text/javascript']],
   ['/hoc-tap', ['learning.html', 'text/html; charset=utf-8']],
+  ['/dataset', ['dataset.html', 'text/html; charset=utf-8']],
+  ['/dataset.css', ['dataset.css', 'text/css']],
+  ['/dataset.js', ['dataset.js', 'text/javascript']],
   ['/learning.css', ['learning.css', 'text/css']],
   ['/learning.js', ['learning.js', 'text/javascript']],
   ['/learning-data-math3.js', ['learning-data-math3.js', 'text/javascript']],
@@ -2609,6 +2613,27 @@ function createServer({
       } catch {
         return sendJson(res, 404, { code: 'file_unavailable' });
       }
+    }
+
+
+    if (pathname === '/api/dataset/stats' && method === 'GET') {
+      return sendJson(res, 200, dataset.stats());
+    }
+    if (pathname === '/api/dataset/quiz' && method === 'GET') {
+      const q = dataset.quiz(url.searchParams.get('subject') || '', url.searchParams.get('topic') || '');
+      return q ? sendJson(res, 200, q) : sendJson(res, 404, { error: 'Không có câu hỏi phù hợp' });
+    }
+    if (pathname === '/api/dataset/check' && method === 'POST') {
+      let body = '';
+      req.on('data', (c) => { body += c; if (body.length > 8192) req.destroy(); });
+      req.on('end', () => {
+        try {
+          const parsed = JSON.parse(body || '{}');
+          const r = dataset.check(parsed.id, parsed.answer);
+          return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: 'Không tìm thấy câu hỏi' });
+        } catch { return sendJson(res, 400, { error: 'Dữ liệu không hợp lệ' }); }
+      });
+      return;
     }
 
     if (pathname === '/healthz') {
