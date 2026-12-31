@@ -2,8 +2,8 @@ let cur=null;
 async function loadStats(){const s=await(await fetch('/api/dataset/stats')).json();
  document.getElementById('stats').textContent=`Phiên bản ${s.version}: ${s.total} dòng — Toán ${s.bySubject['Toán']||0}, Tiếng Việt ${s.bySubject['Tiếng Việt']||0}.`;}
 async function next(){const sub=document.getElementById('subject').value;
- cur=await(await fetch('/api/dataset/quiz?subject='+encodeURIComponent(sub))).json();
- document.getElementById('meta').textContent=`${cur.subject} · ${cur.topic} · ${cur.difficulty} · ${cur.id}`;
+ const lv=document.getElementById('level').value;cur=await(await fetch('/api/dataset/quiz?subject='+encodeURIComponent(sub)+'&level='+encodeURIComponent(lv))).json();
+ document.getElementById('meta').textContent=`${cur.subject} · ${cur.topic} · ${cur.level} · ${cur.difficulty} · ${cur.id}`;
  document.getElementById('context').textContent=cur.context||'';
  document.getElementById('question').textContent=cur.question;
  document.getElementById('answer').value='';document.getElementById('result').textContent='';document.getElementById('explain').textContent='';}
