@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "baselineBranch": "feat/river-gpt-block-learnings",
+  "baselineMainSha": "dcf5a05719ea64aecd6830a4ee467fcac91e2659",
+  "node": {
+    "testFileCount": 21,
+    "total": 295
+  },
+  "cppHost": {
+    "suiteCount": 12
+  },
+  "cHostProtocol": {
+    "totalChecks": 270,
+    "suites": {
+      "test_ws_proto": 85,
+      "test_json_lite": 27,
+      "test_app_protocol": 90,
+      "test_ui_model": 22,
+      "test_board_pins": 46
+    }
+  },
+  "cycles": {
+    "jsServer": 0,
+    "cHostProtocol": 0,
+    "cppFirmware": 0
+  },
+  "notes": {
+    "unreproducibleExternalCounts": {
+      "134": "Not defined as a standalone suite in repo/PRs; closest real group was 8 non-voice/non-auth files (134 before commit 2987295, 136 now).",
+      "50": "Not reproducible as a test/check count; closest C check suite is test_board_pins (46 checks).",
+      "91": "Not reproducible as a test/check count; closest C check suite is test_app_protocol (90 checks)."
+    }
+  }
+}
