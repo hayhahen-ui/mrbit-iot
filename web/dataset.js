@@ -11,6 +11,7 @@ let current;
 let requestId = 0;
 
 function updateFilters() {
+  byId('learning-link').href = grade.value === '4' ? '/hoc-tap#grade4' : '/hoc-tap';
   if (!stats) return;
   const selectedGrade = grade.value;
   const total = selectedGrade ? stats.byGrade[selectedGrade] : stats.total;
@@ -99,6 +100,33 @@ async function check() {
   }
 }
 
+async function startPractice() {
+  const params = new URLSearchParams(location.search);
+  function selectFilter(key, filter) {
+    const values = params.getAll(key);
+    if (values.length > 1 || (values.length && !Array.from(filter.options).some(option => option.value === values[0]))) {
+      byId('result').textContent = 'Bộ lọc không hợp lệ. Hãy chọn lại để luyện tập.';
+      return false;
+    }
+    filter.value = values[0] || '';
+    return true;
+  }
+
+  checkButton.disabled = true;
+  const valid = selectFilter('grade', grade) && selectFilter('subject', subject) && selectFilter('level', level);
+  const loading = loadStats();
+  if (!valid) return;
+  // Topic options depend on the selected grade and subject. Never start a broader quiz while loading them.
+  if (params.has('topic')) {
+    const controls = [grade, subject, level, topic, byId('next')];
+    for (const control of controls) control.disabled = true;
+    await loading;
+    for (const control of controls) control.disabled = false;
+    if (!selectFilter('topic', topic)) return;
+  }
+  return next();
+}
+
 for (const filter of [grade, subject]) {
   filter.onchange = () => {
     updateFilters();
@@ -109,5 +137,4 @@ level.onchange = next;
 topic.onchange = next;
 byId('next').onclick = next;
 checkButton.onclick = check;
-loadStats();
-next();
+startPractice();
