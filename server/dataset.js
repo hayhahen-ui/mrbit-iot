@@ -4,24 +4,54 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const DEFAULT_DATASET_PATH = path.join(__dirname, 'dataset-v3.json');
+const LEVELS = ['chuan_sgk', 'nang_cao', 'hoc_sinh_gioi'];
+const DISTRIBUTION = {
+  '3|Toán': [500, 250, 250],
+  '3|Tiếng Việt': [250, 0, 0],
+  '4|Toán': [500, 250, 250],
+  '4|Tiếng Việt': [992, 250, 250]
+};
+
 let rows = [];
+let byId = new Map();
+
+function validate(data) {
+  if (!Array.isArray(data) || data.length !== 3742) throw new Error('Expected 3742 rows');
+  const index = new Map();
+  const counts = new Map();
+  for (const row of data) {
+    for (const field of ['id', 'question', 'topic', 'final_answer']) {
+      if (typeof row?.[field] !== 'string' || !row[field].trim()) throw new Error('Invalid ' + field);
+    }
+    if (index.has(row.id)) throw new Error('Duplicate ID ' + row.id);
+    index.set(row.id, row);
+    const group = row.grade + '|' + row.subject;
+    if (![3, 4].includes(row.grade) || !Object.hasOwn(DISTRIBUTION, group) || !LEVELS.includes(row.level)) {
+      throw new Error('Invalid grade, subject or level for ' + row.id);
+    }
+    const key = group + '|' + row.level;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  for (const [group, expected] of Object.entries(DISTRIBUTION)) {
+    for (const [i, level] of LEVELS.entries()) {
+      const key = group + '|' + level;
+      if ((counts.get(key) || 0) !== expected[i]) throw new Error('Invalid count for ' + key);
+    }
+  }
+  return index;
+}
 
 function load(filePath = DEFAULT_DATASET_PATH) {
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      rows = [];
-      console.error(`[dataset] expected JSON array in ${filePath}`);
-      return 0;
-    }
-    rows = parsed;
-    return rows.length;
+    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    byId = validate(data);
+    rows = data;
   } catch (err) {
     rows = [];
-    console.error(`[dataset] failed to load ${filePath}: ${err.message}`);
-    return 0;
+    byId = new Map();
+    console.error('[dataset] failed to load ' + filePath + ': ' + err.message);
   }
+  return rows.length;
 }
 
 load();
@@ -29,99 +59,98 @@ load();
 function stats() {
   const byGrade = {};
   const bySubject = {};
+  const byGradeSubject = {};
   const byTopic = {};
   const byLevel = {};
-  const gradeSet = new Set();
-
-  for (const r of rows) {
-    const gradeNum = Number(r.grade);
-    if (Number.isInteger(gradeNum)) {
-      gradeSet.add(gradeNum);
-      byGrade[gradeNum] = (byGrade[gradeNum] || 0) + 1;
-    }
-    const subject = r.subject || 'unknown';
+  for (const { grade, subject, topic, level } of rows) {
+    const group = grade + '|' + subject;
+    const topicKey = group + '|' + topic;
+    byGrade[grade] = (byGrade[grade] || 0) + 1;
     bySubject[subject] = (bySubject[subject] || 0) + 1;
-    const topicKey = `${subject}|${r.topic || 'unknown'}`;
+    byGradeSubject[group] = (byGradeSubject[group] || 0) + 1;
     byTopic[topicKey] = (byTopic[topicKey] || 0) + 1;
-    const level = r.level || 'chuan_sgk';
     byLevel[level] = (byLevel[level] || 0) + 1;
   }
-
   return {
     total: rows.length,
     version: 'v3',
-    grades: [...gradeSet].sort((a, b) => a - b),
+    grades: Object.keys(byGrade).map(Number),
     byGrade,
     bySubject,
+    byGradeSubject,
     byTopic,
     byLevel
   };
 }
 
-function quiz(subject, topic, level, grade) {
-  let gradeFilter = null;
-  if (grade !== undefined && grade !== null && String(grade).trim() !== '') {
-    const parsedGrade = Number(String(grade).trim());
-    if (!Number.isInteger(parsedGrade)) return null;
-    gradeFilter = parsedGrade;
-  }
-
-  const pool = rows.filter((r) => (
-    (gradeFilter === null || Number(r.grade) === gradeFilter) &&
-    (!subject || r.subject === subject) &&
-    (!topic || r.topic === topic) &&
-    (!level || (r.level || 'chuan_sgk') === level)
-  ));
+function quiz(subject = '', topic = '', level = '', grade = '') {
+  if (!['', 3, 4, '3', '4'].includes(grade)) return null;
+  const pool = rows.filter(row =>
+    (grade === '' || row.grade === Number(grade)) &&
+    (subject === '' || row.subject === subject) &&
+    (topic === '' || row.topic === topic) &&
+    (level === '' || row.level === level)
+  );
   if (!pool.length) return null;
-  const r = pool[Math.floor(Math.random() * pool.length)];
+  const row = pool[Math.floor(Math.random() * pool.length)];
   return {
-    id: r.id,
-    grade: r.grade,
-    subject: r.subject,
-    topic: r.topic,
-    level: r.level || 'chuan_sgk',
-    difficulty: r.difficulty,
-    context: r.context || '',
-    question: r.question
+    id: row.id,
+    grade: row.grade,
+    subject: row.subject,
+    topic: row.topic,
+    level: row.level,
+    difficulty: row.difficulty,
+    context: row.context || '',
+    question: row.question
   };
 }
 
-function norm(s) {
-  let out = String(s || '').toLowerCase().trim().replace(/\s+/g, ' ');
-  // Strip trailing sentence punctuation, but preserve internal decimal points like "1.5".
-  out = out.replace(/\.+$/g, '').trim();
-  // Normalize Vietnamese thousands-grouped integers (e.g. "73.879" -> "73879") without collapsing "1.5".
-  while (/(\d)\.(\d{3})(?=\D|$)/.test(out)) {
-    out = out.replace(/(\d)\.(\d{3})(?=\D|$)/g, '$1$2');
+function normalize(value) {
+  return String(value).normalize('NFC').toLowerCase().trim().replace(/\s+/g, ' ').replace(/\.$/, '').trim();
+}
+
+// Only a complete, single quantity may omit its unit. A remainder or a
+// second result (e.g. "65 bao, dư 2 bao") is part of the answer.
+const UNITS = new Set([
+  'mm', 'cm', 'dm', 'm', 'km', 'cm²', 'dm²', 'm²', 'km²', 'cm³', 'm³', 'km/h',
+  'mg', 'g', 'kg', 'tạ', 'tấn', 'ml', 'lít', 'đồng', 'yên', 'giây', 'phút', 'giờ',
+  'ngày', 'năm', 'tuổi', 'bông', 'chiếc', 'hòn', 'viên', 'cây', 'quả', 'quyển', 'bao',
+  'mét', 'mét vuông', 'xăng-ti-mét', 'xăng-ti-mét vuông', 'ki-lô-gam', 'ki-lô-mét'
+]);
+
+function quantity(text) {
+  const match = text.match(/^(-?\d[\d.,]*)\s*([^\d.,]*)$/u);
+  if (!match) return null;
+  const [, raw, unit] = match;
+  if (unit && !UNITS.has(unit)) return null;
+  // A dot groups thousands in Vietnamese. A comma always marks decimals.
+  if (/^-?[1-9]\d{0,2}(?:\.\d{3})+(?:,\d+)?$/.test(raw)) {
+    return { value: raw.replaceAll('.', '').replace(',', '.'), unit };
   }
-  return out;
+  if (!/^-?\d+(?:[.,]\d+)?$/.test(raw)) return null;
+  return { value: raw.replace(',', '.'), unit };
+}
+
+function matches(row, answer) {
+  if (typeof answer !== 'string' && !Number.isFinite(answer)) return false;
+  const given = normalize(answer);
+  const expected = normalize(row.final_answer);
+  if (!given) return false;
+  if (given === expected) return true;
+  if (row.subject !== 'Toán') return false;
+  const target = quantity(expected);
+  const input = quantity(given);
+  return Boolean(target && input && target.value === input.value && (!input.unit || input.unit === target.unit));
 }
 
 function check(id, answer) {
-  const r = rows.find((x) => x.id === id);
-  if (!r) return null;
-  const user = norm(answer);
-  const expected = norm(r.final_answer);
-  let ok = user.length > 0 && user === expected;
-  if (!ok && user.length > 0) {
-    // Allow omitting the trailing unit for numeric answers (e.g. "223" for "223 bông", "1.5" for "1.5 kg"),
-    // without accepting overly short prefixes like "2" for "223 bông" or "15" for "1.5".
-    const numWithUnit = expected.match(/^(-?\d+(?:[.,]\d+)?)\s+\S/);
-    if (numWithUnit && user === numWithUnit[1]) {
-      ok = true;
-    }
-  }
+  const row = byId.get(id);
+  if (!row) return null;
   return {
-    correct: ok,
-    finalAnswer: r.final_answer,
-    explanation: r.answer_explanation
+    correct: matches(row, answer),
+    finalAnswer: row.final_answer,
+    explanation: row.answer_explanation
   };
 }
 
-module.exports = {
-  stats,
-  quiz,
-  check,
-  load,
-  count: () => rows.length
-};
+module.exports = { stats, quiz, check, load, count: () => rows.length };
