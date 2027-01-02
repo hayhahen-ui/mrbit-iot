@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { createDeviceGateway, WS_PATH } = require('./audio');
-const dataset = require('./dataset');
+const defaultDataset = require('./dataset');
 const { AUDIO, pcm16ToWav } = require('./speech');
 const voiceIntent = require('../web/voice-intent');
 const { LANGUAGE_CODES, LANGUAGES } = require('./languages');
@@ -2460,6 +2460,7 @@ function createServer({
   env = process.env,
   fetchImpl = globalThis.fetch,
   webIndexPath = WEB_INDEX_PATH,
+  dataset = defaultDataset,
   webFlashPath = WEB_FLASH_PATH,
   webMindmapPath = WEB_MINDMAP_PATH,
   firmwareEs3c28pDir = FIRMWARE_ES3C28P_DIR,
@@ -2620,7 +2621,12 @@ function createServer({
       return sendJson(res, 200, dataset.stats());
     }
     if (pathname === '/api/dataset/quiz' && method === 'GET') {
-      const q = dataset.quiz(url.searchParams.get('subject') || '', url.searchParams.get('topic') || '', url.searchParams.get('level') || '');
+      const q = dataset.quiz(
+        url.searchParams.get('subject'),
+        url.searchParams.get('topic'),
+        url.searchParams.get('level'),
+        url.searchParams.get('grade')
+      );
       return q ? sendJson(res, 200, q) : sendJson(res, 404, { error: 'Không có câu hỏi phù hợp' });
     }
     if (pathname === '/api/dataset/check' && method === 'POST') {
