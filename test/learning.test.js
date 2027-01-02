@@ -30,7 +30,9 @@ test('home navigation links to the isolated math preview and its assets', async 
   assert.match(page, /connect-src 'self'/);
   assert.match(page, /data-rights-status="unverified" data-publishable="false" data-pilot="false"/);
   assert.match(page, /Lớp 3 <small>81 bài/);
-  for (let grade = 4; grade <= 12; grade++) {
+  assert.match(page, /href="#grade4">Lớp 4/);
+  assert.doesNotMatch(page, /Lớp 4\s*<small>Sắp có/);
+  for (let grade = 5; grade <= 12; grade++) {
     assert.ok(page.includes(`Lớp ${grade} <small>Sắp có</small>`));
   }
   assert.match(page, /src="\/learning.js" defer/);
@@ -1164,5 +1166,4 @@ test('seeded filler fuzz test (seed=20261228, 500 cases) preserves all intents a
     assert.deepEqual(intent, spec.expectedIntent, `case ${i} (${spec.kind}) wrong intent for ${JSON.stringify(text)}`);
   }
 });
-
 
