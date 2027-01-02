@@ -2620,7 +2620,12 @@ function createServer({
       return sendJson(res, 200, dataset.stats());
     }
     if (pathname === '/api/dataset/quiz' && method === 'GET') {
-      const q = dataset.quiz(url.searchParams.get('subject') || '', url.searchParams.get('topic') || '', url.searchParams.get('level') || '');
+      const q = dataset.quiz(
+        url.searchParams.get('subject') || '',
+        url.searchParams.get('topic') || '',
+        url.searchParams.get('level') || '',
+        url.searchParams.get('grade') || ''
+      );
       return q ? sendJson(res, 200, q) : sendJson(res, 404, { error: 'Không có câu hỏi phù hợp' });
     }
     if (pathname === '/api/dataset/check' && method === 'POST') {
