@@ -2620,25 +2620,19 @@ function createServer({
       return sendJson(res, 200, dataset.stats());
     }
     if (pathname === '/api/dataset/quiz' && method === 'GET') {
-      const q = dataset.quiz(
-        url.searchParams.get('subject') || '',
-        url.searchParams.get('topic') || '',
-        url.searchParams.get('level') || '',
-        url.searchParams.get('grade') || ''
-      );
+      const filters = ['subject', 'topic', 'level', 'grade'];
+      const repeated = filters.some(key => url.searchParams.getAll(key).length > 1);
+      const q = repeated ? null : dataset.quiz(...filters.map(key => url.searchParams.get(key) ?? ''));
       return q ? sendJson(res, 200, q) : sendJson(res, 404, { error: 'Không có câu hỏi phù hợp' });
     }
     if (pathname === '/api/dataset/check' && method === 'POST') {
-      let body = '';
-      req.on('data', (c) => { body += c; if (body.length > 8192) req.destroy(); });
-      req.on('end', () => {
-        try {
-          const parsed = JSON.parse(body || '{}');
-          const r = dataset.check(parsed.id, parsed.answer);
-          return r ? sendJson(res, 200, r) : sendJson(res, 404, { error: 'Không tìm thấy câu hỏi' });
-        } catch { return sendJson(res, 400, { error: 'Dữ liệu không hợp lệ' }); }
-      });
-      return;
+      try {
+        const { id, answer } = await readJsonBody(req, 8192);
+        const result = dataset.check(id, answer);
+        return result ? sendJson(res, 200, result) : sendJson(res, 404, { error: 'Không tìm thấy câu hỏi' });
+      } catch (error) {
+        return sendJson(res, error.statusCode || 400, { error: 'Dữ liệu không hợp lệ' });
+      }
     }
 
     if (pathname === '/healthz') {
